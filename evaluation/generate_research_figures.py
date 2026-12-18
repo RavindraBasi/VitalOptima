@@ -3,7 +3,6 @@ VitalOptima Publication-Grade Research Figures Generator
 Renders 9 publication-quality figures using matplotlib for the reproducible research release.
 All figures are saved to docs/figures/ at 300 DPI with clear labels, gridlines, and legends.
 """
-import sys
 import json
 from pathlib import Path
 import pandas as pd
@@ -124,7 +123,7 @@ def generate_fig4_residual_distribution(df_preds: pd.DataFrame):
     xmin, xmax = ax.get_xlim()
     x_grid = np.linspace(xmin, xmax, 100)
     p = (1 / (std * np.sqrt(2 * np.pi))) * np.exp(-0.5 * ((x_grid - mu) / std) ** 2)
-    ax.plot(x_grid, p, "r--", linewidth=2.0, label=f"Fitted Gaussian ($\mu={mu:.2f}, \sigma={std:.2f}$)")
+    ax.plot(x_grid, p, "r--", linewidth=2.0, label=rf"Fitted Gaussian ($\mu={mu:.2f}, \sigma={std:.2f}$)")
 
     ax.axvline(0, color="black", linestyle="-", linewidth=1.0)
     ax.set_title("Figure 4: Ridge Model Residual Distribution (Durbin-Watson = 1.734)")
@@ -244,8 +243,8 @@ def generate_fig8_optimization_cost_comparison(stoch_json: dict):
         costs = [s["expected_cost"] for s in sens]
         ax.plot(halfwidths, costs, marker="s", markersize=7, linewidth=2.2, color="#756bb1")
         
-        ax.set_title("Figure 8: Expected Optimization Penalty Cost vs Conformal Margin ($\hat{q}$)")
-        ax.set_xlabel("Conformal Halfwidth Margin ($\hat{q}$ Patients)")
+        ax.set_title(r"Figure 8: Expected Optimization Penalty Cost vs Conformal Margin ($\hat{q}$)")
+        ax.set_xlabel(r"Conformal Halfwidth Margin ($\hat{q}$ Patients)")
         ax.set_ylabel("Two-Stage Expected Cost")
         ax.grid(True, linestyle="--", alpha=0.5)
 
@@ -270,7 +269,7 @@ def generate_fig9_scenario_sensitivity(stoch_json: dict):
     std_val = np.std(cost_reductions)
 
     ax.axvline(mean_val, color="red", linestyle="--", linewidth=2.0, label=f"Mean = {mean_val:.2f}%")
-    ax.axvspan(mean_val - std_val, mean_val + std_val, color="red", alpha=0.15, label=f"$\pm 1\sigma$ ({std_val:.2f}%)")
+    ax.axvspan(mean_val - std_val, mean_val + std_val, color="red", alpha=0.15, label=rf"$\pm 1\sigma$ ({std_val:.2f}%)")
 
     ax.set_title("Figure 9: Cost Reduction Stability Distribution across Seeds (Range: 15.6% - 27.8%)")
     ax.set_xlabel("Cost Reduction vs Deterministic Policy (%)")

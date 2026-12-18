@@ -3,12 +3,11 @@ VitalOptima Patient Admission, Resource Allocation & Discharge Service
 Provides ACID-compliant patient registration, safe bed allocation with concurrent conflict protection,
 idempotency checking, transactional resource recalculation, bed release upon discharge, and cross-user data synchronization telemetry.
 """
-import uuid
 import secrets
 import threading
 import sqlite3
 from datetime import datetime
-from typing import Optional, Dict, Any, List, Tuple, Set
+from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
