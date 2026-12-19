@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 # Initialize SQLite tables and apply migrations before any view queries operational data.
 importlib.import_module("db.database")
 
+from config import SecurityConfigurationError, validate_security_configuration
 from ui.styles import get_custom_css
 from ui.components import escape_html
 from ui.views.login_view import show_login_view
@@ -27,6 +28,13 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+# Validate security-sensitive environment configuration before rendering or authenticating
+try:
+    validate_security_configuration()
+except SecurityConfigurationError as cfg_err:
+    st.error(f"⛔ Application Startup Halted: {cfg_err}")
+    st.stop()
 
 import base64
 

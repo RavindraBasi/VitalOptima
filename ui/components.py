@@ -31,6 +31,33 @@ def get_user_display_context() -> tuple[str, str]:
     return ADMIN_INITIALS, ADMIN_USER
 
 
+def enforce_view_permission(permission: str):
+    """Verify the current user holds ``permission``; show an error and return None if denied."""
+    from services.auth_service import get_current_user, require_permission
+
+    user = get_current_user()
+    try:
+        require_permission(permission, user)
+        return user
+    except PermissionError as exc:
+        st.error(f"⛔ {exc}")
+        return None
+
+
+def format_safe_ui_error(
+    exc: Exception,
+    fallback: str = "Unable to complete the request. Please verify your inputs and try again.",
+) -> str:
+    """Return a clean user-facing error message without exposing internal stack traces or DB internals."""
+    from services.auth_service import RateLimitExceededError
+
+    if isinstance(exc, RateLimitExceededError):
+        return f"⏱️ {exc}"
+    if isinstance(exc, (PermissionError, ValueError)):
+        return str(exc)
+    return fallback
+
+
 def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height=100, width=100):
     """
     Renders a sleek circular donut gauge showing a percentage.

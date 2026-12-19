@@ -13,6 +13,7 @@ from services.admission_service import (
     create_patient_admission, transfer_patient, discharge_patient,
     get_active_admissions, get_live_bed_metrics, get_sync_status
 )
+from ui.components import format_safe_ui_error
 
 
 def render_admission_kpi_cards(metrics: dict, active_count: int):
@@ -54,7 +55,7 @@ def render_live_admission_workspace(user: dict):
     Renders live admission workspace displaying real-time bed metrics, active patient census, and triage tools.
     """
     metrics = get_live_bed_metrics()
-    active_admissions = get_active_admissions()
+    active_admissions = get_active_admissions(actor_user=user)
     active_count = len(active_admissions)
 
     # 1. Roster and Telemetry Banner
@@ -128,7 +129,7 @@ def render_live_admission_workspace(user: dict):
                     sel_type = st.selectbox("Admission Classification *", ["Emergency", "Elective", "Urgent", "Transfer"])
 
                 # Dynamic available beds for selected department
-                available_beds = get_available_beds_for_department(sel_dept)
+                available_beds = get_available_beds_for_department(sel_dept, actor_user=user)
                 bed_options = ["None (Holding / Outpatient)"] + available_beds
 
                 sel_bed_choice = st.selectbox(
@@ -165,7 +166,7 @@ def render_live_admission_workspace(user: dict):
                             st.toast(f"Admission #{res['admission_id']} saved to database!")
                             st.rerun()
                         except Exception as e:
-                            st.error(f"❌ Admission Failed: {str(e)}")
+                            st.error(f"❌ Admission Failed: {format_safe_ui_error(e)}")
 
         with col_f2:
             with st.container(border=True):
@@ -274,7 +275,7 @@ def render_live_admission_workspace(user: dict):
                     dept_names,
                     key="transfer_destination_department"
                 )
-                transfer_beds = get_available_beds_for_department(transfer_dept)
+                transfer_beds = get_available_beds_for_department(transfer_dept, actor_user=user)
                 transfer_bed = st.selectbox(
                     "Destination Bed",
                     transfer_beds,
@@ -305,7 +306,7 @@ def render_live_admission_workspace(user: dict):
                             )
                             st.rerun()
                         except Exception as ex:
-                            st.error(f"❌ Transfer Failed: {str(ex)}")
+                            st.error(f"❌ Transfer Failed: {format_safe_ui_error(ex)}")
 
             with st.container(border=True):
                 st.markdown("<div style='font-size: 0.88rem; font-weight: 700; color: #1E293B; margin-bottom: 0.35rem;'>🚪 Clinical Discharge & Bed Release Console</div>", unsafe_allow_html=True)
@@ -340,7 +341,7 @@ def render_live_admission_workspace(user: dict):
                             st.toast("Discharge recorded. Operational metrics synchronized.")
                             st.rerun()
                         except Exception as ex:
-                            st.error(f"❌ Discharge Failed: {str(ex)}")
+                            st.error(f"❌ Discharge Failed: {format_safe_ui_error(ex)}")
 
     # =========================================================================
     # TAB 3: DEPARTMENT CAPACITY & BED MATRIX

@@ -14,6 +14,7 @@ import json
 from datetime import datetime
 
 from config import DB_PATH
+from services.auth_service import require_permission
 
 
 DEPARTMENT_PREFIXES = {
@@ -80,7 +81,7 @@ def _get_bed_sort_key(bed_number):
     return bed_number, 1, 0
 
 
-def get_bed_board_data():
+def get_bed_board_data(actor_user=None):
     """
     Build the individual bed board using existing hospital data.
 
@@ -91,6 +92,7 @@ def get_bed_board_data():
 
     This function does not modify hospital data.
     """
+    require_permission("beds.view", actor_user)
 
     conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row

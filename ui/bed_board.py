@@ -10,6 +10,7 @@ from services.admission_service import (
     get_sync_status,
     get_six_hour_discharge_predictions
 )
+from services.auth_service import get_current_user
 
 
 # ============================================================
@@ -622,7 +623,11 @@ def render_bed_board(
     2. Complete hospital-wide bed management board.
     """
 
-    beds = get_bed_board_data()
+    try:
+        beds = get_bed_board_data(actor_user=get_current_user())
+    except PermissionError as exc:
+        st.error(f"⛔ {exc}")
+        return
 
     if compact:
 

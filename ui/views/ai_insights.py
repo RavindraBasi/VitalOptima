@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 from datetime import datetime
 
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer, render_metric_card
+from ui.components import render_top_nav, render_footer, render_metric_card, enforce_view_permission
 from src.ai_analytics import (
     load_daily_census,
     load_forecast_outputs,
@@ -51,6 +51,8 @@ def _init_ai_session_state():
 
 def show_ai_insights():
     """Main view renderer for Grok-Powered AI Insights & Improvement Agent."""
+    if not enforce_view_permission("analytics.view"):
+        return
     _init_ai_session_state()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
 

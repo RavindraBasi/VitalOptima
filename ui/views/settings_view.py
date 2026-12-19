@@ -9,9 +9,9 @@ from config import HOSPITAL_NAME, ADMIN_USER, ADMIN_INITIALS, get_system_timesta
 from services.auth_service import (
     get_current_user, require_permission, get_all_users, create_new_user, toggle_user_status, delete_user,
     update_user_password, update_user_profile, validate_password_complexity,
-    get_recent_audit_logs, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
+    get_recent_audit_logs, has_permission, verify_audit_integrity, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
 )
-from ui.components import render_top_nav, render_footer, escape_html
+from ui.components import render_top_nav, render_footer, escape_html, format_safe_ui_error
 
 
 def show_settings_view():
@@ -46,7 +46,7 @@ def show_settings_view():
     </div>
     """, unsafe_allow_html=True)
 
-    users_list = get_all_users()
+    users_list = get_all_users(actor_user=user)
     admin_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMIN and u.get("is_active", 1))
     officer_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMISSION_OFFICER and u.get("is_active", 1))
 
@@ -188,7 +188,7 @@ def show_settings_view():
                                 st.success(f"Profile for '{selected_username}' successfully updated!")
                                 st.rerun()
                             except Exception as ex_p:
-                                st.error(str(ex_p))
+                                st.error(format_safe_ui_error(ex_p))
 
                     with btn_c2:
                         btn_label = "🔴 Deactivate" if is_currently_active else "🟢 Activate"
@@ -198,7 +198,7 @@ def show_settings_view():
                                 st.success(f"Accessor '{selected_username}' status updated!")
                                 st.rerun()
                             except Exception as ex_t:
-                                st.error(str(ex_t))
+                                st.error(format_safe_ui_error(ex_t))
 
                     with btn_c3:
                         if st.button("🗑️ Delete Account", width="stretch", type="secondary", key=f"btn_del_user_{selected_username}"):
@@ -207,7 +207,7 @@ def show_settings_view():
                                 st.success(f"Accessor account '{selected_username}' permanently removed.")
                                 st.rerun()
                             except Exception as ex_d:
-                                st.error(str(ex_d))
+                                st.error(format_safe_ui_error(ex_d))
 
                     # ---------------------------------------------------------
                     # PART 2: PASSWORD MANAGEMENT (ANY OFFICER OR YOURSELF)
@@ -260,7 +260,7 @@ def show_settings_view():
                                         st.success(success_msg)
                                         st.rerun()
                                     except Exception as e_pw:
-                                        st.error(str(e_pw))
+                                        st.error(format_safe_ui_error(e_pw))
 
     # =========================================================================
     # TAB 2: PROVISION NEW ACCESSOR ACCOUNT
@@ -349,7 +349,7 @@ def show_settings_view():
                                 st.toast(f"Account '{created['username']}' provisioned successfully!")
                                 st.rerun()
                             except Exception as ex:
-                                st.error(f"❌ Failed to provision account: {str(ex)}")
+                                st.error(f"❌ Failed to provision account: {format_safe_ui_error(ex)}")
 
         with col_info:
             with st.container(border=True):
@@ -384,6 +384,56 @@ def show_settings_view():
     with tab_audit:
         st.markdown("""
         <div style="margin-bottom: 0.85rem;">
+            <h4 style="margin: 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">Audit Log Integrity Verification (SQLite Hash Chain)</h4>
+            <p style="margin: 0; font-size: 0.8rem; color: #64748B;">
+                Read-only cryptographic SHA-256 verification of the local SQLite <code>audit_logs</code> hash chain.
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if has_permission(user, "audit.view"):
+            st.info(
+                "Scope Notice: Integrity checks verify the local **SQLite** `audit_logs` hash chain only. "
+                "PostgreSQL audit log verification is currently unavailable."
+            )
+
+            if st.button("🛡️ Verify Audit Log Integrity", key="btn_verify_audit_integrity", type="secondary"):
+                try:
+                    st.session_state["audit_integrity_result"] = verify_audit_integrity(actor_user=user)
+                except Exception as exc_int:
+                    st.error(format_safe_ui_error(exc_int, fallback="Unable to verify audit log integrity safely."))
+
+            integrity_res = st.session_state.get("audit_integrity_result")
+            if isinstance(integrity_res, dict):
+                if integrity_res.get("valid"):
+                    st.success(f"✅ {integrity_res.get('summary')}")
+                else:
+                    st.error(f"❌ {integrity_res.get('first_failure') or 'Audit log integrity verification failed.'}")
+
+                ic1, ic2, ic3, ic4 = st.columns(4)
+                with ic1:
+                    st.metric("Integrity Status", integrity_res.get("status", "UNKNOWN"))
+                with ic2:
+                    st.metric(
+                        "Total Records Checked",
+                        f"{integrity_res.get('total_records', 0)} ({integrity_res.get('chained_records', 0)} chained)",
+                    )
+                with ic3:
+                    st.metric("Hash Chain Valid", "Yes" if integrity_res.get("valid") else "No")
+                with ic4:
+                    st.metric("Database Checked", integrity_res.get("database_checked", "SQLite (local audit_logs)"))
+
+                st.caption(
+                    f"Verification Timestamp: `{integrity_res.get('verified_at', '-')}` | "
+                    f"PostgreSQL Verified: `No (unavailable — SQLite-only check)`"
+                )
+        else:
+            st.error("⛔ Access Denied: Administrator privileges required to inspect or verify audit logs.")
+
+        st.markdown("<hr style='margin: 0.9rem 0; border: none; border-top: 1px solid #E2E8F0;'/>", unsafe_allow_html=True)
+
+        st.markdown("""
+        <div style="margin-bottom: 0.85rem;">
             <h4 style="margin: 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">Recent Security & RBAC Audit Logs</h4>
             <p style="margin: 0; font-size: 0.8rem; color: #64748B;">
                 Tamper-resistant audit events tracking authentication attempts, account creation, and role updates.
@@ -391,7 +441,7 @@ def show_settings_view():
         </div>
         """, unsafe_allow_html=True)
 
-        logs = get_recent_audit_logs(limit=100)
+        logs = get_recent_audit_logs(limit=100, actor_user=user)
         if not logs:
             st.info("No audit logs recorded yet.")
         else:

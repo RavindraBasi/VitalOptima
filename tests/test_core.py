@@ -16,6 +16,7 @@ from models.forecaster import DemandForecaster
 from models.optimizer import ResourceOptimizer
 from models.simulator import ScenarioSimulator
 from db.database import log_decision, get_decision_logs, init_db
+from services.auth_service import authenticate_user, clear_failed_login_attempts, revoke_server_session
 
 
 class TestCoreFunctionality(unittest.TestCase):
@@ -65,17 +66,24 @@ class TestCoreFunctionality(unittest.TestCase):
         self.assertGreater(len(stressed["mitigations"]), 0)
 
     def test_database_logging(self):
-        initial_count = len(get_decision_logs())
-        log_decision(
-            category="Test Category",
-            recommendation="Test Recommendation",
-            decision="Accepted",
-            administrator="Test Admin",
-            rationale="Unit test verification"
-        )
-        new_logs = get_decision_logs()
-        self.assertEqual(len(new_logs), initial_count + 1)
-        self.assertEqual(new_logs[0]["recommendation"], "Test Recommendation")
+        clear_failed_login_attempts("admin")
+        admin_user = authenticate_user("admin", "Admin@Vital2026!")
+        self.assertIsNotNone(admin_user)
+        try:
+            initial_count = len(get_decision_logs(actor_user=admin_user))
+            log_decision(
+                category="Test Category",
+                recommendation="Test Recommendation",
+                decision="Accepted",
+                administrator="Test Admin",
+                rationale="Unit test verification",
+                actor_user=admin_user,
+            )
+            new_logs = get_decision_logs(actor_user=admin_user)
+            self.assertEqual(len(new_logs), initial_count + 1)
+            self.assertEqual(new_logs[0]["recommendation"], "Test Recommendation")
+        finally:
+            revoke_server_session(admin_user["session_token"])
 
 
 if __name__ == "__main__":
