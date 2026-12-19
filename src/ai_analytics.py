@@ -5,10 +5,8 @@ and capacity bottlenecks directly from real repository CSVs and ML outputs.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Dict, Any, List, Optional
-import numpy as np
+from typing import Dict, Any
 import pandas as pd
 
 # Paths relative to project root

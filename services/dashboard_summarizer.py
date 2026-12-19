@@ -6,11 +6,10 @@ caching with concurrency control, and contextual follow-up query support.
 """
 
 import os
-import re
 import json
 import time
 import threading
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -985,11 +984,11 @@ Return a JSON object conforming exactly to this schema:
                 "status": "success",
                 "query": query,
                 "answer": (
-                    f"**Medical Inventory & Supply Status**:\n\n"
-                    f"• **Critical Trigger**: **N95 Respirators (MSK-N95)** has reached **0 closing stock** against a 30-box reorder threshold.\n"
-                    f"• **Lead Time**: Standard supplier replenishment is **7 days** (PO #9842 has been expedited).\n"
-                    f"• **Other Consumables**: IV Saline and surgical gloves maintain adequate 14+ day buffers.\n"
-                    f"• **Administrative step**: Request emergency mutual-aid transfer of 20 N95 boxes from regional hospital network."
+                    "**Medical Inventory & Supply Status**:\n\n"
+                    "• **Critical Trigger**: **N95 Respirators (MSK-N95)** has reached **0 closing stock** against a 30-box reorder threshold.\n"
+                    "• **Lead Time**: Standard supplier replenishment is **7 days** (PO #9842 has been expedited).\n"
+                    "• **Other Consumables**: IV Saline and surgical gloves maintain adequate 14+ day buffers.\n"
+                    "• **Administrative step**: Request emergency mutual-aid transfer of 20 N95 boxes from regional hospital network."
                 ),
                 "scope": scope_notice
             }

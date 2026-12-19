@@ -7,8 +7,7 @@ import os
 import json
 import re
 import pandas as pd
-from datetime import datetime
-from db.postgres import run_custom_query, fetch_table_df, test_connection
+from db.postgres import run_custom_query
 
 SAMPLE_PROMPT_CHIPS = [
     "🩸 How much blood is available in our blood bank reserves?",
@@ -818,7 +817,7 @@ ORDER BY department ASC, resource_type ASC;"""
 FROM scenarios
 ORDER BY id DESC
 LIMIT {limit};"""
-        summary = f"Saved What-if emergency stress test simulations in PostgreSQL."
+        summary = "Saved What-if emergency stress test simulations in PostgreSQL."
 
     # =========================================================================
     # ROUTE 7: HOURLY DEMAND FORECAST

@@ -5,11 +5,9 @@ audit security events, and manage role credentials.
 """
 import streamlit as st
 import pandas as pd
-from datetime import datetime
 from config import HOSPITAL_NAME, ADMIN_USER, ADMIN_INITIALS, get_system_timestamp
 from services.auth_service import (
-    get_current_user, require_permission, has_permission,
-    get_all_users, create_new_user, toggle_user_status, delete_user,
+    get_current_user, require_permission, get_all_users, create_new_user, toggle_user_status, delete_user,
     update_user_password, update_user_profile, validate_password_complexity,
     get_recent_audit_logs, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
 )

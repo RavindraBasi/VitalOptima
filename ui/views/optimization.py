@@ -77,7 +77,7 @@ def show_optimization():
             if modify_clicked or st.session_state.get(f"show_mod_{rec['id']}", False):
                 st.session_state[f"show_mod_{rec['id']}"] = True
                 mod_text = st.text_input(f"Specify modification for {rec['id']}:", key=f"mod_in_{rec['id']}", placeholder="e.g. Reduce count to 3, route remaining 2 to surgical annex...")
-                mod_reason = st.text_input(f"Clinical or operational justification:", key=f"mod_rs_{rec['id']}", placeholder="e.g. Attending physician requested extra isolation buffer...")
+                mod_reason = st.text_input("Clinical or operational justification:", key=f"mod_rs_{rec['id']}", placeholder="e.g. Attending physician requested extra isolation buffer...")
                 if st.button("Save Modified Allocation", key=f"save_mod_{rec['id']}"):
                     log_decision(
                         category=rec["category"],
