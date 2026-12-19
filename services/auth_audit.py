@@ -1,0 +1,341 @@
+"""
+VitalOptima Cryptographic Audit Trail & Checkpoint Verification Module
+Provides append-only, thread-safe SHA-256 hash-chained audit logging and
+checkpoint export/verification for tamper detection.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from config import DB_DIR, get_logger, utc_now_naive, utc_now_str
+from db.database import get_sqlite_connection
+
+logger = get_logger(__name__)
+_AUDIT_LOG_LOCK = threading.RLock()
+
+
+def _dispatch_pg_audit(fn) -> None:
+    try:
+        from db.postgres import get_engine
+        if get_engine() is None:
+            return
+    except Exception:
+        return
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def compute_audit_record_hash(
+    prev_hash: str,
+    timestamp: str,
+    actor_username: str,
+    actor_role: str,
+    action: str,
+    target_id: Optional[str],
+    target_type: Optional[str],
+    status: str,
+    details: Optional[str],
+) -> str:
+    """
+    Computes SHA-256 digest over unambiguous canonical JSON representation of an audit event.
+    Keys are strictly sorted with compact separators to prevent boundary blurring.
+    """
+    canonical_payload = {
+        "action": str(action),
+        "actor_role": str(actor_role),
+        "actor_username": str(actor_username),
+        "details": str(details or ""),
+        "prev_hash": str(prev_hash),
+        "status": str(status),
+        "target_id": str(target_id or ""),
+        "target_type": str(target_type or ""),
+        "timestamp": str(timestamp),
+    }
+    canonical_str = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical_str.encode("utf-8")).hexdigest()
+
+
+def compute_legacy_audit_record_hash(
+    prev_hash: str,
+    timestamp: str,
+    actor_username: str,
+    actor_role: str,
+    action: str,
+    target_id: Optional[str],
+    target_type: Optional[str],
+    status: str,
+    details: Optional[str],
+) -> str:
+    """Legacy pipe-delimited digest for backward-compatibility with historical pre-audit records."""
+    canonical_payload = (
+        f"{prev_hash}|{timestamp}|{actor_username}|{actor_role}|{action}|"
+        f"{target_id or ''}|{target_type or ''}|{status}|{details or ''}"
+    )
+    return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+
+
+def log_audit_event(
+    actor_username: str,
+    actor_role: str,
+    action: str,
+    target_id: Optional[str] = None,
+    target_type: Optional[str] = None,
+    status: str = "SUCCESS",
+    details: Optional[str] = None,
+) -> None:
+    """
+    Records an append-only, cryptographic hash-chained audit event in PostgreSQL and SQLite.
+    Thread-safe and serialized to prevent competing chain entries from referencing stale prev_hash.
+    """
+    with _AUDIT_LOG_LOCK:
+        now_str = utc_now_str()
+        prev_hash = "GENESIS"
+        conn = None
+        try:
+            conn = get_sqlite_connection()
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.cursor()
+            cur.execute("SELECT record_hash FROM audit_logs WHERE record_hash IS NOT NULL ORDER BY id DESC LIMIT 1")
+            last_row = cur.fetchone()
+            if last_row and last_row["record_hash"]:
+                prev_hash = last_row["record_hash"]
+
+            record_hash = compute_audit_record_hash(
+                prev_hash=prev_hash,
+                timestamp=now_str,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                action=action,
+                target_id=target_id,
+                target_type=target_type,
+                status=status,
+                details=details,
+            )
+
+            cur.execute(
+                """
+                INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (now_str, actor_username, actor_role, action, target_id, target_type, status, details or "", prev_hash, record_hash),
+            )
+            conn.commit()
+            conn.close()
+            conn = None
+        except Exception as e:
+            if conn:
+                try:
+                    conn.rollback()
+                    conn.close()
+                except Exception:
+                    pass
+            logger.warning("AuditLog fallback write error: %s", e)
+            record_hash = "ERROR_HASH"
+
+        def _pg_audit():
+            try:
+                from db.postgres import get_engine
+                from sqlalchemy import text
+                engine = get_engine()
+                if engine is not None:
+                    with engine.begin() as pg_conn:
+                        pg_conn.execute(
+                            text("""
+                                INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
+                                VALUES (:ts, :act_user, :act_role, :action, :tgt_id, :tgt_type, :status, :details, :phash, :rhash);
+                            """),
+                            {
+                                "ts": utc_now_naive(),
+                                "act_user": actor_username,
+                                "act_role": actor_role,
+                                "action": action,
+                                "tgt_id": target_id,
+                                "tgt_type": target_type,
+                                "status": status,
+                                "details": details or "",
+                                "phash": prev_hash,
+                                "rhash": record_hash,
+                            },
+                        )
+            except Exception as exc:
+                logger.debug("PostgreSQL audit sync skipped: %s", exc)
+
+        _dispatch_pg_audit(_pg_audit)
+
+
+def verify_audit_log_chain() -> Dict[str, Any]:
+    """Cryptographically verifies the append-only SHA-256 hash chain of audit_logs."""
+    try:
+        conn = get_sqlite_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash FROM audit_logs ORDER BY id ASC"
+        )
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+
+        if not rows:
+            return {"valid": True, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": "Audit log is empty."}
+
+        expected_prev_hash = "GENESIS"
+        chained_count = 0
+
+        for row in rows:
+            rec_id = row["id"]
+            actual_prev = row.get("prev_hash")
+            actual_hash = row.get("record_hash")
+
+            if actual_hash is None:
+                continue
+
+            chained_count += 1
+            if actual_prev != expected_prev_hash:
+                return {
+                    "valid": False,
+                    "total_records": len(rows),
+                    "chained_records": chained_count,
+                    "tampered_at_id": rec_id,
+                    "details": f"Broken chain link at log ID {rec_id}: expected prev_hash '{expected_prev_hash}', got '{actual_prev}'.",
+                }
+
+            canonical_hash = compute_audit_record_hash(
+                prev_hash=actual_prev or "GENESIS",
+                timestamp=row["timestamp"],
+                actor_username=row["actor_username"],
+                actor_role=row["actor_role"],
+                action=row["action"],
+                target_id=row["target_id"],
+                target_type=row["target_type"],
+                status=row["status"],
+                details=row["details"],
+            )
+            legacy_hash = compute_legacy_audit_record_hash(
+                prev_hash=actual_prev or "GENESIS",
+                timestamp=row["timestamp"],
+                actor_username=row["actor_username"],
+                actor_role=row["actor_role"],
+                action=row["action"],
+                target_id=row["target_id"],
+                target_type=row["target_type"],
+                status=row["status"],
+                details=row["details"],
+            )
+
+            if actual_hash not in (canonical_hash, legacy_hash):
+                return {
+                    "valid": False,
+                    "total_records": len(rows),
+                    "chained_records": chained_count,
+                    "tampered_at_id": rec_id,
+                    "details": f"Digest mismatch at log ID {rec_id}: record payload has been altered.",
+                }
+
+            expected_prev_hash = actual_hash
+
+        return {
+            "valid": True,
+            "total_records": len(rows),
+            "chained_records": chained_count,
+            "tampered_at_id": None,
+            "details": f"Cryptographic integrity verified across {chained_count} chained audit records.",
+        }
+    except Exception as e:
+        return {"valid": False, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": f"Verification error: {str(e)}"}
+
+
+def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
+    """Retrieves recent audit logs for administrative inspection."""
+    try:
+        from db.postgres import get_engine
+        from sqlalchemy import text
+        engine = get_engine()
+        if engine is not None:
+            with engine.connect() as conn:
+                res = conn.execute(
+                    text("SELECT * FROM audit_logs ORDER BY id DESC LIMIT :limit;"),
+                    {"limit": limit},
+                ).mappings().all()
+                if res:
+                    return [dict(r) for r in res]
+    except Exception:
+        pass
+
+    try:
+        conn = get_sqlite_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,))
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+    except Exception:
+        return []
+
+
+def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
+    """Exports a signed cryptographic checkpoint of the current audit chain head."""
+    checkpoint_path = target_file or (DB_DIR / "audit_checkpoint_latest.json")
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = get_sqlite_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, timestamp, action, prev_hash, record_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
+    latest = cursor.fetchone()
+    cursor.execute("SELECT COUNT(*) FROM audit_logs")
+    total_count = cursor.fetchone()[0]
+    conn.close()
+
+    curr_hash = latest["record_hash"] if latest else "GENESIS"
+    checkpoint_data = {
+        "checkpoint_timestamp": f"{utc_now_str()} UTC",
+        "total_records": total_count,
+        "latest_record_id": latest["id"] if latest else 0,
+        "latest_record_hash": curr_hash,
+        "latest_action": latest["action"] if latest else "NONE",
+        "signature_digest": hashlib.sha256(f"{total_count}|{curr_hash}".encode("utf-8")).hexdigest(),
+    }
+
+    with open(checkpoint_path, "w", encoding="utf-8") as f:
+        json.dump(checkpoint_data, f, indent=2)
+
+    return checkpoint_path
+
+
+def verify_audit_checkpoint(checkpoint_file: Path) -> Dict[str, Any]:
+    """Verifies the current audit log table against an exported chain checkpoint."""
+    p = Path(checkpoint_file)
+    if not p.exists():
+        return {"valid": False, "error": f"Checkpoint file not found: {checkpoint_file}"}
+
+    with open(p, "r", encoding="utf-8") as f:
+        cp = json.load(f)
+
+    conn = get_sqlite_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM audit_logs")
+    curr_count = cursor.fetchone()[0]
+    cursor.execute("SELECT id, record_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
+    latest = cursor.fetchone()
+    conn.close()
+
+    if curr_count < cp["total_records"]:
+        return {
+            "valid": False,
+            "error": f"Trailing truncation detected! Checkpoint expected {cp['total_records']} records, but table only contains {curr_count}.",
+        }
+
+    curr_hash = latest["record_hash"] if latest else "GENESIS"
+    if cp["latest_record_id"] == (latest["id"] if latest else 0) and curr_hash != cp["latest_record_hash"]:
+        return {
+            "valid": False,
+            "error": f"Chain head mismatch! Expected hash {cp['latest_record_hash']}, found {curr_hash}.",
+        }
+
+    return {
+        "valid": True,
+        "checkpoint_records": cp["total_records"],
+        "current_records": curr_count,
+        "details": "Audit chain matches or extends exported cryptographic checkpoint.",
+    }

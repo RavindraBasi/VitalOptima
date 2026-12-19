@@ -1,6 +1,7 @@
 """
 VitalOptima Configuration and Constants
 """
+import logging
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -154,6 +155,30 @@ COLORS = {
     "info": "#3B82F6",
     "border": "#E2E8F0"
 }
+
+
+def get_logger(name: str) -> logging.Logger:
+    """Return a consistently configured module logger."""
+    root_logger = logging.getLogger("vitaloptima")
+    if not root_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        )
+        root_logger.addHandler(handler)
+        root_logger.setLevel(logging.INFO)
+    return logging.getLogger(name)
+
+
+def is_postgres_primary() -> bool:
+    """Return True when PostgreSQL is configured as the authoritative primary engine."""
+    db_url = (os.getenv("DATABASE_URL") or "").strip()
+    mode = (os.getenv("DB_PRIMARY_ENGINE", "auto") or "auto").strip().lower()
+    if mode == "sqlite":
+        return False
+    if mode == "postgres":
+        return bool(db_url)
+    return bool(db_url)
 
 
 def is_demo_mode_enabled() -> bool:

@@ -11,8 +11,10 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from config import DB_PATH, utc_now, utc_now_naive, utc_now_str
+from config import DB_PATH, get_logger, utc_now, utc_now_naive, utc_now_str
 from services.auth_service import require_permission, log_audit_event
+
+logger = get_logger(__name__)
 
 # Global re-entrant lock to prevent race conditions during concurrent bed allocations in multi-threaded runtime
 _ALLOCATION_LOCK = threading.RLock()
@@ -88,7 +90,7 @@ def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"[Sync] Error bumping version in SQLite: {e}")
+        logger.warning("Error bumping sync version in SQLite: %s", e)
 
     # PostgreSQL
     try:
@@ -176,7 +178,7 @@ def get_occupied_bed_numbers(department: Optional[str] = None) -> Set[str]:
                 occupied.add(r["bed_number"].strip().upper())
         conn.close()
     except Exception as e:
-        print(f"[AdmissionService] Error fetching occupied beds: {e}")
+        logger.warning("Error fetching occupied beds: %s", e)
     return occupied
 
 
@@ -519,7 +521,7 @@ def create_patient_admission(
                     from db.database import sync_pending_outbox
                     sync_pending_outbox()
                 except Exception as e_outbox:
-                    print(f"[AdmissionService] Surge outbox sync notice: {e_outbox}")
+                    logger.debug("Surge outbox sync notice: %s", e_outbox)
             try:
                 from db.database import record_sync_outbox, sync_pending_outbox
                 record_sync_outbox(
@@ -553,7 +555,7 @@ def create_patient_admission(
                 )
                 sync_pending_outbox()
             except Exception as e_outbox:
-                print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
+                logger.debug("Outbox sync notice: %s", e_outbox)
 
             # 10. Queue Outbound HL7 FHIR Sync (only for local admissions; prevents FHIR loop)
             if origin != "FHIR":
@@ -577,7 +579,7 @@ def create_patient_admission(
                         },
                     )
                 except Exception as e_fhir:
-                    print(f"[AdmissionService] FHIR queue notice: {e_fhir}")
+                    logger.debug("FHIR queue notice: %s", e_fhir)
 
             return {
                 "success": True,
@@ -774,7 +776,7 @@ def discharge_patient(
                     )
                 sync_pending_outbox()
             except Exception as e_outbox:
-                print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
+                logger.debug("Outbox sync notice: %s", e_outbox)
 
             # Queue Outbound HL7 FHIR Encounter=finished update (skip if originated from FHIR)
             if origin != "FHIR":
@@ -795,7 +797,7 @@ def discharge_patient(
                         },
                     )
                 except Exception as e_fhir:
-                    print(f"[AdmissionService] FHIR discharge queue notice: {e_fhir}")
+                    logger.debug("FHIR discharge queue notice: %s", e_fhir)
 
             return {
                 "success": True,
@@ -1027,7 +1029,7 @@ def get_active_admissions(department_filter: Optional[str] = None, limit: int = 
         conn.close()
         return rows
     except Exception as e:
-        print(f"[AdmissionService] Error fetching active admissions: {e}")
+        logger.warning("Error fetching active admissions: %s", e)
         return []
 
 
@@ -1041,7 +1043,7 @@ def get_all_admission_history(limit: int = 200) -> List[Dict[str, Any]]:
         conn.close()
         return rows
     except Exception as e:
-        print(f"[AdmissionService] Error fetching admission history: {e}")
+        logger.warning("Error fetching admission history: %s", e)
         return []
 
 

@@ -16,7 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import DB_PATH, get_ist_now, utc_now, utc_now_str
+from config import DB_PATH, get_ist_now, is_postgres_primary, utc_now, utc_now_str
 
 # Try importing PostgreSQL engine
 try:
@@ -27,6 +27,38 @@ try:
     POSTGRES_AVAILABLE = True
 except Exception:
     POSTGRES_AVAILABLE = False
+
+
+def get_storage_status() -> dict:
+    """Report authoritative primary database engine and pending outbox backlog."""
+    pg_active = False
+    if POSTGRES_AVAILABLE and is_postgres_primary():
+        try:
+            from db.postgres import get_engine
+            pg_active = get_engine() is not None
+        except Exception as exc:
+            logger.debug("PostgreSQL engine probe failed: %s", exc)
+
+    pending = 0
+    failed = 0
+    try:
+        conn = get_sqlite_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT status, COUNT(*) FROM sync_outbox GROUP BY status")
+        counts = dict(cur.fetchall())
+        conn.close()
+        pending = int(counts.get("PENDING", 0))
+        failed = int(counts.get("FAILED", 0))
+    except Exception as exc:
+        logger.debug("Outbox count query skipped: %s", exc)
+
+    return {
+        "primary_engine": "postgresql" if pg_active else "sqlite",
+        "postgres_configured": is_postgres_primary(),
+        "postgres_connected": pg_active,
+        "pending_outbox_events": pending,
+        "failed_outbox_events": failed,
+    }
 
 
 def get_sqlite_connection():
@@ -533,7 +565,7 @@ def init_db():
     dup_active_beds = cursor.fetchall()
     if dup_active_beds:
         dup_summary = ", ".join([f"{r['bed_number']} ({r['cnt']} records)" for r in dup_active_beds])
-        print(f"[DB Migration Notice] Found historical duplicate active bed assignments: {dup_summary}. Preserving records safely.")
+        logger.warning("Found historical duplicate active bed assignments: %s. Preserving records safely.", dup_summary)
     else:
         cursor.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS idx_active_bed_occupancy
@@ -687,7 +719,7 @@ def log_decision(category, recommendation, decision, modified_details="", admini
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"[SQLite] Failed to write fallback log: {e}")
+        logger.warning("SQLite fallback decision log write failed: %s", e)
 
 
 def get_decision_logs():
@@ -700,7 +732,7 @@ def get_decision_logs():
                 df = df.sort_values(by="id", ascending=False)
                 return df.to_dict(orient="records")
         except Exception as e:
-            print(f"[PostgreSQL] Failed to fetch decision logs: {e}")
+            logger.warning("PostgreSQL decision log fetch failed: %s", e)
 
     # Fallback to SQLite
     try:
@@ -711,7 +743,7 @@ def get_decision_logs():
         conn.close()
         return rows
     except Exception as e:
-        print(f"[SQLite] Failed to fetch decision logs: {e}")
+        logger.warning("SQLite decision log fetch failed: %s", e)
         return []
 
 
@@ -724,7 +756,7 @@ def get_recent_activities():
                 df = df.sort_values(by="id", ascending=True)
                 return df.to_dict(orient="records")
         except Exception as e:
-            print(f"[PostgreSQL] Failed to fetch recent activities: {e}")
+            logger.warning("PostgreSQL recent activity fetch failed: %s", e)
 
     # Fallback to SQLite
     try:
@@ -735,7 +767,7 @@ def get_recent_activities():
         conn.close()
         return rows
     except Exception as e:
-        print(f"[SQLite] Failed to fetch recent activities: {e}")
+        logger.warning("SQLite recent activity fetch failed: %s", e)
         return []
 
 
@@ -752,7 +784,7 @@ def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", r
             if ok:
                 return True
         except Exception as e:
-            print(f"[PostgreSQL] Failed to save scenario: {e}")
+            logger.warning("PostgreSQL scenario save failed: %s", e)
 
     # Fallback to SQLite
     try:
@@ -766,7 +798,7 @@ def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", r
         conn.close()
         return True
     except Exception as e:
-        print(f"[SQLite] Failed to save scenario: {e}")
+        logger.warning("SQLite scenario save failed: %s", e)
         return False
 
 
@@ -778,7 +810,7 @@ def get_scenarios(limit=50):
             if not df.empty:
                 return df.to_dict(orient="records")
         except Exception as e:
-            print(f"[PostgreSQL] Failed to fetch scenarios: {e}")
+            logger.warning("PostgreSQL scenario fetch failed: %s", e)
 
     # Fallback to SQLite
     try:
@@ -789,7 +821,7 @@ def get_scenarios(limit=50):
         conn.close()
         return rows
     except Exception as e:
-        print(f"[SQLite] Failed to fetch scenarios: {e}")
+        logger.warning("SQLite scenario fetch failed: %s", e)
         return []
 
 
@@ -820,7 +852,7 @@ def record_sync_outbox(
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"[Outbox] Error logging outbox event: {e}")
+        logger.warning("Error logging sync outbox event: %s", e)
     return event_id
 
 

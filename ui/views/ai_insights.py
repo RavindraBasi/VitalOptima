@@ -195,20 +195,123 @@ def show_ai_insights():
                     st.success(t("ai_refreshed_ok"))
                     st.rerun()
 
-        # Top Executive KPI Cards Row
+        # Top Executive KPI Cards Row (live telemetry from build_evidence_package)
+        @st.cache_data(ttl=120, show_spinner=False)
+        def _load_live_insights_evidence() -> dict:
+            return build_evidence_package()
+
+        ev_live = _load_live_insights_evidence()
+        hist_ev = ev_live.get("historical_census", {})
+        cap_ev = ev_live.get("current_capacity_and_bottlenecks", {})
+        staff_ev = ev_live.get("staffing_roster_shortages", {})
+        inv_ev = ev_live.get("inventory_and_stockouts", {})
+        fc_ev = ev_live.get("ml_forecasting_and_benchmarks", {})
+
+        mean_occ_pct = hist_ev.get("mean_occupancy_pct", 77.7)
+        mean_occ_pts = hist_ev.get("mean_occupancy_patients", 256.6)
+        obs_days = hist_ev.get("total_days_observed", 365)
+
+        understaffed = cap_ev.get("understaffed_units") or []
+        top_under = understaffed[0] if understaffed else {}
+        unit_short_val = (
+            f"-{top_under.get('staffing_deficit_patients', 0)} Beds ({top_under.get('resource_id', 'Unit')})"
+            if top_under else "0 Deficit"
+        )
+        unit_short_sub = (
+            f"{top_under.get('occupied_capacity', 0)} pts vs {top_under.get('staffed_capacity', 0)} staffed beds"
+            if top_under else "All units adequately staffed"
+        )
+
+        bottlenecks = cap_ev.get("demand_bottlenecks") or []
+        top_bn = bottlenecks[0] if bottlenecks else {}
+        bn_dem = int(top_bn.get("forecast_demand", 0) or 0)
+        bn_cap = max(1, int(top_bn.get("usable_capacity", 1) or 1))
+        bn_pct = round((bn_dem / bn_cap) * 100) if top_bn else 0
+        bn_val = (
+            f"-{top_bn.get('capacity_shortfall', 0)} Beds ({top_bn.get('resource_id', 'ICU')})"
+            if top_bn else "0 Deficit"
+        )
+        bn_sub = (
+            f"{bn_dem} demand vs {bn_cap} beds ({bn_pct}%)"
+            if top_bn else "No acute unit bottleneck"
+        )
+
+        stockouts = inv_ev.get("stockout_items") or []
+        top_stk = stockouts[0] if stockouts else {}
+        stk_count = len(stockouts)
+        stk_val = (
+            f"{stk_count} Item ({top_stk.get('item_id', 'SKU')})"
+            if stk_count > 0 else "0 Stockouts"
+        )
+        stk_sub = (
+            f"{top_stk.get('closing_stock', 0)} units in stock ({inv_ev.get('snapshot_date', 'latest')})"
+            if stk_count > 0 else f"All {inv_ev.get('total_tracked_skus', 0)} SKUs stocked"
+        )
+
         kpi1, kpi2, kpi3, kpi4 = st.columns(4)
         with kpi1:
-            render_metric_card(t("ai_kpi_hist_baseline"), "78.2% Occ", "365-day mean (258.1 pts)", card_type="default", icon="🏥")
+            render_metric_card(
+                t("ai_kpi_hist_baseline"),
+                f"{mean_occ_pct}% Occ",
+                f"{obs_days}-day mean ({mean_occ_pts} pts)",
+                card_type="default",
+                icon="🏥",
+            )
         with kpi2:
-            render_metric_card(t("ai_kpi_unit_shortage"), "-4 Beds (GB-MED)", "95 pts vs 91 staffed beds", card_type="alert", icon="🚨")
+            render_metric_card(
+                t("ai_kpi_unit_shortage"),
+                unit_short_val,
+                unit_short_sub,
+                card_type="alert" if top_under else "success",
+                icon="🚨",
+            )
         with kpi3:
-            render_metric_card(t("ai_kpi_crit_deficit"), "-2 Beds (ICU-SICU)", "13 demand vs 11 beds (118%)", card_type="warning", icon="🩺")
+            render_metric_card(
+                t("ai_kpi_crit_deficit"),
+                bn_val,
+                bn_sub,
+                card_type="warning" if top_bn else "success",
+                icon="🩺",
+            )
         with kpi4:
-            render_metric_card(t("ai_kpi_stockout"), "1 Item (N95)", "0 units in stock on Dec 31", card_type="alert", icon="📦")
+            render_metric_card(
+                t("ai_kpi_stockout"),
+                stk_val,
+                stk_sub,
+                card_type="alert" if stk_count > 0 else "success",
+                icon="📦",
+            )
 
         st.html("<div style='height: 0.65rem;'></div>")
 
-        # Executive Summary: Less Textual, Structured Key Points
+        peak_fc_pct = fc_ev.get("peak_projected_occupancy_pct", 79.3)
+        shortage_events = staff_ev.get("shortage_events") or []
+        top_shift = shortage_events[0] if shortage_events else {}
+        cap_desc = (
+            f"Hospital-wide census holds at <strong>{mean_occ_pct}%</strong> "
+            f"({mean_occ_pts} pts baseline across {obs_days} days). "
+            f"7-day forward ML forecast peaks at <strong>{peak_fc_pct}%</strong>."
+        )
+        bn_desc = (
+            f"{top_under.get('department', 'Medicine')} (<strong>{top_under.get('resource_id', 'GB-MED')}</strong>) "
+            f"reports -{top_under.get('staffing_deficit_patients', 0)} staffed capacity deficit; "
+            f"{top_bn.get('department', 'Critical Care')} (<strong>{top_bn.get('resource_id', 'ICU-SICU')}</strong>) is at <strong>{bn_pct}%</strong> demand."
+            if (top_under or top_bn) else t("ai_kt_bn_desc")
+        )
+        shift_desc = (
+            f"7-day roster detects <strong>{staff_ev.get('total_shortage_shifts_count', 0)} shortage shifts</strong> "
+            f"(top gap: {top_shift.get('department', 'Unit')} {top_shift.get('shift', '')} — "
+            f"{top_shift.get('available_count', 0)} available vs {top_shift.get('required_count', 0)} required)."
+            if shortage_events else "All scheduled shifts meet minimum staffing ratios."
+        )
+        stock_desc = (
+            f"<strong>{top_stk.get('item_name', 'Critical Item')} ({top_stk.get('item_id', '')})</strong> "
+            f"at <strong>{top_stk.get('closing_stock', 0)} {top_stk.get('unit', 'units')}</strong> "
+            f"(reorder threshold: {top_stk.get('reorder_threshold', 0)}). Immediate replenishment advised."
+            if stk_count > 0 else f"All {inv_ev.get('total_tracked_skus', 0)} tracked inventory SKUs are above safety thresholds."
+        )
+
+        # Executive Summary: Live Telemetry Key Points
         st.html(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #1E60F2; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.65rem;">
@@ -219,14 +322,14 @@ def show_ai_insights():
                     {t('ai_evidence_grounded')}
                 </span>
             </div>
-            
+
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.65rem;">
                 <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.65rem 0.85rem;">
                     <div style="font-size: 0.76rem; font-weight: 700; color: #1E60F2; margin-bottom: 0.2rem;">
                         {t('ai_kt_cap_hdr')}
                     </div>
                     <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {t('ai_kt_cap_desc')}
+                        {cap_desc}
                     </div>
                 </div>
 
@@ -235,7 +338,7 @@ def show_ai_insights():
                         {t('ai_kt_bn_hdr')}
                     </div>
                     <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {t('ai_kt_bn_desc')}
+                        {bn_desc}
                     </div>
                 </div>
 
@@ -244,7 +347,7 @@ def show_ai_insights():
                         {t('ai_kt_shift_hdr')}
                     </div>
                     <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {t('ai_kt_shift_desc')}
+                        {shift_desc}
                     </div>
                 </div>
 
@@ -253,7 +356,7 @@ def show_ai_insights():
                         {t('ai_kt_stock_hdr')}
                     </div>
                     <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {t('ai_kt_stock_desc')}
+                        {stock_desc}
                     </div>
                 </div>
             </div>

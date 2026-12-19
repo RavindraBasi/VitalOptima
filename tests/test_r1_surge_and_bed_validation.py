@@ -13,22 +13,26 @@ class TestR1SurgeAndBedValidation(unittest.TestCase):
 
         cls.temp_dir = tempfile.TemporaryDirectory()
         cls.db_path = Path(cls.temp_dir.name) / "r1_test.db"
-        cls.config_path_patch = patch.object(config, "DB_PATH", cls.db_path)
-        cls.config_path_patch.start()
         cls.database = importlib.import_module("db.database")
         cls.admissions = importlib.import_module("services.admission_service")
         cls.surge = importlib.import_module("services.surge_service")
         cls.bed_board = importlib.import_module("services.bed_board_service")
-        cls.database.DB_PATH = cls.db_path
-        cls.admissions.DB_PATH = cls.db_path
-        cls.surge.DB_PATH = cls.db_path
-        cls.bed_board.DB_PATH = cls.db_path
+        cls._patches = [
+            patch.object(config, "DB_PATH", cls.db_path),
+            patch.object(cls.database, "DB_PATH", cls.db_path),
+            patch.object(cls.admissions, "DB_PATH", cls.db_path),
+            patch.object(cls.surge, "DB_PATH", cls.db_path),
+            patch.object(cls.bed_board, "DB_PATH", cls.db_path),
+        ]
+        for p in cls._patches:
+            p.start()
         cls.database.init_db()
         cls.admin = {"username": "r1-admin", "role": "ADMIN"}
 
     @classmethod
     def tearDownClass(cls):
-        cls.config_path_patch.stop()
+        for p in reversed(cls._patches):
+            p.stop()
         cls.temp_dir.cleanup()
 
     def setUp(self):
