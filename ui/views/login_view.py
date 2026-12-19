@@ -65,7 +65,7 @@ def _render_password_change_modal(pending_user: dict):
         )
         confirm_pw = st.text_input(t("login_conf_pw"), type="password", key="force_conf_pw")
 
-        submitted_pw = st.form_submit_button(t("login_update_pw_btn"), type="primary", width="stretch")
+        submitted_pw = st.form_submit_button(t("login_update_pw_btn"), type="primary", use_container_width=True)
         if submitted_pw:
             if not current_pw or not new_pw or not confirm_pw:
                 st.error(t("login_fill_all_pw"))
@@ -85,7 +85,7 @@ def _render_password_change_modal(pending_user: dict):
                     else:
                         st.error(f"❌ {res_msg}")
 
-    if st.button(t("login_cancel_signin"), width="stretch"):
+    if st.button(t("login_cancel_signin"), use_container_width=True):
         st.session_state.pop("pending_pw_change_user", None)
         st.rerun()
 
@@ -475,32 +475,40 @@ def _get_login_static_css() -> str:
         100% { opacity: 1; transform: translateY(0); }
     }
 
-    /* Small Blue Downward Arrow with gentle jump indicating login form below */
+    @keyframes vo-fade-in {
+        0% { opacity: 0; }
+        100% { opacity: 1; }
+    }
+
+    /* Small Blue Downward Arrow fixed at bottom center with bouncing cue */
     div[class*="st-key-btn_get_started"],
     div[class*="st-key-btn_get_started"] > div,
     div[class*="st-key-btn_get_started"] [data-testid="stButton"] {
         width: 100% !important;
-        display: flex !important;
-        justify-content: center !important;
-        align-items: center !important;
-        position: relative !important;
-        z-index: 2 !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
     }
 
     div[class*="st-key-btn_get_started"] {
-        margin-top: 1rem !important;
         opacity: 0;
-        transform: translateY(12px);
-        animation: vo-fade-up 0.6s cubic-bezier(0.16, 1, 0.3, 1) 2.2s forwards;
+        animation: vo-fade-in 0.55s ease 2.2s forwards;
     }
 
     div[class*="st-key-btn_get_started"] button,
     div[data-testid*="btn_get_started"] button {
-        width: 42px !important;
-        min-width: 42px !important;
-        height: 42px !important;
-        min-height: 42px !important;
-        margin: 0 auto !important;
+        position: fixed !important;
+        bottom: 2rem !important;
+        left: calc(50% - 23px) !important;
+        right: auto !important;
+        z-index: 9990 !important;
+        width: 46px !important;
+        min-width: 46px !important;
+        height: 46px !important;
+        min-height: 46px !important;
+        margin: 0 !important;
         padding: 0 !important;
         border-radius: 9999px !important;
         background: linear-gradient(135deg, #2563EB 0%, #3B82F6 100%) !important;
@@ -510,9 +518,9 @@ def _get_login_static_css() -> str:
         align-items: center !important;
         justify-content: center !important;
         box-shadow:
-            0 8px 20px -4px rgba(37, 99, 235, 0.42),
-            0 2px 8px rgba(59, 130, 246, 0.25) !important;
-        animation: vo-arrow-jump 1.7s ease-in-out 2.75s infinite !important;
+            0 8px 22px -4px rgba(37, 99, 235, 0.48),
+            0 2px 10px rgba(59, 130, 246, 0.3) !important;
+        animation: vo-arrow-jump 1.5s ease-in-out 2.75s infinite !important;
         transition:
             transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
             box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
@@ -520,10 +528,24 @@ def _get_login_static_css() -> str:
     }
 
     @keyframes vo-arrow-jump {
-        0%, 100% { transform: translateY(0); }
-        42% { transform: translateY(6px); }
-        62% { transform: translateY(2px); }
-        78% { transform: translateY(5px); }
+        0%, 100% {
+            transform: translateY(0);
+            box-shadow:
+                0 8px 22px -4px rgba(37, 99, 235, 0.45),
+                0 0 0 0 rgba(59, 130, 246, 0.35);
+        }
+        38% {
+            transform: translateY(-10px);
+            box-shadow:
+                0 14px 26px -4px rgba(37, 99, 235, 0.52),
+                0 0 0 8px rgba(59, 130, 246, 0);
+        }
+        58% {
+            transform: translateY(-2px);
+        }
+        76% {
+            transform: translateY(-6px);
+        }
     }
 
     div[class*="st-key-btn_get_started"] button p {

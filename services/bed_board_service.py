@@ -344,36 +344,33 @@ def get_bed_board_data():
                 if bed["status"] == "Available"
             ]
 
-            # Admissions determine occupancy.
-            # Do not allow individual free beds to exceed the
-            # aggregate availability recorded in department_resources.
-            allowed_available = min(
-                max(
-                    0,
-                    available_capacity - next(
-                        (
-                            int(value)
-                            for name, value in surge_reductions.items()
-                            if name.strip().lower() == department_key
-                        ),
-                        0,
-                    ),
+            # Admissions determine named occupied beds; reconcile any remaining
+            # baseline occupied_capacity from department_resources as Occupied.
+            surge_red = next(
+                (
+                    int(value)
+                    for name, value in surge_reductions.items()
+                    if name.strip().lower() == department_key
                 ),
+                0,
+            )
+            allowed_available = min(
+                max(0, available_capacity - surge_red),
                 len(operational_available_beds)
             )
+            surge_held_count = max(0, min(surge_red, len(operational_available_beds) - allowed_available))
 
-            for bed in operational_available_beds[
-                allowed_available:
-            ]:
-                bed["status"] = "Unavailable"
+            remaining_occupied_needed = max(0, occupied_capacity - len(occupied_beds))
+            for idx_b, bed in enumerate(operational_available_beds[allowed_available:]):
+                if idx_b < surge_held_count:
+                    bed["status"] = "Unavailable"
+                    bed["surge_restricted"] = True
+                elif remaining_occupied_needed > 0:
+                    bed["status"] = "Occupied"
+                    remaining_occupied_needed -= 1
+                else:
+                    bed["status"] = "Unavailable"
 
-            # The aggregate capacity values remain authoritative.
-            # Individual beds are not allowed to invent additional
-            # available capacity.
-            #
-            # The values below are intentionally retained for clarity
-            # and future reconciliation logic.
-            _ = occupied_capacity
             _ = unavailable_capacity
 
             beds.extend(department_beds)

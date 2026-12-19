@@ -1006,10 +1006,13 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         """)
         values = [int(r["discharges"] or 0) for r in cursor.fetchall()]
         cursor.execute(
-            "SELECT COUNT(*) AS active_count FROM patient_admissions "
-            "WHERE status = 'Admitted'"
+            "SELECT admission_id, patient_id, patient_name, department, bed_number, admitted_at "
+            "FROM patient_admissions "
+            "WHERE status = 'Admitted' AND bed_number IS NOT NULL "
+            "ORDER BY admitted_at ASC"
         )
-        active_count = int(cursor.fetchone()["active_count"] or 0)
+        admitted_rows = [dict(r) for r in cursor.fetchall()]
+        active_count = len(admitted_rows)
     finally:
         conn.close()
 
@@ -1020,13 +1023,85 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         0,
         min(active_count, int(round(average_daily_discharges / 4.0)))
     )
+    predicted_freeing_beds = [
+        {
+            "bed_number": str(r["bed_number"]).upper(),
+            "department": r["department"],
+            "patient_name": r["patient_name"],
+            "admitted_at": r["admitted_at"],
+            "estimated_window": "≤ 6h",
+        }
+        for r in admitted_rows[:predicted_count]
+    ]
     return {
         "horizon": "6 hours",
         "predicted_discharges": predicted_count,
+        "predicted_freeing_beds": predicted_freeing_beds,
         "average_daily_discharges": round(average_daily_discharges, 1),
         "confirmed_discharges_changed": 0,
         "source": "Existing hospital census discharge history",
         "predictive_only": True
+    }
+
+
+def recommend_bed_assignment(
+    department: str,
+    admission_type: str = "Emergency",
+    isolation_required: bool = False,
+) -> Dict[str, Any]:
+    """
+    Recommend an optimal bed assignment respecting department compatibility,
+    active surge restrictions, and clinical isolation rules.
+    """
+    cleaned_dept = (department or "Medicine").strip()
+    overflow_map = {
+        "Medicine": ["Medicine", "Surgery", "Orthopedics"],
+        "Surgery": ["Surgery", "Medicine", "Orthopedics"],
+        "Orthopedics": ["Orthopedics", "Surgery", "Medicine"],
+        "Pediatrics": ["Pediatrics"],
+        "Obstetrics": ["Obstetrics"],
+        "Medical ICU": ["Medical ICU", "Surgical ICU"],
+        "Surgical ICU": ["Surgical ICU", "Medical ICU"],
+        "ED Adult": ["ED Adult", "Medicine", "Surgery"],
+        "ED Pediatric": ["ED Pediatric", "Pediatrics"],
+        "ED Resuscitation": ["ED Resuscitation", "Medical ICU", "Surgical ICU"],
+    }
+    isolation_restricted_depts = {"ED Adult", "Day Surgery", "Main Theatre"}
+    candidates = overflow_map.get(cleaned_dept, [cleaned_dept])
+    if isolation_required:
+        # Airborne/contact isolation cannot be placed in open/shared bays
+        iso_candidates = [d for d in candidates if d not in isolation_restricted_depts]
+        if not iso_candidates:
+            iso_candidates = ["Medical ICU", "Surgical ICU", "Medicine"]
+        candidates = iso_candidates
+
+    for idx, cand_dept in enumerate(candidates):
+        avail_beds = get_available_beds_for_department(cand_dept)
+        if avail_beds:
+            # Prefer highest-numbered private/end-of-ward beds for isolation cases
+            chosen_bed = avail_beds[-1] if isolation_required else avail_beds[0]
+            return {
+                "recommended": True,
+                "department": cand_dept,
+                "bed_number": chosen_bed,
+                "is_overflow": idx > 0 or cand_dept.lower() != cleaned_dept.lower(),
+                "isolation_compliant": True,
+                "admission_type": admission_type,
+                "reason": (
+                    f"Isolation-compliant bed {chosen_bed} in {cand_dept}"
+                    if isolation_required
+                    else f"Optimal available bed {chosen_bed} in {cand_dept}"
+                ),
+            }
+
+    return {
+        "recommended": False,
+        "department": cleaned_dept,
+        "bed_number": None,
+        "is_overflow": False,
+        "isolation_compliant": not isolation_required,
+        "admission_type": admission_type,
+        "reason": f"No available beds in {cleaned_dept} or compatible overflow units.",
     }
 
 
