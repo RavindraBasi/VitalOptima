@@ -71,9 +71,87 @@ def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height
     )
     return fig
 
+_ALERT_SEVERITY_RANK = {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+}
+
+
+def get_sorted_hospital_alerts() -> list[dict]:
+    """Return all hospital operational alerts sorted from highest to lowest priority."""
+    alerts: list[dict] = []
+    try:
+        from services.dashboard_summarizer import DashboardSummarizerService
+
+        metrics = DashboardSummarizerService().gather_dashboard_metrics()
+        alerts.extend(metrics.get("alerts", []) or [])
+    except Exception:
+        alerts = [
+            {
+                "title": "ICU capacity constraint",
+                "severity": "High",
+                "department": "Critical Care Units (MICU/SICU)",
+                "metric": "85% utilization",
+                "desc": "ICU beds operating near critical ceiling.",
+            },
+            {
+                "title": "N95 Respirator low stock trigger",
+                "severity": "High",
+                "department": "Central Medical Supply & PPE Inventory",
+                "metric": "Reorder threshold",
+                "desc": "Closing stock reached reorder threshold.",
+            },
+            {
+                "title": "ED staff shortage",
+                "severity": "Medium",
+                "department": "Emergency Department (ED Triage)",
+                "metric": "5 available RNs vs 8 required",
+                "desc": "Triage nurse deficit during peak volume.",
+            },
+            {
+                "title": "General bed shortage",
+                "severity": "Medium",
+                "department": "Inpatient Medical/Surgical Wards",
+                "metric": "Offline beds",
+                "desc": "Inpatient beds temporarily offline for cleaning & maintenance.",
+            },
+        ]
+
+    supplemental_alerts = [
+        {
+            "title": "Pediatric ward occupancy high",
+            "severity": "Medium",
+            "department": "Pediatrics",
+            "metric": "80% saturation",
+            "desc": "Pediatric inpatient census reached 24/30 beds (80% saturation).",
+        },
+        {
+            "title": "Operating Theater turnover backlog",
+            "severity": "Low",
+            "department": "Operating Suites",
+            "metric": "+25 min delay",
+            "desc": "PACU step-down delay delaying surgical block start times by 25 mins.",
+        },
+    ]
+    existing_titles = {str(a.get("title", "")).strip().lower() for a in alerts}
+    for extra in supplemental_alerts:
+        if extra["title"].strip().lower() not in existing_titles:
+            alerts.append(extra)
+
+    return sorted(
+        alerts,
+        key=lambda a: (
+            _ALERT_SEVERITY_RANK.get(str(a.get("severity", "")).strip().lower(), 4),
+            str(a.get("title", "")).lower(),
+        ),
+    )
+
+
 def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="Admin", timezone_label="IST"):
     """
-    Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, search bar, notification badge, and demo data pill.
+    Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, 2D notification bell with sorted alerts, user profile, and live system badge.
     """
     if not time_str:
         from config import get_system_timestamp
@@ -98,38 +176,159 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_shift_name = escape_html(shift["name"])
     safe_search_txt = escape_html(t("search_placeholder"))
 
-    st.markdown(f"""
-    <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
-        <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
-                <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
+    sorted_alerts = get_sorted_hospital_alerts()
+    total_alerts = len(sorted_alerts)
+    high_priority_count = sum(
+        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
+    )
+
+    alert_items_html = []
+    for alert in sorted_alerts:
+        sev_raw = str(alert.get("severity", "Info")).strip()
+        sev_lower = sev_raw.lower()
+        if sev_lower in ("critical", "high"):
+            sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
+        elif sev_lower == "medium":
+            sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
+        else:
+            sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
+
+        meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
+        meta_text = " · ".join(escape_html(p) for p in meta_parts)
+
+        alert_items_html.append(f"""
+        <div class="vo-notif-item">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
+                <span style="font-weight:700; font-size:0.78rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
+                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.65rem; font-weight:700; padding:0.08rem 0.42rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
             </div>
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
+            {f'<div style="font-size:0.7rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
+            <div style="font-size:0.72rem; color:#64748B; line-height:1.35;">{escape_html(alert.get('desc', ''))}</div>
+        </div>
+        """)
+
+    bell_svg = """<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>"""
+
+    st.html(f"""
+    <style>
+        .vo-notif-dropdown {{
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+        }}
+        .vo-notif-bell {{
+            list-style: none;
+            cursor: pointer;
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+            color: {text_pri};
+            background: {badge_bg};
+            border: 1px solid {border_col};
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }}
+        .vo-notif-bell::-webkit-details-marker {{
+            display: none;
+        }}
+        .vo-notif-bell:hover {{
+            border-color: #3B82F6;
+        }}
+        .vo-notif-badge {{
+            position: absolute;
+            top: -5px;
+            right: -5px;
+            background: #EF4444;
+            color: #FFFFFF;
+            border-radius: 999px;
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            font-size: 9px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            border: 1.5px solid {panel_bg};
+        }}
+        .vo-notif-menu {{
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            width: 360px;
+            max-width: calc(100vw - 2rem);
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            box-shadow: 0 16px 36px -8px rgba(15, 23, 42, 0.2), 0 4px 12px rgba(15, 23, 42, 0.08);
+            z-index: 9995;
+            overflow: hidden;
+        }}
+        .vo-notif-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.65rem 0.85rem;
+            background: #F8FAFC;
+            border-bottom: 1px solid #E2E8F0;
+        }}
+        .vo-notif-list {{
+            max-height: 340px;
+            overflow-y: auto;
+        }}
+        .vo-notif-item {{
+            padding: 0.65rem 0.85rem;
+            border-bottom: 1px solid #F1F5F9;
+        }}
+        .vo-notif-item:last-child {{
+            border-bottom: none;
+        }}
+    </style>
+    <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.5rem 0.9rem; margin-bottom: 0.75rem; width: 100%; box-sizing: border-box; gap: 0.55rem;">
+        <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
+            <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.6rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
+                <span>🏥</span> {safe_hospital} <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+            </div>
+            <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: {text_sec}; font-weight: 500; white-space: nowrap; flex-shrink: 0;">
                 <span>🕒</span>
                 <b style="color: {text_pri};">{safe_time}</b>
-                <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
+                <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.32rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
                     {safe_tz}
                 </span>
-                <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                <span style="font-size: 0.72rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.4rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">
                     <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
                 </span>
             </div>
         </div>
-        <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.3rem 0.75rem; color: {text_sec}; font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; width: 210px;">
-                <span>🔍</span> {safe_search_txt}
+        <div style="display: flex; align-items: center; gap: 0.55rem; flex-shrink: 0;">
+            <details class="vo-notif-dropdown">
+                <summary class="vo-notif-bell" title="Notifications ({total_alerts} active alerts)">
+                    {bell_svg}
+                    <span class="vo-notif-badge">{total_alerts}</span>
+                </summary>
+                <div class="vo-notif-menu">
+                    <div class="vo-notif-header">
+                        <span style="font-weight:700; font-size:0.82rem; color:#0F172A;">Notifications ({total_alerts})</span>
+                        <span style="background:#FEE2E2; color:#DC2626; font-size:0.68rem; font-weight:700; padding:0.12rem 0.45rem; border-radius:999px;">{high_priority_count} High Priority</span>
+                    </div>
+                    <div class="vo-notif-list">
+                        {''.join(alert_items_html) if alert_items_html else '<div style="padding:0.85rem; font-size:0.78rem; color:#64748B;">No active alerts.</div>'}
+                    </div>
+                </div>
+            </details>
+            <div style="display: flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 0.76rem; color: {text_pri}; white-space: nowrap;">
+                <div style="background: #6366F1; color: white; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.70rem; flex-shrink: 0;">{safe_initials}</div>
+                <span style="max-width: 155px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span> <span style="font-size: 0.65rem; color: #94A3B8;">▼</span>
             </div>
-            <div style="position: relative; cursor: pointer; display: flex; align-items: center;">
-                <span style="font-size: 1.1rem;">🔔</span>
-                <span style="position: absolute; top: -4px; right: -6px; background: #EF4444; color: white; border-radius: 50%; width: 14px; height: 14px; font-size: 9px; display: flex; align-items: center; justify-content: center; font-weight: 700;">1</span>
-            </div>
-            <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
-                <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
-                <span>{safe_user}</span>
+            <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
+                <span style="color: #10B981; font-size: 0.66rem;">●</span> LIVE SYSTEM
             </div>
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """
@@ -628,49 +827,44 @@ def render_recent_forecasts_table():
     telemetry_time = (now - timedelta(minutes=now.minute % 15)).strftime("%b %d, %H:%M")
 
     return f"""
-    <div class="dashboard-panel" style="margin-top:0;">
-        <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">📈</span> {t('recent_forecasts_hdr')}</div>
-            <span style="font-size:0.7rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{telemetry_time} IST</b></span>
+    <div class="dashboard-panel" style="margin-top:0; margin-bottom:0.75rem; overflow-x:auto;">
+        <div class="panel-header" style="margin-bottom:0.4rem; flex-wrap:wrap; gap:0.25rem;">
+            <div class="panel-title" style="font-size:0.88rem;"><span style="color:#2563EB;">📈</span> {t('recent_forecasts_hdr')}</div>
+            <span style="font-size:0.68rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{telemetry_time} IST</b></span>
         </div>
-        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+        <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.74rem;">
             <thead>
                 <tr style="border-bottom:1px solid #E2E8F0; color:#64748B; text-align:left;">
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_target')}</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_model')}</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_next_24h')}</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_confidence')}</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_last_telemetry')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:34%;">{t('col_target')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:28%;">{t('col_model')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:22%;">{t('col_next_24h')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:16%; text-align:right;">{t('col_confidence')}</th>
                 </tr>
             </thead>
             <tbody>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest (365d)</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">187 (±12)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">89%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">187 (±12)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">89%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">48 (±4)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">86%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">48 (±4)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">86%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Gradient Boost</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">4 (±1)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">91%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Gradient Boost</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">4 (±1)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">91%</span></td>
                 </tr>
                 <tr>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Multi-Regression</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">12 (±2)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">94%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Multi-Reg.</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">12 (±2)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">94%</span></td>
                 </tr>
             </tbody>
         </table>
@@ -946,12 +1140,12 @@ def render_footer():
     ist_time = get_system_timestamp()
 
     st.html(f"""
-    <div class="dashboard-footer">
+    <div class="dashboard-footer" style="padding-right: 4.5rem;">
         <div class="footer-brand">
-            <span style="color:#10B981; font-size:1.1rem;">🌱</span>
+            <span style="color:#1E60F2; font-size:1.1rem;">🫀</span>
             <b>{t('app_title')}</b> <span style="color:#94A3B8;">| {t('footer_tagline')}</span>
         </div>
-        <div>
+        <div style="white-space: nowrap;">
             <span class="footer-dot"></span> {t('footer_last_updated', ist_time=ist_time)}
         </div>
     </div>

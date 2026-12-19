@@ -16,8 +16,13 @@ from services.surge_service import (
 def render_surge_book(compact=True, user=None):
     book = get_surge_book(event_limit=5 if compact else 30)
     state = book["current"]
-    title = "🚨 Operational Surge Book"
-    st.markdown(f"### {title}")
+    st.html("""
+    <div class="panel-header" style="margin-bottom: 0.35rem;">
+        <div class="panel-title" style="font-size: 0.90rem; white-space: nowrap;">
+            <span style="color:#EF4444;">🚨</span> Operational Surge Book
+        </div>
+    </div>
+    """)
 
     if state["is_active"]:
         st.warning(
@@ -53,14 +58,21 @@ def render_surge_book(compact=True, user=None):
         _render_controls(state, user)
 
     if book["events"]:
-        st.markdown("#### Recent Surge Events")
-        rows = [{
-            "Time": event["occurred_at"],
-            "Event": event["event_type"].replace("_", " ").title(),
-            "Affected Departments": ", ".join(event["affected_departments"]),
-            "Responsible User": event["actor_username"],
-            "Details": event["reason"],
-        } for event in book["events"]]
+        st.html("<div style='font-size:0.82rem; font-weight:700; color:#0F172A; margin:0.5rem 0 0.3rem 0;'>Recent Surge Events</div>")
+        if compact:
+            rows = [{
+                "Event": event["event_type"].replace("_", " ").title(),
+                "Units": ", ".join(event["affected_departments"]) or "—",
+                "By": event["actor_username"],
+            } for event in book["events"]]
+        else:
+            rows = [{
+                "Time": event["occurred_at"],
+                "Event": event["event_type"].replace("_", " ").title(),
+                "Affected Departments": ", ".join(event["affected_departments"]),
+                "Responsible User": event["actor_username"],
+                "Details": event["reason"],
+            } for event in book["events"]]
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     elif not compact:
         st.info("No operational surge events have been recorded.")
@@ -68,13 +80,20 @@ def render_surge_book(compact=True, user=None):
 
 def _render_controls(state, user):
     departments = get_all_departments()
-    options = [
-        row["department"] for row in departments
+    dept_by_name = {
+        row["department"]: row for row in departments
         if int(row.get("total_capacity", 0)) > 0
-    ]
+    }
+    options = sorted(dept_by_name.keys())
 
     if not state["is_active"]:
         with st.expander("Activate operational surge", expanded=False):
+            affected = st.multiselect(
+                "Affected departments",
+                options,
+                key="surge_activate_departments",
+                help="Select departments from the hospital database to configure bed restrictions.",
+            )
             with st.form("surge_activate_form"):
                 surge_type = st.selectbox(
                     "Surge type",
@@ -93,31 +112,25 @@ def _render_controls(state, user):
                     value=20,
                     key="surge_activate_level",
                 )
-                affected = st.multiselect(
-                    "Affected departments",
-                    options,
-                    key="surge_activate_departments",
-                )
                 reductions = {}
                 if affected:
                     st.caption("Optional operational bed-capacity restrictions")
                     for department in affected:
-                        resource = next(
-                            row for row in departments
-                            if row["department"] == department
-                        )
+                        resource = dept_by_name[department]
                         maximum = max(0, int(resource["available_capacity"]))
                         if maximum:
                             reduction = st.number_input(
-                                f"{department} beds unavailable during surge",
+                                f"{department} beds unavailable during surge (max {maximum} available)",
                                 min_value=0,
                                 max_value=maximum,
-                                value=0,
+                                value=min(1, maximum),
                                 step=1,
                                 key=f"surge_reduction_{department}",
                             )
                             if reduction:
                                 reductions[department] = int(reduction)
+                        else:
+                            st.caption(f"{department}: 0 available beds to restrict.")
                 reason = st.text_input(
                     "Reason for activation",
                     key="surge_activate_reason",

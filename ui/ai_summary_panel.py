@@ -89,6 +89,11 @@ def render_floating_ai_assistant():
         padding: 0 !important;
         margin: 0 !important;
     }
+    div[class*="st-key-btn_floating_ai_trigger"] button *,
+    div[data-testid*="btn_floating_ai_trigger"] button * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }
     div[class*="st-key-btn_floating_ai_trigger"] button:hover,
     div[data-testid*="btn_floating_ai_trigger"] button:hover {
         transform: scale(1.1) translateY(-3px) !important;

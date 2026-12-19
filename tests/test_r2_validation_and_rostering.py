@@ -25,7 +25,6 @@ import pandas as pd
 
 from models.nurse_roster import (
     DEFAULT_STAFF_COUNTS,
-    EmploymentCategoryPolicy,
     NurseRosterOptimizer,
     WorkforcePolicy,
     build_nurse_pool,
