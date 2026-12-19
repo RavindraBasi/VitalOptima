@@ -610,6 +610,19 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "fhir_test_conn_btn": "🔎 Test Connection",
         "fhir_sync_now_btn": "🔄 Sync FHIR Now",
         "adm_subtitle": "Register inpatient admissions, assign clinical beds transactionally, monitor active rosters, and manage discharges.",
+        # --- Voice Input Module ---
+        "voice_section_title": "🎙️ Voice Input (Wispr Flow & Speech Models)",
+        "voice_engine_lbl": "Speech Engine",
+        "voice_mic_lbl": "Record or speak your hospital query",
+        "voice_auto_send_lbl": "Auto-send after speaking",
+        "voice_api_key_lbl": "Voice API Key (Optional runtime override)",
+        "voice_api_key_ph": "Enter WISPR_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, or GEMINI_API_KEY...",
+        "voice_transcribing": "Transcribing voice query...",
+        "voice_send_btn": "Ask Voice Query ➔",
+        "voice_transcript_lbl": "Recognized Query",
+        "voice_wispr_tip": "Tip: Wispr Flow desktop dictation also works directly in the text box below.",
+        "voice_mic_denied": "Microphone access is blocked. Please allow microphone permissions in your browser.",
+        "voice_no_speech_warn": "No speech detected. Click the microphone, speak clearly, then press Stop.",
     },
 
     "te": {
@@ -1207,6 +1220,19 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "fhir_test_conn_btn": "🔎 కనెక్షన్ పరీక్షించండి",
         "fhir_sync_now_btn": "🔄 ఇప్పుడే FHIR సింక్ చేయండి",
         "adm_subtitle": "ఇన్‌పేషెంట్ అడ్మిషన్లను నమోదు చేయండి, పడకలను కేటాయించండి, యాక్టివ్ రోస్టర్‌ను పర్యవేక్షించండి మరియు డిశ్చార్జ్‌లను నిర్వహించండి.",
+        # --- Voice Input Module ---
+        "voice_section_title": "🎙️ వాయిస్ ఇన్‌పుట్ (Wispr Flow & స్పీచ్ మోడల్స్)",
+        "voice_engine_lbl": "స్పీచ్ ఇంజిన్",
+        "voice_mic_lbl": "మీ ఆసుపత్రి ప్రశ్నను మాట్లాడండి",
+        "voice_auto_send_lbl": "మాట్లాడిన తర్వాత ఆటో-సెండ్",
+        "voice_api_key_lbl": "వాయిస్ API కీ (ఐచ్ఛికం)",
+        "voice_api_key_ph": "WISPR_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, లేదా GEMINI_API_KEY నమోదు చేయండి...",
+        "voice_transcribing": "వాయిస్ ప్రశ్నను అనువదిస్తోంది...",
+        "voice_send_btn": "వాయిస్ ప్రశ్న పంపండి ➔",
+        "voice_transcript_lbl": "గుర్తించిన ప్రశ్న",
+        "voice_wispr_tip": "సూచన: Wispr Flow డెస్క్‌టాప్ డిక్టేషన్ కూడా క్రింది టెక్స్ట్ బాక్స్‌లో నేరుగా పనిచేస్తుంది.",
+        "voice_mic_denied": "మైక్రోఫోన్ అనుమతి నిరోధించబడింది. దయచేసి బ్రౌజర్‌లో మైక్రోఫోన్ అనుమతించండి.",
+        "voice_no_speech_warn": "మాట గుర్తించబడలేదు. మైక్ క్లిక్ చేసి స్పష్టంగా మాట్లాడి స్టాప్ నొక్కండి.",
     },
 
     "hi": {
@@ -1804,5 +1830,18 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "fhir_test_conn_btn": "🔎 कनेक्शन जांचें",
         "fhir_sync_now_btn": "🔄 अभी FHIR सिंक करें",
         "adm_subtitle": "रोगी प्रवेश पंजीकृत करें, बेड आवंटित करें, सक्रिय रोस्टर की निगरानी करें और डिस्चार्ज प्रबंधित करें।",
+        # --- Voice Input Module ---
+        "voice_section_title": "🎙️ वॉइस इनपुट (Wispr Flow व स्पीच मॉडल)",
+        "voice_engine_lbl": "स्पीच इंजन",
+        "voice_mic_lbl": "अपना अस्पताल प्रश्न बोलें",
+        "voice_auto_send_lbl": "बोलने के बाद ऑटो-सेंड करें",
+        "voice_api_key_lbl": "वॉइस API कुंजी (वैकल्पिक)",
+        "voice_api_key_ph": "WISPR_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, या GEMINI_API_KEY दर्ज करें...",
+        "voice_transcribing": "वॉइस प्रश्न का प्रतिलेखन हो रहा है...",
+        "voice_send_btn": "वॉइस प्रश्न भेजें ➔",
+        "voice_transcript_lbl": "पहचाना गया प्रश्न",
+        "voice_wispr_tip": "सुझाव: Wispr Flow डेस्कटॉप डिक्टेशन नीचे टेक्स्ट बॉक्स में भी सीधे काम करता है।",
+        "voice_mic_denied": "माइक्रोफ़ोन अनुमति अवरुद्ध है। कृपया अपने ब्राउज़र में माइक्रोफ़ोन की अनुमति दें।",
+        "voice_no_speech_warn": "कोई आवाज़ नहीं मिली। माइक दबाएँ, स्पष्ट बोलें, और फिर स्टॉप दबाएँ।",
     },
 }
