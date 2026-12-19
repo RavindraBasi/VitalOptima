@@ -189,15 +189,20 @@ def test_extracted_notifications_and_fhir_panel_and_i18n():
 
 @pytest.mark.slow
 def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatch):
-    """Run core application pages via AppTest verifying zero exceptions and active user identity."""
+    """Run all 11 application pages via AppTest verifying zero exceptions and active user identity."""
     from streamlit.testing.v1 import AppTest
 
     _setup_isolated_db(tmp_path, monkeypatch)
 
     for page_name in (
         "Dashboard",
-        "Resource Management",
         "AI Insights & Agent",
+        "Resource Management",
+        "Demand Forecasting",
+        "Optimization",
+        "What-if Simulator",
+        "Decision Log",
+        "Inventory Forecasting",
         "Historical Data & Records",
         "Settings",
     ):
@@ -219,3 +224,15 @@ def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatc
                 for elem in at.get("html")
             )
             assert "Dr. Test Identity" in rendered_html
+
+    at_adm = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
+    at_adm.session_state["authenticated_user"] = {
+        "username": "admit_officer",
+        "role": "ADMISSION_OFFICER",
+        "full_name": "Priya Test Officer",
+        "department": "Central Admissions & Triage",
+        "must_change_password": False,
+    }
+    at_adm.session_state["current_page"] = "Admission Workspace"
+    at_adm.run()
+    assert not at_adm.exception, f"Admission Workspace raised exception: {at_adm.exception}"
