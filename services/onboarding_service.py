@@ -1,0 +1,129 @@
+"""
+VitalOptima Guided Onboarding Service (R5.4 Commit 1)
+
+Manages the 5-step first-run onboarding state using existing SQLite
+`user_preferences` (scoped per authenticated username) and Streamlit
+session state, with zero database schema migrations.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+TOTAL_ONBOARDING_STEPS = 5
+
+ONBOARDING_STEPS: List[Dict[str, str]] = [
+    {
+        "step": "1",
+        "icon": "🏥",
+        "title_key": "onb_step1_title",
+        "desc_key": "onb_step1_desc",
+    },
+    {
+        "step": "2",
+        "icon": "📊",
+        "title_key": "onb_step2_title",
+        "desc_key": "onb_step2_desc",
+    },
+    {
+        "step": "3",
+        "icon": "📈",
+        "title_key": "onb_step3_title",
+        "desc_key": "onb_step3_desc",
+    },
+    {
+        "step": "4",
+        "icon": "🩺",
+        "title_key": "onb_step4_title",
+        "desc_key": "onb_step4_desc",
+    },
+    {
+        "step": "5",
+        "icon": "🔔",
+        "title_key": "onb_step5_title",
+        "desc_key": "onb_step5_desc",
+    },
+]
+
+
+def _get_st():
+    try:
+        import streamlit as st
+        return st
+    except Exception:
+        return None
+
+
+def get_onboarding_pref_key(username: str) -> str:
+    clean = str(username or "").strip().lower() or "default"
+    return f"onboarding_status_{clean}"
+
+
+def get_persisted_onboarding_status(username: str, db_path=None) -> str:
+    if not username:
+        return ""
+    try:
+        from db.database import get_user_preference
+        return str(get_user_preference(get_onboarding_pref_key(username), "", db_path=db_path) or "")
+    except Exception:
+        return ""
+
+
+def should_show_onboarding(user: Optional[Dict[str, Any]], db_path=None) -> bool:
+    """
+    Returns True only for an authenticated user who has not completed or skipped
+    onboarding in this session or persisted preferences.
+    """
+    if not user or not user.get("username"):
+        return False
+    username = str(user["username"]).strip().lower()
+    st = _get_st()
+    if st is not None:
+        try:
+            if st.session_state.get("_onboarding_done_for") == username:
+                return False
+            if st.session_state.get("_onboarding_open") is True:
+                return True
+        except Exception:
+            pass
+
+    status = get_persisted_onboarding_status(username, db_path=db_path)
+    if status in ("completed", "skipped"):
+        if st is not None:
+            try:
+                st.session_state["_onboarding_done_for"] = username
+            except Exception:
+                pass
+        return False
+
+    if st is not None:
+        try:
+            st.session_state["_onboarding_open"] = True
+            if "_onboarding_step" not in st.session_state:
+                st.session_state["_onboarding_step"] = 1
+        except Exception:
+            pass
+    return True
+
+
+def mark_onboarding_status(username: str, status: str, db_path=None) -> str:
+    """
+    Persists 'completed' or 'skipped' per user and closes the walkthrough.
+    """
+    clean_status = "completed" if status == "completed" else "skipped"
+    clean_user = str(username or "").strip().lower()
+    if clean_user:
+        try:
+            from db.database import set_user_preference
+            set_user_preference(get_onboarding_pref_key(clean_user), clean_status, db_path=db_path)
+        except Exception:
+            pass
+
+    st = _get_st()
+    if st is not None:
+        try:
+            st.session_state["_onboarding_done_for"] = clean_user
+            st.session_state["_onboarding_open"] = False
+            st.session_state["_onboarding_step"] = 1
+        except Exception:
+            pass
+    return clean_status
