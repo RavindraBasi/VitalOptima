@@ -3,10 +3,9 @@
 import json
 import sqlite3
 import uuid
-from datetime import datetime
 from typing import Any, Dict, Iterable, Optional
 
-from config import DB_PATH
+from config import DB_PATH, utc_now_str
 from services.auth_service import require_permission
 
 
@@ -17,7 +16,7 @@ def _connect():
 
 
 def _now():
-    return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    return utc_now_str()
 
 
 def _decode_state(row):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import sys
@@ -153,6 +154,14 @@ def test_interpolation_placeholders_match_across_languages():
 
 
 def test_remaining_five_screens_keys_and_imports():
+    for mod in (
+        "ui.views.admission_workspace",
+        "ui.views.login_view",
+        "ui.views.postgres_explorer",
+        "ui.views.settings_view",
+        "ui.views.simulator",
+    ):
+        assert importlib.import_module(mod) is not None
 
     sample_keys = [
         "login_signin_btn",

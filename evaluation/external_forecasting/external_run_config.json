@@ -41,7 +41,7 @@
   },
   "provenance": {
     "dataset_csv": "data/external_ca_hospital_occupancy_daily.csv",
-    "dataset_csv_sha256": "8A90DED29CD7ACB82A6D9B88138246F58D175DA617665A3D9328B41029FF7D44",
+    "dataset_csv_sha256": "BD195000F58453070631F1042C1EB50E11EC4247B44E2EFFC50137C226D33A85",
     "dataset_id": "9t9r-e5a3",
     "official_url": "https://data.cdc.gov/d/9t9r-e5a3",
     "jurisdiction": "CA",

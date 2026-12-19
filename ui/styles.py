@@ -246,12 +246,35 @@ def get_custom_css(theme="Light Mode"):
         padding: 0.5rem 0.65rem 0.05rem 0.65rem !important;
         margin-bottom: 0 !important;
     }
-    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button {
-        color: #CBD5E1 !important;
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button,
+    [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button {
+        opacity: 1 !important;
+        visibility: visible !important;
+        color: #F8FAFC !important;
+        background: rgba(255, 255, 255, 0.10) !important;
+        border: 1px solid rgba(148, 163, 184, 0.34) !important;
+        border-radius: 10px !important;
+        width: 34px !important;
+        height: 34px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        box-shadow: 0 2px 8px rgba(2, 6, 23, 0.28) !important;
+        transition: all 0.18s ease !important;
     }
-    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button:hover {
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button svg,
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button span,
+    [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button svg,
+    [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button span {
+        color: #F8FAFC !important;
+        fill: currentColor !important;
+        opacity: 1 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button:hover,
+    [data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button:hover {
         color: #FFFFFF !important;
-        background: rgba(255, 255, 255, 0.08) !important;
+        background: rgba(59, 130, 246, 0.28) !important;
+        border-color: rgba(96, 165, 250, 0.65) !important;
     }
 
     [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
@@ -1370,10 +1393,6 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
-<<<<<<< HEAD
-    /* Tightly adjacent container panels with dynamic responsive sizing */
-    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
-=======
     /* Enforce crisp white typography inside blue primary action buttons */
     button[kind="primary"]:not(:disabled),
     button[kind="primaryFormSubmit"]:not(:disabled),
@@ -1391,9 +1410,8 @@ def get_custom_css(theme="Light Mode"):
         -webkit-text-fill-color: #FFFFFF !important;
     }
 
-    /* Unified Container Panels matching Dashboard Grid */
-    div[class*="st-key-panel_"] > div {
->>>>>>> new-origin/Sanju
+    /* Tightly adjacent container panels with dynamic responsive sizing */
+    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
         background: VAR_PANEL_BG !important;
         border-radius: 12px !important;
         padding: 0.85rem 1.0rem !important;

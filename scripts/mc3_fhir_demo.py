@@ -16,6 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config import get_demo_credentials
 from services.admission_service import (
     discharge_patient,
     get_active_admissions,
@@ -40,7 +41,9 @@ def main() -> int:
         return 1
     print(f"      Connected: {conn['server_name']} (FHIR {conn['fhir_version']}, {conn['latency_ms']} ms)")
 
-    officer = authenticate_user("admit_officer", "Admit@Vital2026!")
+    demo_creds = get_demo_credentials()
+    officer_u, officer_p = demo_creds.get("admit_officer", ("admit_officer", ""))
+    officer = authenticate_user(officer_u, officer_p) if officer_p else None
     if not officer:
         print("ERROR: Could not authenticate demo admission officer.")
         return 1

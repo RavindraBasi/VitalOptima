@@ -29,16 +29,18 @@ from services.auth_service import authenticate_user, clear_failed_login_attempts
 
 
 class TestDatabaseReliability(unittest.TestCase):
+    _TEST_BEDS = ("TEST-CONC-BED-77", "TEST-IDEMP-B01", "TEST-DIS-B01")
+
     def setUp(self):
         self.conn = get_sqlite_conn()
         self.admin_user = {"username": "admin", "role": "ADMIN"}
         cursor = self.conn.cursor()
-        cursor.execute(
-            "DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-RELIAB-%' "
-            "OR bed_number IN ('MED-B118', 'MED-B117', 'MED-B116')"
-        )
-        cursor.execute("DELETE FROM bed_status WHERE bed_number IN ('MED-B118', 'MED-B117', 'MED-B116')")
-        cursor.execute("DELETE FROM sync_outbox WHERE entity_id LIKE 'ADM-RELIAB-%'")
+        for bed in self._TEST_BEDS:
+            cursor.execute("""
+                INSERT OR REPLACE INTO bed_status (
+                    bed_number, department, status, updated_at, updated_by
+                ) VALUES (?, 'Medicine', 'Available', '2026-12-19 00:00:00', 'test')
+            """, (bed,))
         self.conn.commit()
 
     def tearDown(self):
@@ -50,6 +52,8 @@ class TestDatabaseReliability(unittest.TestCase):
             )
             cursor.execute("DELETE FROM bed_status WHERE bed_number IN ('MED-B118', 'MED-B117', 'MED-B116')")
             cursor.execute("DELETE FROM sync_outbox WHERE entity_id LIKE 'ADM-RELIAB-%'")
+            placeholders = ",".join("?" for _ in self._TEST_BEDS)
+            cursor.execute(f"DELETE FROM bed_status WHERE bed_number IN ({placeholders})", self._TEST_BEDS)
             self.conn.commit()
         except Exception:
             pass

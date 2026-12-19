@@ -19,7 +19,7 @@ from config import SecurityConfigurationError, validate_security_configuration
 from ui.styles import get_custom_css
 from ui.components import escape_html, get_brand_logo_html
 from ui.views.login_view import show_login_view
-from services.auth_service import get_current_user, logout_user, has_permission
+from services.auth_service import get_current_user, has_permission
 from localization import t
 
 # Page configuration
@@ -163,18 +163,12 @@ with st.sidebar:
         if st.button(
             "⚙️",
             key="btn_sidebar_settings",
-            help="Settings & Access Management",
+            help=t("nav_settings"),
             type="primary" if is_settings_active else "secondary",
         ):
             if not is_settings_active:
                 st.session_state["current_page"] = "Settings"
                 st.rerun()
-
-    # Sign Out Button
-    st.markdown("<div style='height: 0.45rem; border-top: 1px solid rgba(148, 163, 184, 0.18); margin-top: 0.45rem;'></div>", unsafe_allow_html=True)
-    if st.button(t("sign_out"), key="btn_sidebar_signout", width="stretch", type="secondary"):
-        logout_user()
-        st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---
 active_view = st.session_state["current_page"]

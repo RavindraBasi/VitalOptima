@@ -13,10 +13,9 @@ from config import (
     GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
     ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED,
     ICU_BEDS_AVAILABLE, ICU_BEDS_RATE,
-    STAFF_TOTAL, STAFF_AVAILABLE,
-    STAFF_RATE,
     OR_TOTAL, OR_OPERATIONAL, OR_AVAILABLE_SLOTS, OR_RATE
 )
+from services.resource_service import get_live_staffing_metrics
 
 from ui.components import (
     render_top_nav, render_welcome_header, render_kpi_card_compact,
@@ -414,11 +413,12 @@ def render_live_dashboard_kpis():
         ))
 
     with k3:
+        staff_live = get_live_staffing_metrics()
         st.html(render_kpi_card_compact(
             "👥", t("staff_available"),
-            STAFF_AVAILABLE, STAFF_TOTAL, t("available"),
-            STAFF_RATE, "#10B981",
-            STAFF_TOTAL - STAFF_AVAILABLE, t("off_day"), "#3B82F6"
+            staff_live["available"], staff_live["total"], t("available"),
+            staff_live["rate"], "#10B981",
+            staff_live["off_duty"], t("off_day"), "#3B82F6"
         ))
 
     with k4:

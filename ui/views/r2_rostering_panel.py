@@ -36,7 +36,28 @@ def _cached_sweep(icu: int, ed: int, gw: int, float_n: int, surge: float, policy
         deltas=(-24, -18, -12, -6, 0, 6, 12),
         float_nurses=float_n,
         surge_multiplier=surge,
-        time_limit_seconds=5.0,
+        time_limit_seconds=1.5,
+        policy=pol,
+    )
+
+
+@st.cache_data(show_spinner=False)
+def _cached_what_if(
+    staff_counts_json: str,
+    staff_delta: int,
+    float_nurses: int,
+    surge_multiplier: float,
+    fc_arrivals_json: str,
+    policy_json: str,
+) -> dict:
+    pol = WorkforcePolicy.from_dict(json.loads(policy_json))
+    return run_staff_what_if(
+        base_staff_counts=json.loads(staff_counts_json),
+        staff_delta=int(staff_delta),
+        float_nurses=int(float_nurses),
+        surge_multiplier=float(surge_multiplier),
+        forecast_daily_arrivals=json.loads(fc_arrivals_json),
+        time_limit_seconds=2.0,
         policy=pol,
     )
 
@@ -385,15 +406,15 @@ def render_r2_rostering_panel() -> None:
             step=5,
             key="nr_whatif_delta",
         )
+        pol_json = json.dumps(active_policy.to_dict(), sort_keys=True)
         with st.spinner("Comparing baseline vs adjusted staffing under active policy..."):
-            wi = run_staff_what_if(
-                base_staff_counts=staff_counts,
+            wi = _cached_what_if(
+                staff_counts_json=json.dumps(staff_counts, sort_keys=True),
                 staff_delta=int(delta_staff),
                 float_nurses=int(float_n),
                 surge_multiplier=float(surge),
-                forecast_daily_arrivals=fc_arrivals,
-                time_limit_seconds=5.0,
-                policy=active_policy,
+                fc_arrivals_json=json.dumps(fc_arrivals),
+                policy_json=pol_json,
             )
 
         w1, w2, w3, w4, w5 = st.columns(5)
@@ -423,30 +444,32 @@ def render_r2_rostering_panel() -> None:
         st.dataframe(wi["department_impact"], width="stretch", hide_index=True)
 
         st.markdown(f"##### {t('sweep_chart_title')}")
-        pol_json = json.dumps(active_policy.to_dict(), sort_keys=True)
-        sweep_df = _cached_sweep(int(icu_n), int(ed_n), int(gw_n), int(float_n), float(surge), pol_json)
-        fig_sw = go.Figure()
-        fig_sw.add_trace(go.Scatter(
-            x=sweep_df["Total Nurses"], y=sweep_df["Coverage (%)"],
-            mode="lines+markers", name=t("coverage_pct"),
-            line=dict(color="#2563EB", width=2.5), marker=dict(size=8),
-        ))
-        fig_sw.add_trace(go.Scatter(
-            x=sweep_df["Total Nurses"], y=sweep_df["Slot Compliance (%)"],
-            mode="lines+markers", name=t("coverage_compliance_axis"),
-            line=dict(color="#10B981", width=2.2, dash="dash"), marker=dict(size=7),
-        ))
-        fig_sw.add_vline(
-            x=wi["adjusted"]["total_nurses"], line_dash="dot", line_color="#DC2626",
-            annotation_text=f"What-If ({wi['adjusted']['total_nurses']})", annotation_position="top right",
-        )
-        fig_sw.add_hline(y=100, line_dash="dot", line_color="#94A3B8")
-        fig_sw.update_layout(
-            height=300, margin=dict(l=40, r=20, t=25, b=35),
-            paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-            xaxis=dict(title=t("total_certified_nurses_axis"), gridcolor="#F1F5F9"),
-            yaxis=dict(title=t("coverage_compliance_axis"), range=[0, 108], gridcolor="#F1F5F9"),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
-        )
-        st.plotly_chart(fig_sw, width="stretch", config={"displayModeBar": False})
-        st.dataframe(sweep_df, width="stretch", hide_index=True)
+        if st.toggle("Load 7-Point Capacity Sweep", value=False, key="nr_run_sweep"):
+            sweep_df = _cached_sweep(int(icu_n), int(ed_n), int(gw_n), int(float_n), float(surge), pol_json)
+            fig_sw = go.Figure()
+            fig_sw.add_trace(go.Scatter(
+                x=sweep_df["Total Nurses"], y=sweep_df["Coverage (%)"],
+                mode="lines+markers", name=t("coverage_pct"),
+                line=dict(color="#2563EB", width=2.5), marker=dict(size=8),
+            ))
+            fig_sw.add_trace(go.Scatter(
+                x=sweep_df["Total Nurses"], y=sweep_df["Slot Compliance (%)"],
+                mode="lines+markers", name=t("coverage_compliance_axis"),
+                line=dict(color="#10B981", width=2.2, dash="dash"), marker=dict(size=7),
+            ))
+            fig_sw.add_vline(
+                x=wi["adjusted"]["total_nurses"], line_dash="dot", line_color="#DC2626",
+                annotation_text=f"What-If ({wi['adjusted']['total_nurses']})", annotation_position="top right",
+            )
+            fig_sw.add_hline(y=100, line_dash="dot", line_color="#94A3B8")
+            fig_sw.update_layout(
+                height=300, margin=dict(l=40, r=20, t=25, b=35),
+                paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                xaxis=dict(title=t("total_certified_nurses_axis"), gridcolor="#F1F5F9"),
+                yaxis=dict(title=t("coverage_compliance_axis"), range=[0, 108], gridcolor="#F1F5F9"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+            )
+            st.plotly_chart(fig_sw, width="stretch", config={"displayModeBar": False})
+            st.dataframe(sweep_df, width="stretch", hide_index=True)
+        else:
+            st.caption("Enable the toggle above to run the 7-point CP-SAT capacity sweep.")

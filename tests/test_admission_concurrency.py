@@ -28,16 +28,27 @@ class TestAdmissionConcurrencyAndSecurity(unittest.TestCase):
         self.conn = get_sqlite_conn()
         self.admin_user = {"username": "admin", "role": "ADMIN"}
         cursor = self.conn.cursor()
-        cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%' OR bed_number = 'MED-B119'")
-        cursor.execute("DELETE FROM bed_status WHERE bed_number = 'MED-B119'")
+        cursor.execute("""
+            INSERT OR REPLACE INTO bed_status (
+                bed_number, department, status, updated_at, updated_by
+            ) VALUES ('TEST-BED-999', 'Medicine', 'Available', '2026-12-19 00:00:00', 'test')
+        """)
         self.conn.commit()
 
     def tearDown(self):
-        # Clean up any test admissions
+        # Clean up any test admissions and registered test beds
         try:
             cursor = self.conn.cursor()
-            cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%' OR bed_number = 'MED-B119'")
-            cursor.execute("DELETE FROM bed_status WHERE bed_number = 'MED-B119'")
+            cursor.execute(
+                "SELECT admission_id FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%' AND status = 'Admitted'"
+            )
+            for row in cursor.fetchall():
+                try:
+                    discharge_patient(row[0], discharge_notes="Test cleanup", actor_user=self.admin_user)
+                except Exception:
+                    pass
+            cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%'")
+            cursor.execute("DELETE FROM bed_status WHERE bed_number = 'TEST-BED-999'")
             self.conn.commit()
         except Exception:
             pass
