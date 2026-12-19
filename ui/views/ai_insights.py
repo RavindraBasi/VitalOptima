@@ -13,8 +13,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime
 
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, DATA_DIR, ML_OUTPUTS_DIR
-from ui.components import render_top_nav, render_footer, render_metric_card, escape_html
+from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR, ML_OUTPUTS_DIR
+from ui.components import render_top_nav, render_footer, render_metric_card, escape_html, get_user_display_context
 from src.ai_analytics import (
     load_daily_census,
     load_hospital_resources,
@@ -55,7 +55,8 @@ def _init_ai_session_state():
 def show_ai_insights():
     """Main view renderer for Grok-Powered AI Insights & Improvement Agent."""
     _init_ai_session_state()
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Effective API key (env or runtime)
     current_key = get_api_key(st.session_state["runtime_xai_key"])
@@ -123,7 +124,7 @@ def show_ai_insights():
                 options=["grok-2-latest", "grok-beta", "grok-2-1212"],
                 index=0
             )
-            if st.button("Apply Engine Settings", type="primary", use_container_width=True):
+            if st.button("Apply Engine Settings", type="primary", width="stretch"):
                 st.session_state["runtime_xai_key"] = key_input.strip()
                 st.session_state["selected_xai_model"] = model_input
                 st.success("Engine settings updated successfully!")
@@ -155,7 +156,7 @@ def show_ai_insights():
             </div>
             """)
         with col_act2:
-            if st.button("🔄 Refresh Analysis", type="primary", use_container_width=True):
+            if st.button("🔄 Refresh Analysis", type="primary", width="stretch"):
                 with st.spinner("Synthesizing hospital telemetry..."):
                     ev = build_evidence_package()
                     if has_grok:
@@ -382,7 +383,7 @@ def show_ai_insights():
                 margin=dict(l=15, r=15, t=30, b=15),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
             )
-            st.plotly_chart(fig_hist, use_container_width=True)
+            st.plotly_chart(fig_hist, width="stretch")
 
             # Two Visual Breakdown Cards
             col_d1, col_d2 = st.columns(2)
@@ -403,7 +404,7 @@ def show_ai_insights():
                             height=220
                         )
                         fig_dow.update_layout(margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
-                        st.plotly_chart(fig_dow, use_container_width=True)
+                        st.plotly_chart(fig_dow, width="stretch")
             with col_d2:
                 st.markdown("##### ⚡ Capacity Stress Highlights")
                 st.html("""
@@ -464,7 +465,7 @@ def show_ai_insights():
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 margin=dict(l=15, r=15, t=30, b=15)
             )
-            st.plotly_chart(fig_fc, use_container_width=True)
+            st.plotly_chart(fig_fc, width="stretch")
 
         # Benchmark Comparison Table & Actual vs Predicted
         col_c1, col_c2 = st.columns([1, 1])
@@ -476,11 +477,11 @@ def show_ai_insights():
                 if avail_numeric:
                     st.dataframe(
                         metrics_df.style.highlight_min(subset=avail_numeric, color="#DCFCE7", axis=0),
-                        use_container_width=True,
+                        width="stretch",
                         hide_index=True
                     )
                 else:
-                    st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+                    st.dataframe(metrics_df, width="stretch", hide_index=True)
                 st.caption("Lower is better. Highlighted green indicates winning model architecture on holdout test set.")
             else:
                 st.info("Metrics file ml_outputs/metrics.csv not loaded.")
@@ -497,7 +498,7 @@ def show_ai_insights():
                         pred_col = "random_forest_pred" if "random_forest_pred" in adm_preds.columns else ("selected_pred" if "selected_pred" in adm_preds.columns else "actual")
                         fig_eval.add_trace(go.Scatter(x=adm_preds[date_c], y=adm_preds[pred_col], mode="lines", name="RF Predicted", line=dict(color="#1E60F2", width=1.5, dash="dash")))
                         fig_eval.update_layout(template="plotly_white", height=240, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
-                        st.plotly_chart(fig_eval, use_container_width=True)
+                        st.plotly_chart(fig_eval, width="stretch")
                     else:
                         st.caption("Holdout test predictions loaded.")
                 elif date_c and "actual_admissions" in preds_df.columns:
@@ -506,7 +507,7 @@ def show_ai_insights():
                     rf_c = "rf_admissions" if "rf_admissions" in preds_df.columns else "actual_admissions"
                     fig_eval.add_trace(go.Scatter(x=preds_df[date_c], y=preds_df[rf_c], mode="lines", name="RF Predicted", line=dict(color="#1E60F2", width=1.5, dash="dash")))
                     fig_eval.update_layout(template="plotly_white", height=240, margin=dict(l=10, r=10, t=20, b=10))
-                    st.plotly_chart(fig_eval, use_container_width=True)
+                    st.plotly_chart(fig_eval, width="stretch")
                 else:
                     st.caption("Prediction data available in ml_outputs.")
             else:
@@ -604,7 +605,7 @@ def show_ai_insights():
                     "Action Steps": act.get("action_steps", ""),
                     "Evidence Audit Source": act.get("evidence_reference", "")
                 })
-            st.dataframe(pd.DataFrame(action_rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(action_rows), width="stretch", hide_index=True)
 
         st.html("<div style='height: 0.75rem;'></div>")
 
@@ -649,19 +650,19 @@ def show_ai_insights():
         st.html("<div style='font-size: 0.78rem; font-weight: 700; color: #475569; margin-bottom: 0.35rem;'>⚡ Quick Inquiry Chips:</div>")
         col_q1, col_q2, col_q3 = st.columns(3)
         with col_q1:
-            if st.button("🚨 Most critical risks next 7 days?", use_container_width=True):
+            if st.button("🚨 Most critical risks next 7 days?", width="stretch"):
                 st.session_state["user_query_input"] = "What are the most important risks over the next seven days?"
-            if st.button("🏥 Which unit has recurring pressure?", use_container_width=True):
+            if st.button("🏥 Which unit has recurring pressure?", width="stretch"):
                 st.session_state["user_query_input"] = "Which department has the most recurring capacity pressure?"
         with col_q2:
-            if st.button("📉 Where does forecast make errors?", use_container_width=True):
+            if st.button("📉 Where does forecast make errors?", width="stretch"):
                 st.session_state["user_query_input"] = "Where does our forecasting model make the largest errors?"
-            if st.button("📦 Which supplies need monitoring?", use_container_width=True):
+            if st.button("📦 Which supplies need monitoring?", width="stretch"):
                 st.session_state["user_query_input"] = "Which inventory items need closer monitoring?"
         with col_q3:
-            if st.button("⚡ What if demand surges by 15%?", use_container_width=True):
+            if st.button("⚡ What if demand surges by 15%?", width="stretch"):
                 st.session_state["user_query_input"] = "What happens if demand increases by 15%?"
-            if st.button("🚑 How to reduce ED overload?", use_container_width=True):
+            if st.button("🚑 How to reduce ED overload?", width="stretch"):
                 st.session_state["user_query_input"] = "What improvements could reduce the risk of ED overload?"
 
         st.html("<div style='height: 0.65rem;'></div>")
@@ -718,7 +719,7 @@ def show_ai_insights():
                     )
                     fig_sim.add_hline(y=90.0, line_dash="dash", line_color="#DC2626", annotation_text="90% Capacity Risk Threshold")
                     fig_sim.update_layout(height=260, margin=dict(l=10, r=10, t=30, b=10))
-                    st.plotly_chart(fig_sim, use_container_width=True)
+                    st.plotly_chart(fig_sim, width="stretch")
 
         st.html("<div style='height: 0.45rem;'></div>")
 
@@ -732,7 +733,7 @@ def show_ai_insights():
 
         col_sub1, col_sub2 = st.columns([1, 4])
         with col_sub1:
-            send_btn = st.button("Ask Grok AI", type="primary", use_container_width=True)
+            send_btn = st.button("Ask Grok AI", type="primary", width="stretch")
         with col_sub2:
             if st.button("Clear Conversation"):
                 st.session_state["ai_chat_history"] = []

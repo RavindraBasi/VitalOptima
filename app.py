@@ -222,11 +222,12 @@ elif active_view == "Inventory Forecasting":
     if not has_permission(current_user, "inventory.view"):
         st.error("⛔ Access Denied: Administrator role required to view Inventory Forecasting.")
     else:
-        from ui.components import render_top_nav, render_footer
-        from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, DATA_DIR, get_system_timestamp
+        from ui.components import render_top_nav, render_footer, get_user_display_context
+        from config import HOSPITAL_NAME, DATA_DIR, get_system_timestamp
         from db.postgres import load_inventory_supplies_dataset
         import pandas as pd
-        render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+        u_initials, u_name = get_user_display_context()
+        render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
         st.markdown("""
         <div style="margin-bottom: 1.5rem;">
@@ -281,26 +282,49 @@ elif active_view == "Inventory Forecasting":
                 })
                 
             inv_df = pd.DataFrame(summary_rows)
-            
+
+            stockout_rows = latest_inv[latest_inv["closing_stock"] == 0]
+            reorder_rows = latest_inv[(latest_inv["closing_stock"] > 0) & (latest_inv["closing_stock"] <= latest_inv["reorder_threshold"])]
+            n_stockout = len(stockout_rows)
+            n_reorder = len(reorder_rows)
+            n_days = int(raw_inv["date"].nunique())
+            stockout_label = f"{n_stockout} Item ({stockout_rows['item_id'].iloc[0]})" if n_stockout == 1 else f"{n_stockout} Items"
+
             # Quick metrics
             c1, c2, c3, c4 = st.columns(4)
             with c1:
                 st.metric("Tracked Consumables", f"{len(inv_df)} SKUs")
             with c2:
-                st.metric("Critical Alerts", "1 Item (N95)", delta="Stockout", delta_color="inverse")
+                st.metric("Critical Alerts", stockout_label, delta="Stockout" if n_stockout > 0 else "None", delta_color="inverse" if n_stockout > 0 else "normal")
             with c3:
-                st.metric("Reorder Triggers", "2 Items", delta="Below Threshold", delta_color="inverse")
+                st.metric("Reorder Triggers", f"{n_reorder} Items", delta="Below Threshold" if n_reorder > 0 else "Healthy", delta_color="inverse" if n_reorder > 0 else "normal")
             with c4:
-                st.metric("Telemetry Period", "30 Days Active")
-                
+                st.metric("Telemetry Period", f"{n_days} Days Active")
+
             st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
             st.dataframe(inv_df, width="stretch", hide_index=True)
-            st.error("🚨 **Urgent Restock Action Required:** N95 Respirators (MSK-N95) reached 0 closing stock on Dec 31. Expedited 7-day supplier replenishment PO #9842 initiated.")
+            if n_stockout > 0:
+                names = ", ".join(f"{r['item_name']} ({r['item_id']})" for _, r in stockout_rows.iterrows())
+                st.error(f"🚨 **Urgent Restock Action Required:** {names} reached 0 closing stock as of {latest_date.strftime('%b %d')}. Expedited supplier replenishment required.")
+            else:
+                st.success("✅ All tracked consumables currently hold positive stock.")
 
             # =====================================================================
             # SEPARATE TABLE: HOSPITAL BLOOD BANK & TRANSFUSION BACKUP RESERVES
             # =====================================================================
-            st.markdown("""
+            from db.postgres import load_blood_bank_dataset
+            raw_blood = load_blood_bank_dataset()
+            has_o_neg_crit = False
+            if not raw_blood.empty:
+                o_neg_rows = raw_blood[(raw_blood["blood_group"] == "O-") & (raw_blood["status"].str.contains("Critical|Low", case=False, na=False))]
+                has_o_neg_crit = not o_neg_rows.empty
+
+            badge_html = (
+                '<div style="background: #FEE2E2; color: #DC2626; font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 6px; border: 1px solid #FCA5A5;">🚨 O- Universal Buffer Deficit Active</div>'
+                if has_o_neg_crit else
+                '<div style="background: #ECFDF5; color: #047857; font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 6px; border: 1px solid #A7F3D0;">✅ Blood Buffers Adequate</div>'
+            )
+            st.markdown(f"""
             <div style="margin-top: 2.25rem; margin-bottom: 1.15rem; border-top: 1px solid #E2E8F0; padding-top: 1.5rem;">
                 <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">
                     <div>
@@ -311,31 +335,29 @@ elif active_view == "Inventory Forecasting":
                             Real-time blood component inventory, emergency cross-matched reserves, minimum trauma buffers, and shelf-life horizons.
                         </p>
                     </div>
-                    <div style="background: #FEE2E2; color: #DC2626; font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 6px; border: 1px solid #FCA5A5;">
-                        🚨 O- Universal Buffer Deficit Active
-                    </div>
+                    {badge_html}
                 </div>
             </div>
             """, unsafe_allow_html=True)
 
-            from db.postgres import load_blood_bank_dataset
-            raw_blood = load_blood_bank_dataset()
             if not raw_blood.empty:
                 tot_units = int(raw_blood["units_available"].sum())
                 tot_res = int(raw_blood["units_reserved"].sum())
                 tot_burn = round(float(raw_blood["daily_consumption"].sum()), 1)
-                crit_count = len(raw_blood[raw_blood["status"].str.contains("Critical", case=False, na=False)])
+                crit_df = raw_blood[raw_blood["status"].str.contains("Critical", case=False, na=False)]
+                crit_count = len(crit_df)
+                crit_groups_label = ", ".join(sorted(crit_df["blood_group"].unique())) if crit_count > 0 else "None"
 
                 # Blood Bank KPI Metrics
                 b1, b2, b3, b4 = st.columns(4)
                 with b1:
-                    st.metric("Total Blood Reserves", f"{tot_units:,} Units", "Across 8 Blood Groups")
+                    st.metric("Total Blood Reserves", f"{tot_units:,} Units", f"Across {raw_blood['blood_group'].nunique()} Blood Groups")
                 with b2:
                     st.metric("Units Cross-Matched", f"{tot_res:,} Units", "Reserved for Surgery/ICU")
                 with b3:
                     st.metric("Daily Transfusion Rate", f"{tot_burn:,} Units/day", "Hospital-Wide Consumption")
                 with b4:
-                    st.metric("Critical Deficits", f"{crit_count} Group (O-)", delta="Under Buffer", delta_color="inverse")
+                    st.metric("Critical Deficits", f"{crit_count} ({crit_groups_label})", delta="Under Buffer" if crit_count > 0 else "Adequate", delta_color="inverse" if crit_count > 0 else "normal")
 
                 # Filters for the blood bank table
                 f_col1, f_col2, f_col3 = st.columns([1.5, 1.5, 3.0])
@@ -367,7 +389,14 @@ elif active_view == "Inventory Forecasting":
                 st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
                 st.dataframe(display_blood, width="stretch", hide_index=True)
 
-                st.warning("🩸 **Blood Transfusion Advisory:** O- Negative Universal Donor PRBC has dropped to **4 units** (only 2 unreserved for emergency trauma) against a minimum safety reserve of **10 units**. Urgent blood drive notification dispatched to regional blood center.")
+                if crit_count > 0:
+                    crit_details = "; ".join(
+                        f"{r['blood_group']} {r['component_type']}: {int(r['units_available'])} units ({int(r['net_available_units'])} unreserved vs {int(r['critical_threshold'])} min)"
+                        for _, r in crit_df.iterrows()
+                    )
+                    st.warning(f"🩸 **Blood Transfusion Advisory:** Critical buffer deficit detected — {crit_details}. Urgent blood drive notification dispatched to regional blood center.")
+                else:
+                    st.success("🩸 All blood group components meet minimum transfusion safety reserves.")
             else:
                 st.info("Blood bank inventory dataset initializing...")
         else:

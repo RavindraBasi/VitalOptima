@@ -326,7 +326,7 @@ class ResourceOptimizer:
 
             # Cost per supplemental float nurse
             if staffing_availability:
-                for dept, var in supp_nurses.items():
+                for _dept, var in supp_nurses.items():
                     objective.SetCoefficient(var, 50)  # Float pool mobilization cost
 
             objective.SetMinimization()
@@ -469,9 +469,10 @@ class ResourceOptimizer:
             "execution_time_ms": round((time.time() - start_time) * 1000, 2)
         }
 
-    def generate_recommendations(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    def generate_recommendations(self, use_live_db: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """
-        Backward-compatible helper executing bed allocation for baseline hospital demands,
+        Executes bed allocation for hospital demands against live department capacities
+        (falling back to baseline capacities if the database is unavailable),
         returning (recommendations_list, result_dictionary).
         """
         default_demands = {
@@ -488,7 +489,44 @@ class ResourceOptimizer:
             "Surgery": 12,
             "Pediatrics": 10
         }
-        res = self.optimize_bed_allocation(default_demands, default_capacities)
+        capacities = dict(default_capacities)
+        if use_live_db:
+            try:
+                from db.database import get_sqlite_connection
+                conn = get_sqlite_connection()
+                cur = conn.cursor()
+                cur.execute("SELECT department, resource_type, available_capacity FROM department_resources")
+                rows = cur.fetchall()
+                conn.close()
+                if rows:
+                    live_caps = {
+                        "Internal Medicine": 0,
+                        "Emergency": 0,
+                        "ICU": 0,
+                        "Surgery": 0,
+                        "Pediatrics": 0,
+                    }
+                    for r in rows:
+                        rtype = (r["resource_type"] or "").strip()
+                        if "Operating Room" in rtype:
+                            continue
+                        dept = (r["department"] or "").strip()
+                        avail = max(0, int(r["available_capacity"] or 0))
+                        if "ICU" in dept:
+                            live_caps["ICU"] += avail
+                        elif dept.startswith("ED ") or "Emergency" in dept:
+                            live_caps["Emergency"] += avail
+                        elif "Medicine" in dept or "Obstetrics" in dept or "Orthopedics" in dept:
+                            live_caps["Internal Medicine"] += avail
+                        elif "Surgery" in dept:
+                            live_caps["Surgery"] += avail
+                        elif "Pediatrics" in dept:
+                            live_caps["Pediatrics"] += avail
+                    if sum(live_caps.values()) > 0:
+                        capacities = live_caps
+            except Exception:
+                pass
+        res = self.optimize_bed_allocation(default_demands, capacities)
         return res.get("recommendations", []), res
 
     def _solve_priority_fallback(

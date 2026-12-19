@@ -1067,7 +1067,7 @@ def main():
         pdf_size = OUTPUT_PDF.stat().st_size
         with open(OUTPUT_PDF, "rb") as f:
             pdf_bytes = f.read()
-        pages = len(re.findall(b'/Type\s*/Page[^s]', pdf_bytes))
+        pages = len(re.findall(rb'/Type\s*/Page[^s]', pdf_bytes))
         print(f"\n[SUCCESS] Project Report PDF generated successfully!")
         print(f" - Path: {OUTPUT_PDF}")
         print(f" - File Size: {pdf_size / (1024 * 1024):.2f} MB ({pdf_size} bytes)")

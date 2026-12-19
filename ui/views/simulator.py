@@ -9,8 +9,8 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer, escape_html
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, get_ist_now
+from ui.components import render_top_nav, render_footer, escape_html, get_user_display_context
+from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
 from models.simulator_nlp import parse_what_if_query, SIMULATOR_PROMPT_CHIPS
@@ -23,7 +23,8 @@ from models.scenario_optimizer import (
 
 
 def show_simulator():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Top Subtitle matching Light Mode
     st.markdown("""

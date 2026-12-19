@@ -647,7 +647,8 @@ def get_live_bed_metrics() -> Dict[str, Any]:
         # Fallback to config baseline
         from config import (
             GENERAL_BEDS_TOTAL, GENERAL_BEDS_OCCUPIED, GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
-            ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED, ICU_BEDS_AVAILABLE, ICU_BEDS_RATE
+            ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED, ICU_BEDS_AVAILABLE, ICU_BEDS_RATE,
+            OR_TOTAL, OR_OPERATIONAL, OR_AVAILABLE_SLOTS, OR_RATE,
         )
         return {
             "general_total": GENERAL_BEDS_TOTAL,
@@ -658,6 +659,10 @@ def get_live_bed_metrics() -> Dict[str, Any]:
             "icu_occupied": ICU_BEDS_OCCUPIED,
             "icu_available": ICU_BEDS_AVAILABLE,
             "icu_rate": ICU_BEDS_RATE,
+            "or_total": OR_TOTAL,
+            "or_occupied": OR_OPERATIONAL,
+            "or_available": OR_AVAILABLE_SLOTS,
+            "or_rate": OR_RATE,
             "sync_version": 1,
             "last_updated": datetime.utcnow().strftime("%H:%M:%S")
         }
@@ -668,6 +673,9 @@ def get_live_bed_metrics() -> Dict[str, Any]:
     icu_total = 0
     icu_occ = 0
     icu_avail = 0
+    or_total = 0
+    or_occ = 0
+    or_avail = 0
 
     for d in dept_rows:
         rtype = d.get("resource_type", "")
@@ -683,9 +691,14 @@ def get_live_bed_metrics() -> Dict[str, Any]:
             icu_total += tot
             icu_occ += occ
             icu_avail += avail
+        elif "Operating Room" in rtype:
+            or_total += tot
+            or_occ += occ
+            or_avail += avail
 
     gen_rate = round((gen_occ / gen_total * 100), 1) if gen_total > 0 else 0.0
     icu_rate = round((icu_occ / icu_total * 100), 1) if icu_total > 0 else 0.0
+    or_rate = round((or_occ / or_total * 100), 1) if or_total > 0 else 0.0
 
     sync = get_sync_status("global")
 
@@ -698,6 +711,10 @@ def get_live_bed_metrics() -> Dict[str, Any]:
         "icu_occupied": icu_occ,
         "icu_available": icu_avail,
         "icu_rate": icu_rate,
+        "or_total": or_total,
+        "or_occupied": or_occ,
+        "or_available": or_avail,
+        "or_rate": or_rate,
         "sync_version": sync.get("version", 1),
         "last_updated": sync.get("last_updated_at", "")
     }

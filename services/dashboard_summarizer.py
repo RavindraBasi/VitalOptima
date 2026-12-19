@@ -120,16 +120,23 @@ class DashboardSummarizerService:
         shift = get_current_shift()
         timestamp_str = get_system_timestamp()
 
-        # 1. Beds & Capacity
-        gen_total = int(GENERAL_BEDS_TOTAL)
-        gen_occ = int(GENERAL_BEDS_OCCUPIED)
-        gen_avail = int(GENERAL_BEDS_AVAILABLE)
+        # 1. Beds & Capacity (Live DB primary via admission_service, config fallback)
+        live_beds = {}
+        try:
+            from services.admission_service import get_live_bed_metrics
+            live_beds = get_live_bed_metrics()
+        except Exception:
+            live_beds = {}
+
+        gen_total = int(live_beds.get("general_total", GENERAL_BEDS_TOTAL))
+        gen_occ = int(live_beds.get("general_occupied", GENERAL_BEDS_OCCUPIED))
+        gen_avail = int(live_beds.get("general_available", GENERAL_BEDS_AVAILABLE))
         gen_unavail = max(0, gen_total - gen_occ - gen_avail)
         gen_rate = _safe_div(gen_occ, gen_total, default=79.3)
 
-        icu_total = int(ICU_BEDS_TOTAL)
-        icu_occ = int(ICU_BEDS_OCCUPIED)
-        icu_avail = int(ICU_BEDS_AVAILABLE)
+        icu_total = int(live_beds.get("icu_total", ICU_BEDS_TOTAL))
+        icu_occ = int(live_beds.get("icu_occupied", ICU_BEDS_OCCUPIED))
+        icu_avail = int(live_beds.get("icu_available", ICU_BEDS_AVAILABLE))
         icu_unavail = max(0, icu_total - icu_occ - icu_avail)
         icu_rate = _safe_div(icu_occ, icu_total, default=76.7)
 
@@ -140,11 +147,11 @@ class DashboardSummarizerService:
         staff_short = int(STAFF_SHORTAGE)
         staff_rate = _safe_div(staff_avail, staff_sched, default=97.0)
 
-        # 3. Operating Theatres
-        or_total = int(OR_TOTAL)
-        or_in_use = int(OR_OPERATIONAL)
-        or_unavail = int(OR_UNAVAILABLE)
-        or_slots = int(OR_AVAILABLE_SLOTS)
+        # 3. Operating Theatres (Live DB primary, config fallback)
+        or_total = int(live_beds.get("or_total") or OR_TOTAL)
+        or_in_use = int(live_beds.get("or_occupied") if live_beds.get("or_total") else OR_OPERATIONAL)
+        or_slots = int(live_beds.get("or_available") if live_beds.get("or_total") else OR_AVAILABLE_SLOTS)
+        or_unavail = max(0, or_total - or_in_use - or_slots) if live_beds.get("or_total") else int(OR_UNAVAILABLE)
         or_rate = _safe_div(or_in_use, or_total, default=66.7)
 
         # 4. Forecaster 24h Telemetry (Fast telemetry loading from persistent forecast dataset)

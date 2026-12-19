@@ -16,6 +16,22 @@ def escape_html(value) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
+def get_user_display_context() -> tuple[str, str]:
+    """Return (initials, display_name) for the active user, falling back to config defaults."""
+    from config import ADMIN_INITIALS, ADMIN_USER
+    try:
+        from services.auth_service import get_current_user
+        user = get_current_user()
+        if user and isinstance(user, dict):
+            full_name = user.get("full_name") or user.get("username") or ADMIN_USER
+            username = (user.get("username") or ADMIN_INITIALS).strip()
+            initials = username[:2].upper() if username else ADMIN_INITIALS
+            return initials, full_name
+    except Exception:
+        pass
+    return ADMIN_INITIALS, ADMIN_USER
+
+
 def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height=100, width=100):
     """
     Renders a sleek circular donut gauge showing a percentage.

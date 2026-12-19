@@ -4,12 +4,13 @@ Data-driven view based on official department capacity matrix and clinical shift
 """
 import streamlit as st
 import pandas as pd
-from config import DATA_DIR, HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer
+from config import DATA_DIR, HOSPITAL_NAME, get_system_timestamp
+from ui.components import render_top_nav, render_footer, get_user_display_context
 from db.postgres import load_department_resources_dataset, load_staffing_roster_dataset
 
 def show_resource_mgmt():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
     
     st.markdown("""
     <div style="margin-bottom: 1.5rem;">

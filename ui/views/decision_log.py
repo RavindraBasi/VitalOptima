@@ -4,12 +4,13 @@ Legally auditable trail of all optimization approvals, human modifications, and 
 """
 import streamlit as st
 import pandas as pd
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer
+from config import HOSPITAL_NAME, get_system_timestamp
+from ui.components import render_top_nav, render_footer, get_user_display_context
 from db.database import get_decision_logs
 
 def show_decision_log():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     st.markdown("""
     <div style="margin-bottom: 1.5rem;">

@@ -231,11 +231,13 @@ def render_interactive_ai_recommendation():
         b1, b2, b3, b4 = st.columns([1.25, 0.85, 0.95, 0.95], gap="small")
         with b1:
             if st.button("Acknowledge", key="btn_rec_act_ack"):
+                u = get_current_user()
+                actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
                 log_decision(
                     category="Staffing Optimization",
                     recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
                     decision="Acknowledged",
-                    administrator="Admin (AD)",
+                    administrator=actor_label,
                     rationale="Reviewed emergency arrival forecast (+20%) and acknowledged reallocation mandate."
                 )
                 st.session_state["rec_decision_status"] = f"Acknowledged ({get_ist_now().strftime('%H:%M')})"
@@ -244,12 +246,14 @@ def render_interactive_ai_recommendation():
 
         with b2:
             if st.button("Assign", key="btn_rec_act_assign"):
+                u = get_current_user()
+                actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
                 log_decision(
                     category="Staffing Optimization",
                     recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
                     decision="Assigned",
                     modified_details="Assigned 4 Surgery nurses to ED triage coverage",
-                    administrator="Admin (AD)",
+                    administrator=actor_label,
                     rationale="Shift roster modified to dispatch float nurses to ED."
                 )
                 st.session_state["rec_decision_status"] = f"Assigned ({get_ist_now().strftime('%H:%M')})"
@@ -258,11 +262,13 @@ def render_interactive_ai_recommendation():
 
         with b3:
             if st.button("Approve", key="btn_rec_act_approve"):
+                u = get_current_user()
+                actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
                 log_decision(
                     category="Staffing Optimization",
                     recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
                     decision="Approved",
-                    administrator="Admin (AD)",
+                    administrator=actor_label,
                     rationale="Approved nurse reallocation to absorb forecasted +20% arrival influx."
                 )
                 st.session_state["rec_decision_status"] = f"Approved ({get_ist_now().strftime('%H:%M')})"
@@ -271,11 +277,13 @@ def render_interactive_ai_recommendation():
 
         with b4:
             if st.button("Resolve", key="btn_rec_act_resolve"):
+                u = get_current_user()
+                actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
                 log_decision(
                     category="Staffing Optimization",
                     recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
                     decision="Resolved",
-                    administrator="Admin (AD)",
+                    administrator=actor_label,
                     rationale="Action completed. Shift coverage satisfied."
                 )
                 st.session_state["rec_decision_status"] = f"Resolved ({get_ist_now().strftime('%H:%M')})"
@@ -326,6 +334,11 @@ def render_live_dashboard_kpis():
     icu_rate = metrics.get("icu_rate", ICU_BEDS_RATE)
     icu_avail = metrics.get("icu_available", ICU_BEDS_AVAILABLE)
 
+    or_occ = metrics.get("or_occupied", OR_OPERATIONAL)
+    or_tot = metrics.get("or_total", OR_TOTAL)
+    or_rate = metrics.get("or_rate", OR_RATE)
+    or_avail = metrics.get("or_available", OR_AVAILABLE_SLOTS)
+
     sync_v = metrics.get("sync_version", 1)
     sync_time = metrics.get("last_updated", "")
 
@@ -339,7 +352,7 @@ def render_live_dashboard_kpis():
         </div>
         """)
     with col_status_action:
-        if st.button("🔄 Refresh", key="kpi_manual_refresh", help="Re-sync bed counts from database", use_container_width=True):
+        if st.button("🔄 Refresh", key="kpi_manual_refresh", help="Re-sync bed counts from database", width="stretch"):
             st.rerun()
 
     # Top Row - 4 Precision Compact KPI Cards
@@ -368,9 +381,9 @@ def render_live_dashboard_kpis():
     with k4:
         st.html(render_kpi_card_compact(
             "🩺", "Operating Rooms",
-            OR_OPERATIONAL, OR_TOTAL, "In Use",
-            OR_RATE, "#06B6D4",
-            OR_AVAILABLE_SLOTS, "available", "#10B981"
+            or_occ, or_tot, "In Use",
+            or_rate, "#06B6D4",
+            or_avail, "available", "#10B981"
         ))
 
 

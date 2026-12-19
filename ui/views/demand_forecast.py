@@ -11,8 +11,8 @@ import numpy as np
 import plotly.graph_objects as go
 from pathlib import Path
 
-from ui.components import render_top_nav, render_footer
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, DATA_DIR
+from ui.components import render_top_nav, render_footer, get_user_display_context
+from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR
 from models.forecaster import DemandForecaster
 
 @st.cache_resource
@@ -21,7 +21,8 @@ def get_forecaster_instance() -> DemandForecaster:
 
 
 def show_demand_forecast():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     st.markdown("""
     <div style="margin-bottom: 0.85rem; margin-top: -0.25rem;">

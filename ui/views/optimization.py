@@ -4,13 +4,14 @@ Mixed-Integer Linear Programming recommendations with Human-in-the-Loop decision
 """
 import streamlit as st
 import pandas as pd
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer
+from config import HOSPITAL_NAME, get_system_timestamp
+from ui.components import render_top_nav, render_footer, get_user_display_context
 from models.optimizer import ResourceOptimizer
-from db.database import log_decision, get_decision_logs
+from db.database import log_decision
 
 def show_optimization():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     st.markdown("""
     <div style="margin-bottom: 1.5rem;">
@@ -36,7 +37,7 @@ def show_optimization():
     st.markdown("### Actionable AI Recommendations (Human-in-the-Loop)")
     st.info("ℹ️ **Clinical Safeguard:** VitalOptima provides administrative decision-support only. Final resource deployments require administrator review and digital sign-off.")
 
-    for i, rec in enumerate(recommendations):
+    for _i, rec in enumerate(recommendations):
         with st.container():
             st.html(f"""
             <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
@@ -62,7 +63,7 @@ def show_optimization():
                         category=rec["category"],
                         recommendation=rec["title"],
                         decision="Accepted",
-                        administrator=f"{ADMIN_USER} ({ADMIN_INITIALS})",
+                        administrator=f"{u_name} ({u_initials})",
                         rationale="Approved as formulated by OR-Tools."
                     )
                     st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
@@ -83,7 +84,7 @@ def show_optimization():
                         recommendation=rec["title"],
                         decision="Modified",
                         modified_details=mod_text,
-                        administrator=f"{ADMIN_USER} ({ADMIN_INITIALS})",
+                        administrator=f"{u_name} ({u_initials})",
                         rationale=mod_reason
                     )
                     st.session_state[f"show_mod_{rec['id']}"] = False
@@ -97,7 +98,7 @@ def show_optimization():
                         category=rec["category"],
                         recommendation=rec["title"],
                         decision="Rejected",
-                        administrator=f"{ADMIN_USER} ({ADMIN_INITIALS})",
+                        administrator=f"{u_name} ({u_initials})",
                         rationale=rej_reason
                     )
                     st.session_state[f"show_rej_{rec['id']}"] = False
