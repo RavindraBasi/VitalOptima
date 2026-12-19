@@ -1,0 +1,64 @@
+Day,Shift,Time,Department,Patients,Ratio,Required,Assigned,Shortfall,Status
+Mon (D1),Morning,07:00–15:00,ICU,6,1:1,6,6,0,OK
+Mon (D1),Morning,07:00–15:00,Emergency,16,1:3,6,6,0,OK
+Mon (D1),Morning,07:00–15:00,General Ward,37,1:5,8,8,0,OK
+Mon (D1),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Mon (D1),Evening,15:00–23:00,Emergency,19,1:3,7,7,0,OK
+Mon (D1),Evening,15:00–23:00,General Ward,32,1:5,7,7,0,OK
+Mon (D1),Night,23:00–07:00,ICU,6,1:1,6,6,0,OK
+Mon (D1),Night,23:00–07:00,Emergency,13,1:3,5,5,0,OK
+Mon (D1),Night,23:00–07:00,General Ward,26,1:5,6,6,0,OK
+Tue (D2),Morning,07:00–15:00,ICU,6,1:1,6,7,0,OK
+Tue (D2),Morning,07:00–15:00,Emergency,15,1:3,5,5,0,OK
+Tue (D2),Morning,07:00–15:00,General Ward,36,1:5,8,8,0,OK
+Tue (D2),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Tue (D2),Evening,15:00–23:00,Emergency,18,1:3,6,6,0,OK
+Tue (D2),Evening,15:00–23:00,General Ward,31,1:5,7,7,0,OK
+Tue (D2),Night,23:00–07:00,ICU,6,1:1,6,6,0,OK
+Tue (D2),Night,23:00–07:00,Emergency,12,1:3,4,4,0,OK
+Tue (D2),Night,23:00–07:00,General Ward,26,1:5,6,6,0,OK
+Wed (D3),Morning,07:00–15:00,ICU,6,1:1,6,6,0,OK
+Wed (D3),Morning,07:00–15:00,Emergency,15,1:3,5,5,0,OK
+Wed (D3),Morning,07:00–15:00,General Ward,35,1:5,7,7,0,OK
+Wed (D3),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Wed (D3),Evening,15:00–23:00,Emergency,18,1:3,6,6,0,OK
+Wed (D3),Evening,15:00–23:00,General Ward,30,1:5,6,6,0,OK
+Wed (D3),Night,23:00–07:00,ICU,6,1:1,6,6,0,OK
+Wed (D3),Night,23:00–07:00,Emergency,12,1:3,4,4,0,OK
+Wed (D3),Night,23:00–07:00,General Ward,25,1:5,5,5,0,OK
+Thu (D4),Morning,07:00–15:00,ICU,6,1:1,6,6,0,OK
+Thu (D4),Morning,07:00–15:00,Emergency,15,1:3,5,5,0,OK
+Thu (D4),Morning,07:00–15:00,General Ward,36,1:5,8,8,0,OK
+Thu (D4),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Thu (D4),Evening,15:00–23:00,Emergency,18,1:3,6,6,0,OK
+Thu (D4),Evening,15:00–23:00,General Ward,31,1:5,7,7,0,OK
+Thu (D4),Night,23:00–07:00,ICU,6,1:1,6,7,0,OK
+Thu (D4),Night,23:00–07:00,Emergency,12,1:3,4,4,0,OK
+Thu (D4),Night,23:00–07:00,General Ward,26,1:5,6,6,0,OK
+Fri (D5),Morning,07:00–15:00,ICU,6,1:1,6,6,0,OK
+Fri (D5),Morning,07:00–15:00,Emergency,16,1:3,6,6,0,OK
+Fri (D5),Morning,07:00–15:00,General Ward,36,1:5,8,8,0,OK
+Fri (D5),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Fri (D5),Evening,15:00–23:00,Emergency,19,1:3,7,7,0,OK
+Fri (D5),Evening,15:00–23:00,General Ward,31,1:5,7,7,0,OK
+Fri (D5),Night,23:00–07:00,ICU,6,1:1,6,7,0,OK
+Fri (D5),Night,23:00–07:00,Emergency,12,1:3,4,4,0,OK
+Fri (D5),Night,23:00–07:00,General Ward,26,1:5,6,6,0,OK
+Sat (D6),Morning,07:00–15:00,ICU,6,1:1,6,7,0,OK
+Sat (D6),Morning,07:00–15:00,Emergency,14,1:3,5,5,0,OK
+Sat (D6),Morning,07:00–15:00,General Ward,33,1:5,7,7,0,OK
+Sat (D6),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Sat (D6),Evening,15:00–23:00,Emergency,17,1:3,6,6,0,OK
+Sat (D6),Evening,15:00–23:00,General Ward,28,1:5,6,6,0,OK
+Sat (D6),Night,23:00–07:00,ICU,6,1:1,6,6,0,OK
+Sat (D6),Night,23:00–07:00,Emergency,11,1:3,4,4,0,OK
+Sat (D6),Night,23:00–07:00,General Ward,24,1:5,5,5,0,OK
+Sun (D7),Morning,07:00–15:00,ICU,6,1:1,6,6,0,OK
+Sun (D7),Morning,07:00–15:00,Emergency,14,1:3,5,5,0,OK
+Sun (D7),Morning,07:00–15:00,General Ward,32,1:5,7,7,0,OK
+Sun (D7),Evening,15:00–23:00,ICU,6,1:1,6,6,0,OK
+Sun (D7),Evening,15:00–23:00,Emergency,17,1:3,6,6,0,OK
+Sun (D7),Evening,15:00–23:00,General Ward,28,1:5,6,6,0,OK
+Sun (D7),Night,23:00–07:00,ICU,6,1:1,6,6,0,OK
+Sun (D7),Night,23:00–07:00,Emergency,11,1:3,4,4,0,OK
+Sun (D7),Night,23:00–07:00,General Ward,23,1:5,5,5,0,OK

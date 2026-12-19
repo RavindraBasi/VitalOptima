@@ -1,0 +1,571 @@
+{
+  "generated_at_utc": "2026-12-18 17:10:44 UTC",
+  "dataset": {
+    "name": "NHS Emergency Department Daily Reattendances (HPDM097)",
+    "source": "University of Exeter \u2014 Health Data Science & Operational Research (Prof. Thomas Monks)",
+    "repository": "https://github.com/health-data-science-OR/hpdm097-datasets",
+    "download_url": "https://raw.githubusercontent.com/health-data-science-OR/hpdm097-datasets/master/ed_reattends_day.csv",
+    "target_column": "ed_reattends_day",
+    "description": "Daily count of Emergency Department patient reattendances (within 7 days), UK NHS educational benchmark time series.",
+    "granularity": "Daily",
+    "unit": "ED reattendances/day",
+    "file": "ed_reattends_day.csv",
+    "sha256": "6ce9f240fdd7de6628aa2e186050215d5b6855409aa9f7e8183deed9233a2f10",
+    "rows_raw": 1550,
+    "rows_prepared": 1522,
+    "warmup_rows_dropped": 28,
+    "date_min": "2014-05-01",
+    "date_max": "2018-06-30",
+    "mean_daily": 205.2,
+    "std_daily": 28.54
+  },
+  "split": {
+    "strategy": "Chronological 70% Train / 15% Calibration / 15% Untouched Test (no shuffling)",
+    "train_rows": 1065,
+    "train_range": "2014-05-01 to 2017-03-30",
+    "cal_rows": 228,
+    "cal_range": "2017-03-31 to 2017-11-13",
+    "test_rows": 229,
+    "test_range": "2017-11-14 to 2018-06-30"
+  },
+  "selected_model": "Ridge Regression",
+  "selected_model_selection_rule": "Lowest MAE on calibration split (zero test-set peeking)",
+  "selected_model_metrics": {
+    "mape_pct": 10.07,
+    "median_ape_pct": 8.16,
+    "mae": 18.02,
+    "rmse": 23.06,
+    "wape_pct": 9.51,
+    "r2": 0.358,
+    "bias": 4.59,
+    "meets_mape_target": true
+  },
+  "model_comparison": [
+    {
+      "model": "Ridge Regression",
+      "mape_pct": 10.07,
+      "median_ape_pct": 8.16,
+      "mae": 18.02,
+      "rmse": 23.06,
+      "wape_pct": 9.51,
+      "r2": 0.358,
+      "bias": 4.59,
+      "meets_mape_target": true
+    },
+    {
+      "model": "Random Forest",
+      "mape_pct": 10.1,
+      "median_ape_pct": 8.13,
+      "mae": 18.09,
+      "rmse": 22.73,
+      "wape_pct": 9.55,
+      "r2": 0.376,
+      "bias": 4.45,
+      "meets_mape_target": true
+    },
+    {
+      "model": "HistGradientBoosting (LightGBM-style)",
+      "mape_pct": 10.34,
+      "median_ape_pct": 8.28,
+      "mae": 18.57,
+      "rmse": 23.44,
+      "wape_pct": 9.8,
+      "r2": 0.337,
+      "bias": 5.42,
+      "meets_mape_target": true
+    },
+    {
+      "model": "4-Wk Same-Weekday",
+      "mape_pct": 11.29,
+      "median_ape_pct": 8.77,
+      "mae": 20.73,
+      "rmse": 26.75,
+      "wape_pct": 10.94,
+      "r2": 0.136,
+      "bias": -1.51,
+      "meets_mape_target": true
+    },
+    {
+      "model": "Persistence (t-1)",
+      "mape_pct": 12.38,
+      "median_ape_pct": 10.47,
+      "mae": 23.09,
+      "rmse": 28.98,
+      "wape_pct": 12.19,
+      "r2": -0.014,
+      "bias": -0.07,
+      "meets_mape_target": true
+    },
+    {
+      "model": "Seasonal Naive (t-7)",
+      "mape_pct": 13.03,
+      "median_ape_pct": 10.16,
+      "mae": 24.23,
+      "rmse": 31.03,
+      "wape_pct": 12.79,
+      "r2": -0.163,
+      "bias": -0.83,
+      "meets_mape_target": true
+    }
+  ],
+  "prediction_intervals_90": {
+    "Static Split Conformal": {
+      "params": {
+        "calibration_q_halfwidth": 33.0
+      },
+      "nominal_coverage_pct": 90.0,
+      "observed_coverage_pct": 86.5,
+      "coverage_gap_pp": -3.5,
+      "mean_interval_width": 66.0,
+      "interval_score": 101.38,
+      "hits": 198,
+      "total": 229,
+      "near_90_pass": true
+    },
+    "Conformalized Quantile Regression (CQR)": {
+      "params": {
+        "conformal_adjustment_q": 6.12
+      },
+      "nominal_coverage_pct": 90.0,
+      "observed_coverage_pct": 86.5,
+      "coverage_gap_pp": -3.5,
+      "mean_interval_width": 72.43,
+      "interval_score": 98.81,
+      "hits": 198,
+      "total": 229,
+      "near_90_pass": true
+    },
+    "Rolling-Window Conformal (W=60)": {
+      "params": {
+        "window_days": 60
+      },
+      "nominal_coverage_pct": 90.0,
+      "observed_coverage_pct": 90.0,
+      "coverage_gap_pp": -0.0,
+      "mean_interval_width": 78.23,
+      "interval_score": 104.55,
+      "hits": 206,
+      "total": 229,
+      "near_90_pass": true
+    },
+    "Adaptive Conformal Inference (ACI)": {
+      "params": {
+        "window_days": 60,
+        "gamma": 0.03
+      },
+      "nominal_coverage_pct": 90.0,
+      "observed_coverage_pct": 90.4,
+      "coverage_gap_pp": 0.4,
+      "mean_interval_width": 79.01,
+      "interval_score": 106.0,
+      "hits": 207,
+      "total": 229,
+      "near_90_pass": true
+    }
+  },
+  "recommended_interval_method": "Rolling-Window Conformal (W=60)",
+  "rolling_origin_cv": {
+    "n_folds": 5,
+    "horizon_days": 28,
+    "folds": [
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "Persistence (t-1)",
+        "mape_pct": 11.25,
+        "mae": 25.0,
+        "rmse": 29.12,
+        "wape_pct": 10.83
+      },
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "Seasonal Naive (t-7)",
+        "mape_pct": 9.91,
+        "mae": 23.0,
+        "rmse": 27.77,
+        "wape_pct": 9.96
+      },
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "4-Wk Same-Weekday",
+        "mape_pct": 7.73,
+        "mae": 17.88,
+        "rmse": 22.87,
+        "wape_pct": 7.74
+      },
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "Ridge Regression",
+        "mape_pct": 7.39,
+        "mae": 17.24,
+        "rmse": 20.63,
+        "wape_pct": 7.47
+      },
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "Random Forest",
+        "mape_pct": 8.27,
+        "mae": 19.68,
+        "rmse": 23.35,
+        "wape_pct": 8.53
+      },
+      {
+        "fold": 1,
+        "train_size": 837,
+        "test_start": "2016-08-15",
+        "test_end": "2016-09-11",
+        "model": "HistGradientBoosting (LightGBM-style)",
+        "mape_pct": 8.51,
+        "mae": 20.37,
+        "rmse": 24.05,
+        "wape_pct": 8.82
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "Persistence (t-1)",
+        "mape_pct": 13.39,
+        "mae": 25.57,
+        "rmse": 30.37,
+        "wape_pct": 13.28
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "Seasonal Naive (t-7)",
+        "mape_pct": 16.29,
+        "mae": 31.32,
+        "rmse": 37.53,
+        "wape_pct": 16.27
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "4-Wk Same-Weekday",
+        "mape_pct": 11.51,
+        "mae": 22.46,
+        "rmse": 26.59,
+        "wape_pct": 11.67
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "Ridge Regression",
+        "mape_pct": 11.47,
+        "mae": 21.9,
+        "rmse": 24.82,
+        "wape_pct": 11.37
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "Random Forest",
+        "mape_pct": 11.51,
+        "mae": 22.0,
+        "rmse": 26.23,
+        "wape_pct": 11.42
+      },
+      {
+        "fold": 2,
+        "train_size": 1001,
+        "test_start": "2017-01-26",
+        "test_end": "2017-02-22",
+        "model": "HistGradientBoosting (LightGBM-style)",
+        "mape_pct": 12.36,
+        "mae": 23.61,
+        "rmse": 28.32,
+        "wape_pct": 12.26
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "Persistence (t-1)",
+        "mape_pct": 11.05,
+        "mae": 25.75,
+        "rmse": 35.32,
+        "wape_pct": 11.11
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "Seasonal Naive (t-7)",
+        "mape_pct": 9.74,
+        "mae": 21.64,
+        "rmse": 26.98,
+        "wape_pct": 9.34
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "4-Wk Same-Weekday",
+        "mape_pct": 9.7,
+        "mae": 21.79,
+        "rmse": 27.84,
+        "wape_pct": 9.4
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "Ridge Regression",
+        "mape_pct": 7.38,
+        "mae": 17.1,
+        "rmse": 23.48,
+        "wape_pct": 7.38
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "Random Forest",
+        "mape_pct": 7.24,
+        "mae": 17.04,
+        "rmse": 24.12,
+        "wape_pct": 7.35
+      },
+      {
+        "fold": 3,
+        "train_size": 1165,
+        "test_start": "2017-07-09",
+        "test_end": "2017-08-05",
+        "model": "HistGradientBoosting (LightGBM-style)",
+        "mape_pct": 7.99,
+        "mae": 18.69,
+        "rmse": 25.36,
+        "wape_pct": 8.07
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "Persistence (t-1)",
+        "mape_pct": 16.5,
+        "mae": 26.46,
+        "rmse": 33.52,
+        "wape_pct": 15.65
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "Seasonal Naive (t-7)",
+        "mape_pct": 13.29,
+        "mae": 21.25,
+        "rmse": 29.5,
+        "wape_pct": 12.56
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "4-Wk Same-Weekday",
+        "mape_pct": 14.02,
+        "mae": 21.62,
+        "rmse": 27.17,
+        "wape_pct": 12.78
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "Ridge Regression",
+        "mape_pct": 13.54,
+        "mae": 20.96,
+        "rmse": 26.06,
+        "wape_pct": 12.39
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "Random Forest",
+        "mape_pct": 12.51,
+        "mae": 19.39,
+        "rmse": 24.61,
+        "wape_pct": 11.47
+      },
+      {
+        "fold": 4,
+        "train_size": 1329,
+        "test_start": "2017-12-20",
+        "test_end": "2018-01-16",
+        "model": "HistGradientBoosting (LightGBM-style)",
+        "mape_pct": 12.79,
+        "mae": 19.96,
+        "rmse": 26.17,
+        "wape_pct": 11.8
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "Persistence (t-1)",
+        "mape_pct": 11.43,
+        "mae": 23.43,
+        "rmse": 28.69,
+        "wape_pct": 11.36
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "Seasonal Naive (t-7)",
+        "mape_pct": 10.92,
+        "mae": 22.5,
+        "rmse": 29.95,
+        "wape_pct": 10.91
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "4-Wk Same-Weekday",
+        "mape_pct": 8.58,
+        "mae": 17.78,
+        "rmse": 22.17,
+        "wape_pct": 8.62
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "Ridge Regression",
+        "mape_pct": 8.25,
+        "mae": 16.48,
+        "rmse": 21.28,
+        "wape_pct": 7.99
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "Random Forest",
+        "mape_pct": 7.96,
+        "mae": 15.97,
+        "rmse": 19.99,
+        "wape_pct": 7.74
+      },
+      {
+        "fold": 5,
+        "train_size": 1493,
+        "test_start": "2018-06-02",
+        "test_end": "2018-06-29",
+        "model": "HistGradientBoosting (LightGBM-style)",
+        "mape_pct": 8.21,
+        "mae": 16.33,
+        "rmse": 21.24,
+        "wape_pct": 7.92
+      }
+    ],
+    "summary": {
+      "4-Wk Same-Weekday": {
+        "mape_mean": 10.31,
+        "mape_std": 2.25,
+        "mae_mean": 20.31,
+        "rmse_mean": 25.33,
+        "wape_mean": 10.04
+      },
+      "HistGradientBoosting (LightGBM-style)": {
+        "mape_mean": 9.97,
+        "mape_std": 2.14,
+        "mae_mean": 19.79,
+        "rmse_mean": 25.03,
+        "wape_mean": 9.77
+      },
+      "Persistence (t-1)": {
+        "mape_mean": 12.72,
+        "mape_std": 2.07,
+        "mae_mean": 25.24,
+        "rmse_mean": 31.4,
+        "wape_mean": 12.45
+      },
+      "Random Forest": {
+        "mape_mean": 9.5,
+        "mape_std": 2.1,
+        "mae_mean": 18.82,
+        "rmse_mean": 23.66,
+        "wape_mean": 9.3
+      },
+      "Ridge Regression": {
+        "mape_mean": 9.61,
+        "mape_std": 2.48,
+        "mae_mean": 18.74,
+        "rmse_mean": 23.25,
+        "wape_mean": 9.32
+      },
+      "Seasonal Naive (t-7)": {
+        "mape_mean": 12.03,
+        "mape_std": 2.48,
+        "mae_mean": 23.94,
+        "rmse_mean": 30.35,
+        "wape_mean": 11.81
+      }
+    }
+  },
+  "r2_checks": {
+    "check_1_public_dataset_mape_le_15": {
+      "target": "<= 15.0% daily MAPE on public dataset",
+      "measured_mape_pct": 10.07,
+      "pass": true
+    },
+    "check_2_interval_coverage_about_90": {
+      "target": "~90% (85%\u201395%) test coverage at nominal 90%",
+      "method": "Rolling-Window Conformal (W=60)",
+      "measured_coverage_pct": 90.0,
+      "pass": true
+    }
+  },
+  "internal_dataset_validation": {
+    "selected_model": "Ridge Regression",
+    "mape_pct": 7.66,
+    "mae": 15.21,
+    "rmse": 22.24,
+    "static_coverage_pct": 84.6,
+    "aci_coverage_pct": 88.5,
+    "rolling_coverage_pct": 84.6,
+    "cqr_coverage_pct": 86.5,
+    "test_rows": 52
+  }
+}
