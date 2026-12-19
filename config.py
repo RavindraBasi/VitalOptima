@@ -1,9 +1,18 @@
 """
 VitalOptima Configuration and Constants
 """
+import os
 from pathlib import Path
+from datetime import datetime, timezone, timedelta
 
 BASE_DIR = Path(__file__).resolve().parent
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(BASE_DIR / ".env", override=False)
+except ImportError:
+    pass
 PROJECT_ROOT = BASE_DIR
 DATA_DIR = BASE_DIR / "data"
 ASSETS_DIR = BASE_DIR / "assets"
@@ -11,10 +20,28 @@ DB_DIR = BASE_DIR / "db"
 DB_PATH = DB_DIR / "vitaloptima.db"
 ML_OUTPUTS_DIR = BASE_DIR / "ml_outputs"
 
-from datetime import datetime, timezone, timedelta
-
+# HL7 FHIR R4 Configuration (overridable via environment variables)
+FHIR_BASE_URL = os.getenv("FHIR_BASE_URL", "http://localhost:8080/fhir").rstrip("/")
+FHIR_VERSION = os.getenv("FHIR_VERSION", "R4")
+FHIR_TIMEOUT_SECONDS = float(os.getenv("FHIR_TIMEOUT_SECONDS", "10.0"))
+FHIR_MAX_RETRIES = int(os.getenv("FHIR_MAX_RETRIES", "3"))
 # IST Timezone (UTC+5:30)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+def utc_now() -> datetime:
+    """Returns the current timezone-aware datetime in UTC."""
+    return datetime.now(timezone.utc)
+
+
+def utc_now_naive() -> datetime:
+    """Returns the current UTC datetime without tzinfo for SQLite/SQLAlchemy compatibility."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def utc_now_str() -> str:
+    """Returns the current UTC timestamp formatted as '%Y-%m-%d %H:%M:%S'."""
+    return utc_now().strftime("%Y-%m-%d %H:%M:%S")
+
 
 def get_ist_now() -> datetime:
     """Returns the current datetime in Indian Standard Time (IST)."""
@@ -130,3 +157,179 @@ COLORS = {
     "info": "#3B82F6",
     "border": "#E2E8F0"
 }
+
+
+def _read_positive_int_env(var_name: str, default: int) -> int:
+    """Parse a positive integer configuration override from the environment."""
+    raw = os.getenv(var_name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        parsed = int(str(raw).strip())
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
+# Configurable Rate Limiting & Lockout Thresholds (Requirement R4)
+RATE_LIMIT_LOGIN_ATTEMPTS = _read_positive_int_env("RATE_LIMIT_LOGIN_ATTEMPTS", 5)
+RATE_LIMIT_LOGIN_IP_ATTEMPTS = _read_positive_int_env("RATE_LIMIT_LOGIN_IP_ATTEMPTS", 15)
+RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS = _read_positive_int_env(
+    "RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS", 25
+)
+RATE_LIMIT_LOGIN_WINDOW_SECONDS = _read_positive_int_env("RATE_LIMIT_LOGIN_WINDOW_SECONDS", 900)
+RATE_LIMIT_ADMISSION_MAX_REQUESTS = _read_positive_int_env("RATE_LIMIT_ADMISSION_MAX_REQUESTS", 30)
+RATE_LIMIT_ADMISSION_WINDOW_SECONDS = _read_positive_int_env("RATE_LIMIT_ADMISSION_WINDOW_SECONDS", 60)
+RATE_LIMIT_USER_MGMT_MAX_REQUESTS = _read_positive_int_env("RATE_LIMIT_USER_MGMT_MAX_REQUESTS", 20)
+RATE_LIMIT_USER_MGMT_WINDOW_SECONDS = _read_positive_int_env("RATE_LIMIT_USER_MGMT_WINDOW_SECONDS", 60)
+
+
+# Production Security & Environment Configuration (Requirement R4 Priority 4)
+class SecurityConfigurationError(RuntimeError):
+    """Raised when required security configuration is missing, weak, or unsafe."""
+
+
+PRODUCTION_ENV_NAMES = frozenset({"production", "prod"})
+NON_PRODUCTION_ENV_NAMES = frozenset({"development", "dev", "demo", "testing", "test", "local"})
+SUPPORTED_ENV_NAMES = PRODUCTION_ENV_NAMES | NON_PRODUCTION_ENV_NAMES | frozenset({"staging"})
+
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+MIN_SESSION_SIGNING_KEY_LENGTH = 32
+_WEAK_SIGNING_KEY_MARKERS = (
+    "replace_with",
+    "changeme",
+    "change_me",
+    "your_secret",
+    "your-secret",
+    "placeholder",
+    "example",
+    "default_secret",
+    "dev-secret",
+    "test-secret",
+    "secret_key",
+    "session_signing_key",
+    "password",
+    "12345678",
+)
+
+
+def get_app_env() -> str:
+    """Return normalized runtime environment name (defaults to 'development')."""
+    raw = os.getenv("APP_ENV")
+    if raw is None or not str(raw).strip():
+        raw = os.getenv("VITALOPTIMA_ENV")
+    cleaned = str(raw).strip().lower() if raw is not None else ""
+    return cleaned or "development"
+
+
+def is_production_env() -> bool:
+    """Return True when running in a production environment."""
+    return get_app_env() in PRODUCTION_ENV_NAMES
+
+
+def is_strict_security_env() -> bool:
+    """Return True when strict production-grade secret and demo guards apply."""
+    app_env = get_app_env()
+    return app_env in PRODUCTION_ENV_NAMES or app_env == "staging"
+
+
+def should_seed_demo_users() -> bool:
+    """
+    Determine whether demo accounts should be seeded.
+    Fail-closed: never seeds in production, staging, or unrecognized APP_ENV values.
+    """
+    app_env = get_app_env()
+    if app_env not in NON_PRODUCTION_ENV_NAMES:
+        return False
+    raw = os.getenv("SEED_DEMO_USERS")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def is_demo_mode_enabled() -> bool:
+    """Return True only in explicit non-production mode when demo seeding is enabled."""
+    return should_seed_demo_users()
+
+
+def validate_session_signing_key(key_value: str | None) -> tuple[bool, str]:
+    """
+    Validate strength of SESSION_SIGNING_KEY without ever echoing the secret value.
+    Returns (is_valid, non_sensitive_reason).
+    """
+    cleaned = str(key_value).strip() if key_value is not None else ""
+    if not cleaned:
+        return False, "SESSION_SIGNING_KEY is missing or empty."
+    if len(cleaned) < MIN_SESSION_SIGNING_KEY_LENGTH:
+        return (
+            False,
+            f"SESSION_SIGNING_KEY must be at least {MIN_SESSION_SIGNING_KEY_LENGTH} characters long.",
+        )
+    lowered = cleaned.lower()
+    if any(marker in lowered for marker in _WEAK_SIGNING_KEY_MARKERS):
+        return False, "SESSION_SIGNING_KEY uses a placeholder or predictable value."
+    if len(set(cleaned)) < 8:
+        return False, "SESSION_SIGNING_KEY has insufficient character diversity."
+    for period in (1, 2, 3, 4):
+        if len(cleaned) >= period and (cleaned[:period] * ((len(cleaned) // period) + 1))[:len(cleaned)] == cleaned:
+            return False, "SESSION_SIGNING_KEY uses a trivial repeating pattern."
+    hex_seq = "0123456789abcdef" * 8
+    if lowered in hex_seq or lowered in hex_seq[::-1]:
+        return False, "SESSION_SIGNING_KEY uses a sequential pattern."
+    return True, "OK"
+
+
+def validate_security_configuration() -> dict:
+    """
+    Validate security-critical environment configuration at startup.
+    Raises SecurityConfigurationError with a non-sensitive message when unsafe.
+    """
+    app_env = get_app_env()
+    if app_env not in SUPPORTED_ENV_NAMES:
+        raise SecurityConfigurationError(
+            "Unsupported APP_ENV value. Expected 'production', 'development', 'demo', or 'testing'."
+        )
+
+    raw_seed = os.getenv("SEED_DEMO_USERS")
+    if raw_seed is not None and str(raw_seed).strip():
+        seed_norm = str(raw_seed).strip().lower()
+        if seed_norm not in (_TRUTHY_ENV_VALUES | _FALSY_ENV_VALUES):
+            raise SecurityConfigurationError(
+                "Invalid SEED_DEMO_USERS value; expected 'true' or 'false'."
+            )
+        if is_strict_security_env() and seed_norm in _TRUTHY_ENV_VALUES:
+            raise SecurityConfigurationError(
+                "Production configuration error: SEED_DEMO_USERS must be 'false' when APP_ENV is production or staging."
+            )
+
+    key_valid, key_reason = validate_session_signing_key(os.getenv("SESSION_SIGNING_KEY"))
+    if is_strict_security_env() and not key_valid:
+        raise SecurityConfigurationError(
+            f"Production configuration error: {key_reason}"
+        )
+
+    return {
+        "app_env": app_env,
+        "production_mode": is_production_env(),
+        "strict_security": is_strict_security_env(),
+        "demo_mode_enabled": is_demo_mode_enabled(),
+        "session_signing_key_configured": key_valid,
+    }
+
+
+def get_demo_credentials() -> dict:
+    """Return centralized development/testing demo credentials when demo mode is active."""
+    if not is_demo_mode_enabled():
+        return {}
+    return {
+        "admin": (
+            os.getenv("DEMO_ADMIN_USER", "admin").strip() or "admin",
+            os.getenv("DEMO_ADMIN_PASSWORD", "Admin@Vital2026!"),
+        ),
+        "admit_officer": (
+            os.getenv("DEMO_OFFICER_USER", "admit_officer").strip() or "admit_officer",
+            os.getenv("DEMO_OFFICER_PASSWORD", "Admit@Vital2026!"),
+        ),
+    }

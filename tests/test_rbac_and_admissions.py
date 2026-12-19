@@ -422,7 +422,7 @@ class TestRBACAndAdmissionsSuite(unittest.TestCase):
 
     def test_20_audit_logging_for_important_operations(self):
         """20. Audit logging for important security, admission, and discharge operations."""
-        recent_logs = get_recent_audit_logs(limit=20)
+        recent_logs = get_recent_audit_logs(limit=20, actor_user=self.admin_user)
         self.assertGreater(len(recent_logs), 0)
 
         # Verify audit record fields exist

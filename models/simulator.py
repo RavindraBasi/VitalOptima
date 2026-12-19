@@ -360,7 +360,8 @@ class ScenarioSimulator:
         sim_result: Dict[str, Any],
         decision: str = "Accepted",
         administrator: str = "Admin",
-        rationale: str = "Crisis simulation optimization review"
+        rationale: str = "Crisis simulation optimization review",
+        actor_user: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
         Step 11 & 12: Saves simulation results and logs administrative review into immutable decision log.
@@ -368,13 +369,16 @@ class ScenarioSimulator:
         try:
             # 1. Save scenario record
             params = sim_result["parameters"]
-            save_scenario(
+            ok = save_scenario(
                 name=sim_result["scenario_name"],
                 surge_pct=params["surge_pct"],
                 icu_reduction=params["icu_loss_beds"],
                 staff_loss=params["staff_shortage_pct"],
-                results_json=json.dumps(sim_result, default=str)
+                results_json=json.dumps(sim_result, default=str),
+                actor_user=actor_user,
             )
+            if not ok:
+                return False
 
             # 2. Record decision log
             after = sim_result["after_state"]
@@ -385,9 +389,12 @@ class ScenarioSimulator:
                 decision=decision,
                 administrator=administrator,
                 rationale=rationale,
-                modified_details=f"Scenario: {sim_result['scenario_name']} | Resilience: {sim_result['before_state']['resilience_index']} -> {after['resilience_index']}"
+                modified_details=f"Scenario: {sim_result['scenario_name']} | Resilience: {sim_result['before_state']['resilience_index']} -> {after['resilience_index']}",
+                actor_user=actor_user,
             )
             return True
+        except (PermissionError, ValueError):
+            raise
         except Exception as e:
             print(f"[Simulator] Error saving and logging scenario: {e}")
             return False

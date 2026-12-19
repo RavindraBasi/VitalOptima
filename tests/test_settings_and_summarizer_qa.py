@@ -61,7 +61,7 @@ class TestSettingsAndSummarizerQA(unittest.TestCase):
 
     def test_01_get_all_users_returns_existing_accessors(self):
         """Verify get_all_users retrieves all provisioned accessors with non-sensitive fields."""
-        users = get_all_users()
+        users = get_all_users(actor_user=self.admin_user)
         self.assertGreaterEqual(len(users), 2)
         usernames = [u["username"] for u in users]
         self.assertIn("admin", usernames)
@@ -133,7 +133,7 @@ class TestSettingsAndSummarizerQA(unittest.TestCase):
             )
 
         # Deactivate another user
-        all_users = {u["username"]: u for u in get_all_users()}
+        all_users = {u["username"]: u for u in get_all_users(actor_user=self.admin_user)}
         target_user = all_users["night_nurse_triage"]
         ok_deact = toggle_user_status(
             user_identifier=target_user["username"],

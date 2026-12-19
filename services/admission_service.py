@@ -3,20 +3,210 @@ VitalOptima Patient Admission, Resource Allocation & Discharge Service
 Provides ACID-compliant patient registration, safe bed allocation with concurrent conflict protection,
 idempotency checking, transactional resource recalculation, bed release upon discharge, and cross-user data synchronization telemetry.
 """
+import re
 import secrets
 import threading
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from config import DB_PATH
-from services.auth_service import require_permission, log_audit_event
+from config import DB_PATH, utc_now, utc_now_naive, utc_now_str
+from services.auth_service import (
+    require_permission,
+    log_audit_event,
+    check_and_consume_rate_limit,
+    validate_safe_text,
+)
 
 # Global re-entrant lock to prevent race conditions during concurrent bed allocations in multi-threaded runtime
 _ALLOCATION_LOCK = threading.RLock()
+
+_PATIENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,49}$")
+_ADMISSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,49}$")
+_BED_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,49}$")
+_PATIENT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9\s.'(),-]{1,149}$")
+_SCRIPT_XSS_RE = re.compile(r"<\s*/?\s*script\b|javascript\s*:|on(?:load|error|click|mouse\w+)\s*=", re.IGNORECASE)
+_NOTES_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+VALID_ADMISSION_TYPES = {"Emergency", "Elective", "Urgent", "Transfer"}
+VALID_GENDERS = {
+    "male": "Male",
+    "female": "Female",
+    "other": "Other",
+    "unknown": "Unknown",
+}
+MIN_PATIENT_AGE = 0
+MAX_PATIENT_AGE = 120
+MAX_CLINICAL_NOTES_LEN = 2000
+
+
+def _validate_identifier(
+    value: Any,
+    field_name: str,
+    pattern: re.Pattern,
+    *,
+    required: bool = True,
+    uppercase: bool = True,
+) -> Optional[str]:
+    cleaned = validate_safe_text(value, field_name, required=required, min_len=2, max_len=50)
+    if cleaned is None:
+        return None
+    if not pattern.fullmatch(cleaned):
+        raise ValueError(
+            f"{field_name} must be 2-50 alphanumeric characters (letters, digits, '_', '-', or '.')."
+        )
+    return cleaned.upper() if uppercase else cleaned
+
+
+def _validate_age(age: Any) -> Optional[int]:
+    if age is None:
+        return None
+    if isinstance(age, bool) or not isinstance(age, int):
+        raise ValueError("Patient age must be a whole integer between 0 and 120.")
+    if age < MIN_PATIENT_AGE or age > MAX_PATIENT_AGE:
+        raise ValueError(f"Patient age must be between {MIN_PATIENT_AGE} and {MAX_PATIENT_AGE}.")
+    return age
+
+
+def _validate_gender(gender: Any) -> Optional[str]:
+    if gender is None:
+        return None
+    cleaned = validate_safe_text(gender, "Gender", required=False, min_len=1, max_len=20)
+    if cleaned is None:
+        return None
+    canonical = VALID_GENDERS.get(cleaned.lower())
+    if not canonical:
+        raise ValueError("Invalid gender selection. Allowed values: Male, Female, Other, Unknown.")
+    return canonical
+
+
+def _validate_notes(notes: Any, field_name: str = "Clinical notes") -> str:
+    if notes is None:
+        return ""
+    if not isinstance(notes, str):
+        raise ValueError(f"{field_name} must be a text value.")
+    if "\x00" in notes or _NOTES_CTRL_RE.search(notes):
+        raise ValueError(f"{field_name} contains unsupported control characters.")
+    cleaned = notes.strip()
+    if len(cleaned) > MAX_CLINICAL_NOTES_LEN:
+        raise ValueError(f"{field_name} cannot exceed {MAX_CLINICAL_NOTES_LEN} characters.")
+    if _SCRIPT_XSS_RE.search(cleaned):
+        raise ValueError(f"{field_name} contains unsafe markup.")
+    return cleaned
+
+
+def _validate_iso_datetime(
+    value: Any,
+    field_name: str,
+    *,
+    default_now: bool = True,
+    min_dt_str: Optional[str] = None,
+) -> Optional[str]:
+    """Validate and normalize date/datetime strings or objects against hospital bounds."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if not default_now:
+            return None
+        return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a valid ISO date or datetime string.")
+
+    parsed: Optional[datetime] = None
+    if isinstance(value, datetime):
+        parsed = value.replace(tzinfo=None)
+    elif isinstance(value, date):
+        parsed = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        raw = value.strip()
+        if "\x00" in raw or len(raw) > 40:
+            raise ValueError(f"{field_name} has an invalid date format.")
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+            try:
+                parsed = datetime.strptime(raw, fmt)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            raise ValueError(
+                f"{field_name} must be a valid calendar date/time in YYYY-MM-DD or YYYY-MM-DD HH:MM:SS format."
+            )
+    else:
+        raise ValueError(f"{field_name} must be a valid date or datetime.")
+
+    if parsed.year < 1900 or parsed > datetime.utcnow() + timedelta(days=1):
+        raise ValueError(f"{field_name} must fall between 1900-01-01 and 1 day from current UTC time.")
+
+    if min_dt_str:
+        try:
+            min_parsed = datetime.strptime(str(min_dt_str)[:19], "%Y-%m-%d %H:%M:%S")
+            if parsed < min_parsed:
+                raise ValueError(f"{field_name} cannot be earlier than the admission timestamp ({min_dt_str}).")
+        except ValueError as err:
+            if "cannot be earlier" in str(err):
+                raise
+
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def validate_patient_admission_inputs(
+    *,
+    patient_id: Any,
+    patient_name: Any,
+    department: Any,
+    admission_type: Any,
+    age: Any = None,
+    gender: Any = None,
+    bed_number: Any = None,
+    clinical_notes: Any = None,
+    idempotency_key: Any = None,
+    admitted_at: Any = None,
+) -> Dict[str, Any]:
+    """Validate and sanitize all patient admission inputs against the PatientAdmission schema."""
+    cleaned_patient_id = _validate_identifier(
+        patient_id, "Patient Identifier (MRN / Patient ID)", _PATIENT_ID_RE, required=True, uppercase=True
+    )
+    cleaned_name = validate_safe_text(
+        patient_name, "Patient Full Name", required=True, min_len=2, max_len=150
+    )
+    if not _PATIENT_NAME_RE.fullmatch(cleaned_name or ""):
+        raise ValueError(
+            "Patient Full Name must start with a letter and use only alphabetic characters, "
+            "digits, spaces, '.', \"'\", '(', ')', ',', or '-'."
+        )
+    cleaned_dept = validate_safe_text(
+        department, "Clinical Department", required=True, min_len=2, max_len=100
+    )
+    if not isinstance(admission_type, str) or admission_type.strip() not in VALID_ADMISSION_TYPES:
+        raise ValueError(
+            f"Invalid admission type '{admission_type}'. Must be one of {sorted(VALID_ADMISSION_TYPES)}."
+        )
+    cleaned_type = admission_type.strip()
+    cleaned_age = _validate_age(age)
+    cleaned_gender = _validate_gender(gender)
+    cleaned_bed = _validate_identifier(
+        bed_number, "Bed Number", _BED_ID_RE, required=False, uppercase=True
+    )
+    cleaned_idem = _validate_identifier(
+        idempotency_key, "Idempotency / Admission ID", _ADMISSION_ID_RE, required=False, uppercase=False
+    )
+    cleaned_notes = _validate_notes(clinical_notes, "Clinical notes")
+    normalized_admitted_at = _validate_iso_datetime(admitted_at, "Admission date", default_now=True)
+
+    return {
+        "patient_id": cleaned_patient_id,
+        "patient_name": cleaned_name,
+        "department": cleaned_dept,
+        "admission_type": cleaned_type,
+        "age": cleaned_age,
+        "gender": cleaned_gender,
+        "bed_number": cleaned_bed,
+        "idempotency_key": cleaned_idem,
+        "clinical_notes": cleaned_notes,
+        "admitted_at": normalized_admitted_at,
+    }
 
 BED_PREFIXES = {
     "Medicine": "MED",
@@ -56,7 +246,7 @@ def invalidate_caches():
 
 def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int:
     """Bumps version counter and timestamp in hospital_data_sync for cross-session polling."""
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = utc_now_str()
     new_version = 1
 
     # SQLite
@@ -103,7 +293,7 @@ def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int
                     VALUES (:ent, 1, :now_ts, :actor)
                     ON CONFLICT (entity_type) 
                     DO UPDATE SET version = hospital_data_sync.version + 1, last_updated_at = :now_ts, updated_by = :actor;
-                """), {"ent": entity_type, "now_ts": datetime.utcnow(), "actor": actor})
+                """), {"ent": entity_type, "now_ts": utc_now_naive(), "actor": actor})
     except Exception:
         pass
 
@@ -127,7 +317,7 @@ def get_sync_status(entity_type: str = "global") -> Dict[str, Any]:
             }
     except Exception:
         pass
-    return {"version": 1, "last_updated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), "updated_by": "system"}
+    return {"version": 1, "last_updated_at": utc_now_str(), "updated_by": "system"}
 
 
 def get_all_departments() -> List[Dict[str, Any]]:
@@ -181,18 +371,26 @@ def get_occupied_bed_numbers(department: Optional[str] = None) -> Set[str]:
     return occupied
 
 
-def get_available_beds_for_department(department: str) -> List[str]:
+def get_available_beds_for_department(
+    department: str,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> List[str]:
     """Generates and returns available bed identifiers for a given clinical department."""
-    occupied = get_occupied_bed_numbers(department)
+    require_permission("beds.view", actor_user)
+    cleaned_dept = validate_safe_text(department, "Department", required=True, min_len=2, max_len=100)
+    occupied = get_occupied_bed_numbers(cleaned_dept)
 
     # Get department capacity
     total = None
+    canonical_dept = cleaned_dept
     for d in get_all_departments():
-        if d["department"].lower() == department.lower():
+        if d["department"].lower() == cleaned_dept.lower():
             total = int(d["total_capacity"])
+            canonical_dept = d["department"]
             break
     if total is None:
-        raise ValueError(f"Department '{department}' does not exist in hospital resources.")
+        raise ValueError(f"Department '{cleaned_dept}' does not exist in hospital resources.")
+    department = canonical_dept
     pfx = BED_PREFIXES.get(department, department[:4].upper())
 
     available_list = []
@@ -337,7 +535,12 @@ def create_patient_admission(
     bed_number: Optional[str] = None,
     clinical_notes: Optional[str] = None,
     actor_user: Optional[Dict[str, Any]] = None,
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = None,
+    data_source: str = "LOCAL",
+    fhir_encounter_id: Optional[str] = None,
+    fhir_sync_status: str = "PENDING",
+    origin: str = "LOCAL",
+    admitted_at: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Transactionally registers a new patient admission, allocates an available bed,
@@ -345,32 +548,41 @@ def create_patient_admission(
     
     Security & Validation:
     - Enforces 'admissions.create' permission on actor_user.
-    - Validates all input fields server-side.
+    - Enforces persistent operation rate limits before DB writes.
+    - Validates all input fields server-side against PatientAdmission schema.
     - Prevents concurrent race condition bed assignment using _ALLOCATION_LOCK and SQL checks.
     - Uses ACID transactions; rolls back everything on error.
     - Idempotency check prevents duplicate submissions.
     """
-    # 1. Authorization Check (Backend Permission Enforcement)
+    # 1. Authorization & Rate Limiting Check (Backend Enforcement)
     require_permission("admissions.create", actor_user)
-    actor_username = actor_user.get("username", "system") if actor_user else "system"
+    actor_username = (actor_user.get("username", "system") if actor_user else "system").strip().lower()
     actor_role = actor_user.get("role", "ADMISSION_OFFICER") if actor_user else "ADMISSION_OFFICER"
+    check_and_consume_rate_limit("admission_ops", actor_username, actor_role=actor_role)
 
-    # 2. Server-Side Input Validation
-    if not patient_id or not str(patient_id).strip():
-        raise ValueError("Patient Identifier (MRN / Patient ID) is required.")
-    if not patient_name or not str(patient_name).strip():
-        raise ValueError("Patient full name is required.")
-    if not department or not str(department).strip():
-        raise ValueError("Clinical department selection is required.")
-
-    valid_types = {"Emergency", "Elective", "Urgent", "Transfer"}
-    if admission_type not in valid_types:
-        raise ValueError(f"Invalid admission type '{admission_type}'. Must be one of {valid_types}.")
-
-    cleaned_patient_id = str(patient_id).strip().upper()
-    cleaned_name = str(patient_name).strip()
-    cleaned_dept = str(department).strip()
-    cleaned_bed = str(bed_number).strip().upper() if bed_number else None
+    # 2. Strict Server-Side Input Validation (never reaches SQLite if invalid)
+    validated = validate_patient_admission_inputs(
+        patient_id=patient_id,
+        patient_name=patient_name,
+        department=department,
+        admission_type=admission_type,
+        age=age,
+        gender=gender,
+        bed_number=bed_number,
+        clinical_notes=clinical_notes,
+        idempotency_key=idempotency_key,
+        admitted_at=admitted_at,
+    )
+    cleaned_patient_id = validated["patient_id"]
+    cleaned_name = validated["patient_name"]
+    cleaned_dept = validated["department"]
+    admission_type = validated["admission_type"]
+    age = validated["age"]
+    gender = validated["gender"]
+    cleaned_bed = validated["bed_number"]
+    idempotency_key = validated["idempotency_key"]
+    clinical_notes = validated["clinical_notes"]
+    admitted_ts = validated["admitted_at"]
 
     # Thread-safe lock protects against simultaneous requests grabbing the same bed
     with _ALLOCATION_LOCK:
@@ -446,22 +658,27 @@ def create_patient_admission(
                     )
 
             # 5. Generate Unique Admission ID
-            today_str = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+            today_str = utc_now().strftime("%Y%m%d%H%M%S")
             rand_suffix = secrets.token_hex(4).upper()
             admission_id = idempotency_key or f"ADM-{today_str}-{rand_suffix}"
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
+            admitted_ts = admitted_ts or now_ts
 
             # 6. Insert Admission Record
+            src_val = (data_source or "LOCAL").strip().upper()
+            sync_val = (fhir_sync_status or "PENDING").strip().upper()
             cursor.execute("""
                 INSERT INTO patient_admissions (
                     admission_id, patient_id, patient_name, age, gender, department,
                     admission_type, status, bed_number, admitted_at, discharged_at,
-                    admitted_by, discharged_by, clinical_notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    admitted_by, discharged_by, clinical_notes, data_source,
+                    fhir_encounter_id, fhir_sync_status, fhir_last_synced_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 admission_id, cleaned_patient_id, cleaned_name, age, gender, cleaned_dept,
-                admission_type, "Admitted", cleaned_bed, now_ts, None,
-                actor_username, None, clinical_notes or "", now_ts
+                admission_type, "Admitted", cleaned_bed, admitted_ts, None,
+                actor_username, None, clinical_notes or "", src_val,
+                fhir_encounter_id, sync_val, now_ts if sync_val == "SYNCED" else None, now_ts
             ))
 
             # 7. Update Department Resource Capacities (Authoritative recalculation)
@@ -492,7 +709,7 @@ def create_patient_admission(
             conn.commit()
             conn.close()
 
-            # 8. Record Immutable Audit Event
+            # 8. Record Immutable Audit Event (use admission_id, never log raw patient PII/MRN)
             log_audit_event(
                 actor_username=actor_username,
                 actor_role=actor_role,
@@ -500,7 +717,7 @@ def create_patient_admission(
                 target_id=admission_id,
                 target_type="admission",
                 status="SUCCESS",
-                details=f"Admitted patient {cleaned_name} ({cleaned_patient_id}) to {cleaned_dept}, Bed: {cleaned_bed or 'Unassigned'}"
+                details=f"Admission recorded for {cleaned_dept}, Bed: {cleaned_bed or 'Unassigned'}"
             )
 
             # 9. Trigger Cross-User Data Sync & Outbox Journaling
@@ -529,7 +746,7 @@ def create_patient_admission(
                         "admission_type": admission_type,
                         "status": "Admitted",
                         "bed_number": cleaned_bed,
-                        "admitted_at": now_ts,
+                        "admitted_at": admitted_ts,
                         "admitted_by": actor_username,
                         "clinical_notes": clinical_notes or ""
                     }
@@ -548,6 +765,30 @@ def create_patient_admission(
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
 
+            # 10. Queue Outbound HL7 FHIR Sync (only for local admissions; prevents FHIR loop)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=fhir_encounter_id,
+                        resource_type="Encounter",
+                        operation_type="CREATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "patient_id": cleaned_patient_id,
+                            "patient_name": cleaned_name,
+                            "gender": gender,
+                            "department": cleaned_dept,
+                            "bed_number": cleaned_bed,
+                            "admission_type": admission_type,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR queue notice: {e_fhir}")
+
             return {
                 "success": True,
                 "admission_id": admission_id,
@@ -556,7 +797,10 @@ def create_patient_admission(
                 "department": cleaned_dept,
                 "bed_number": cleaned_bed,
                 "status": "Admitted",
-                "admitted_at": now_ts,
+                "data_source": src_val,
+                "fhir_encounter_id": fhir_encounter_id,
+                "fhir_sync_status": sync_val,
+                "admitted_at": admitted_ts,
                 "updated_department_capacity": {
                     "total": tot_cap,
                     "occupied": new_occupied,
@@ -579,10 +823,10 @@ def create_patient_admission(
                 actor_username=actor_username,
                 actor_role=actor_role,
                 action="admissions.create",
-                target_id=cleaned_patient_id,
-                target_type="patient",
+                target_id=cleaned_dept,
+                target_type="admission",
                 status="CONFLICT",
-                details=user_msg
+                details=f"Admission conflict in {cleaned_dept} (Bed: {cleaned_bed or 'Unassigned'})"
             )
             raise ValueError(user_msg) from e
         except Exception as e:
@@ -595,10 +839,10 @@ def create_patient_admission(
                 actor_username=actor_username,
                 actor_role=actor_role,
                 action="admissions.create",
-                target_id=cleaned_patient_id,
-                target_type="patient",
+                target_id=cleaned_dept,
+                target_type="admission",
                 status="FAILED",
-                details=f"Admission failed: {str(e)}"
+                details=f"Admission rejected in {cleaned_dept} ({type(e).__name__})"
             )
             raise e
 
@@ -606,7 +850,9 @@ def create_patient_admission(
 def discharge_patient(
     admission_id: str,
     discharge_notes: Optional[str] = None,
-    actor_user: Optional[Dict[str, Any]] = None
+    actor_user: Optional[Dict[str, Any]] = None,
+    origin: str = "LOCAL",
+    discharged_at: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Transactionally discharges a patient, releases their allocated bed,
@@ -614,15 +860,21 @@ def discharge_patient(
     
     Security & Validation:
     - Enforces 'admissions.discharge' permission on actor_user.
+    - Enforces persistent operation rate limits before DB writes.
+    - Validates admission_id, discharge_notes, and discharged_at date.
     - Prevents double-discharge of already discharged patients.
     - Preserves historical records (does not delete).
     """
     require_permission("admissions.discharge", actor_user)
-    actor_username = actor_user.get("username", "system") if actor_user else "system"
+    actor_username = (actor_user.get("username", "system") if actor_user else "system").strip().lower()
     actor_role = actor_user.get("role", "ADMISSION_OFFICER") if actor_user else "ADMISSION_OFFICER"
+    check_and_consume_rate_limit("admission_ops", actor_username, actor_role=actor_role)
 
-    if not admission_id:
-        raise ValueError("Admission ID is required to process discharge.")
+    clean_adm_id = _validate_identifier(
+        admission_id, "Admission ID", _ADMISSION_ID_RE, required=True, uppercase=False
+    )
+    clean_notes = _validate_notes(discharge_notes, "Discharge notes")
+    _validate_iso_datetime(discharged_at, "Discharge date", default_now=True)
 
     with _ALLOCATION_LOCK:
         conn = get_sqlite_conn()
@@ -630,19 +882,29 @@ def discharge_patient(
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.cursor()
 
-            cursor.execute("SELECT * FROM patient_admissions WHERE admission_id = ?", (admission_id,))
+            cursor.execute("SELECT * FROM patient_admissions WHERE admission_id = ?", (clean_adm_id,))
             admission = cursor.fetchone()
             if not admission:
                 conn.rollback()
                 conn.close()
-                raise ValueError(f"Admission record '{admission_id}' not found.")
+                raise ValueError(f"Admission record '{clean_adm_id}' not found.")
 
             if admission["status"] == "Discharged":
                 conn.rollback()
                 conn.close()
-                raise ValueError(f"Admission '{admission_id}' is already discharged on {admission['discharged_at']}.")
+                raise ValueError(f"Admission '{clean_adm_id}' is already discharged on {admission['discharged_at']}.")
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
+            discharge_ts = (
+                _validate_iso_datetime(
+                    discharged_at,
+                    "Discharge date",
+                    default_now=False,
+                    min_dt_str=admission["admitted_at"],
+                )
+                if discharged_at is not None and (not isinstance(discharged_at, str) or discharged_at.strip())
+                else now_ts
+            )
             dept_name = admission["department"]
             bed_num = admission["bed_number"]
 
@@ -653,9 +915,9 @@ def discharge_patient(
                     clinical_notes = clinical_notes || ?, updated_at = ?
                 WHERE admission_id = ?
             """, (
-                now_ts, actor_username,
-                f"\n[Discharge Summary {now_ts}]: {discharge_notes}" if discharge_notes else "",
-                now_ts, admission_id
+                discharge_ts, actor_username,
+                f"\n[Discharge Summary {discharge_ts}]: {clean_notes}" if clean_notes else "",
+                now_ts, clean_adm_id
             ))
 
             # Update Department Resource Capacities (Release 1 occupied bed)
@@ -701,10 +963,10 @@ def discharge_patient(
                 actor_username=actor_username,
                 actor_role=actor_role,
                 action="admissions.discharge",
-                target_id=admission_id,
+                target_id=clean_adm_id,
                 target_type="admission",
                 status="SUCCESS",
-                details=f"Discharged patient {admission['patient_name']} from {dept_name}. Bed {bed_num} released."
+                details=f"Discharge recorded from {dept_name}. Bed {bed_num} released."
             )
 
             # Trigger Data Sync & Outbox Journaling
@@ -716,20 +978,20 @@ def discharge_patient(
                 from db.database import record_sync_outbox, sync_pending_outbox
                 record_sync_outbox(
                     entity_type="admissions",
-                    entity_id=admission_id,
+                    entity_id=clean_adm_id,
                     operation="UPDATE",
                     payload={
-                        "admission_id": admission_id,
+                        "admission_id": clean_adm_id,
                         "status": "Discharged",
-                        "discharged_at": now_ts,
+                        "discharged_at": discharge_ts,
                         "discharged_by": actor_username,
-                        "discharge_notes": discharge_notes or ""
+                        "discharge_notes": clean_notes
                     }
                 )
                 if dept_row:
                     record_sync_outbox(
                         entity_type="resources",
-                        entity_id=f"{admission_id}-RES",
+                        entity_id=f"{clean_adm_id}-RES",
                         operation="UPDATE",
                         payload={
                             "department": dept_name,
@@ -741,13 +1003,34 @@ def discharge_patient(
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
 
+            # Queue Outbound HL7 FHIR Encounter=finished update (skip if originated from FHIR)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enc_id = admission["fhir_encounter_id"] if "fhir_encounter_id" in admission.keys() else None
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=enc_id,
+                        resource_type="Encounter",
+                        operation_type="UPDATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "status": "Discharged",
+                            "discharged_at": now_ts,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR discharge queue notice: {e_fhir}")
+
             return {
                 "success": True,
-                "admission_id": admission_id,
+                "admission_id": clean_adm_id,
                 "patient_name": admission["patient_name"],
                 "department": dept_name,
                 "released_bed": bed_num,
-                "discharged_at": now_ts
+                "discharged_at": discharge_ts
             }
 
         except Exception as e:
@@ -760,7 +1043,7 @@ def discharge_patient(
                 actor_username=actor_username,
                 actor_role=actor_role,
                 action="admissions.discharge",
-                target_id=admission_id,
+                target_id=clean_adm_id,
                 target_type="admission",
                 status="FAILED",
                 details=f"Discharge failed: {str(e)}"
@@ -777,18 +1060,20 @@ def transfer_patient(
 ) -> Dict[str, Any]:
     """Transfer an active patient to a department and bed within one atomic transaction."""
     require_permission("admissions.update", actor_user)
-    actor_username = actor_user.get("username", "system") if actor_user else "system"
+    actor_username = (actor_user.get("username", "system") if actor_user else "system").strip().lower()
     actor_role = actor_user.get("role", "ADMISSION_OFFICER") if actor_user else "ADMISSION_OFFICER"
+    check_and_consume_rate_limit("admission_ops", actor_username, actor_role=actor_role)
 
-    if not admission_id:
-        raise ValueError("Admission ID is required for a transfer.")
-    if not target_department or not str(target_department).strip():
-        raise ValueError("Target department is required.")
-    if not target_bed_number or not str(target_bed_number).strip():
-        raise ValueError("Target bed is required.")
-
-    target_department = str(target_department).strip()
-    target_bed_number = str(target_bed_number).strip().upper()
+    admission_id = _validate_identifier(
+        admission_id, "Admission ID", _ADMISSION_ID_RE, required=True, uppercase=False
+    )
+    target_department = validate_safe_text(
+        target_department, "Target department", required=True, min_len=2, max_len=100
+    )
+    target_bed_number = _validate_identifier(
+        target_bed_number, "Target bed", _BED_ID_RE, required=True, uppercase=True
+    )
+    transfer_notes = _validate_notes(transfer_notes, "Transfer notes")
 
     with _ALLOCATION_LOCK:
         conn = get_sqlite_conn()
@@ -846,7 +1131,7 @@ def transfer_patient(
                     "after active surge restrictions."
                 )
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             previous_department = admission["department"]
             previous_bed = admission["bed_number"]
 
@@ -922,8 +1207,7 @@ def transfer_patient(
             target_type="transfer",
             status="SUCCESS",
             details=(
-                f"Transferred patient {admission['patient_name']} "
-                f"from {previous_department}/{previous_bed} "
+                f"Patient transfer recorded from {previous_department}/{previous_bed} "
                 f"to {target_department}/{target_bed_number}"
             )
         )
@@ -950,23 +1234,40 @@ def transfer_patient(
         }
 
 
-def get_active_admissions(department_filter: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+def _validate_read_limit(limit: Any) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
+        raise ValueError("Query limit must be an integer between 1 and 1000.")
+    return limit
+
+
+def get_active_admissions(
+    department_filter: Optional[str] = None,
+    limit: int = 200,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """Retrieves all currently admitted patients for clinical rosters and admission workspaces."""
+    require_permission("admissions.view", actor_user)
+    safe_limit = _validate_read_limit(limit)
+    safe_dept = (
+        validate_safe_text(department_filter, "Department filter", required=False, min_len=2, max_len=100)
+        if department_filter is not None
+        else None
+    )
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
-        if department_filter and department_filter != "All Departments":
+        if safe_dept and safe_dept != "All Departments":
             cursor.execute("""
                 SELECT * FROM patient_admissions
                 WHERE status = 'Admitted' AND department = ?
                 ORDER BY admitted_at DESC LIMIT ?
-            """, (department_filter, limit))
+            """, (safe_dept, safe_limit))
         else:
             cursor.execute("""
                 SELECT * FROM patient_admissions
                 WHERE status = 'Admitted'
                 ORDER BY admitted_at DESC LIMIT ?
-            """, (limit,))
+            """, (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -975,12 +1276,17 @@ def get_active_admissions(department_filter: Optional[str] = None, limit: int = 
         return []
 
 
-def get_all_admission_history(limit: int = 200) -> List[Dict[str, Any]]:
+def get_all_admission_history(
+    limit: int = 200,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """Retrieves all historical admission and discharge records."""
+    require_permission("admissions.view", actor_user)
+    safe_limit = _validate_read_limit(limit)
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM patient_admissions ORDER BY admitted_at DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM patient_admissions ORDER BY admitted_at DESC LIMIT ?", (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -1141,7 +1447,7 @@ def get_live_bed_metrics() -> Dict[str, Any]:
             "or_available": OR_AVAILABLE_SLOTS,
             "or_rate": OR_RATE,
             "sync_version": 1,
-            "last_updated": datetime.utcnow().strftime("%H:%M:%S")
+            "last_updated": utc_now().strftime("%H:%M:%S")
         }
 
     gen_total = 0

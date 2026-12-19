@@ -38,15 +38,23 @@ def test_simulator_save_and_log_persists_cleanly(tmp_path, monkeypatch):
     monkeypatch.setattr(db_mod, "POSTGRES_AVAILABLE", False)
     db_mod.init_db()
 
-    sim = ScenarioSimulator()
-    sim_result = sim.run_simulation(surge_pct=25, icu_loss_beds=3, staff_shortage_pct=10, scenario_name="Phase1 Test")
-    ok = sim.save_and_log_simulation(
-        sim_result=sim_result,
-        decision="Accepted",
-        administrator="Test Admin",
-        rationale="Phase 1 regression check",
-    )
-    assert ok is True
+    from services.auth_service import authenticate_user, revoke_server_session
+
+    admin_actor = authenticate_user("admin", "Admin@Vital2026!")
+    assert admin_actor is not None
+    try:
+        sim = ScenarioSimulator()
+        sim_result = sim.run_simulation(surge_pct=25, icu_loss_beds=3, staff_shortage_pct=10, scenario_name="Phase1 Test")
+        ok = sim.save_and_log_simulation(
+            sim_result=sim_result,
+            decision="Accepted",
+            administrator="Test Admin",
+            rationale="Phase 1 regression check",
+            actor_user=admin_actor,
+        )
+        assert ok is True
+    finally:
+        revoke_server_session(admin_actor["session_token"])
 
     conn = db_mod.get_sqlite_connection()
     cur = conn.cursor()

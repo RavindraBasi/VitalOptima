@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from db.database import init_db  # noqa: E402
 from services.auth_service import clear_failed_login_attempts  # noqa: E402
+from ui.navigation import ADMISSION_REGISTER_PAGE  # noqa: E402
 
 
 def _run_login_app():
@@ -58,7 +59,8 @@ class TestLoginViewRedesign(unittest.TestCase):
 
         hero = _build_hero_html()
         self.assertIn("vo-heart-2d", hero)
-        self.assertIn("🫀", hero)
+        self.assertIn("VitalOptima heart emblem", hero)
+        self.assertIn("data:image/png;base64,", hero)
         self.assertIn("Vital<span class=\"vo-brand-accent\">Optima</span>", hero)
 
     def test_02_initial_state_hides_login_and_shows_get_started(self):
@@ -171,7 +173,7 @@ class TestLoginViewRedesign(unittest.TestCase):
             at_officer.button(key="quick_admit_btn").click().run()
             self.assertFalse(at_officer.exception)
             self.assertEqual(at_officer.session_state["authenticated_user"]["username"], "admit_officer")
-            self.assertEqual(at_officer.session_state["current_page"], "Admission Workspace")
+            self.assertEqual(at_officer.session_state["current_page"], ADMISSION_REGISTER_PAGE)
 
     def test_07_production_mode_hides_demo_buttons(self):
         """Production mode (SEED_DEMO_USERS=false) hides Quick Demo Access buttons."""

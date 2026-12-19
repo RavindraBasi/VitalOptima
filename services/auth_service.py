@@ -4,17 +4,81 @@ Provides NIST-compliant PBKDF2-HMAC-SHA256 password hashing, trusted role verifi
 defense-in-depth permission enforcement, session handling, and tamper-resistant audit logging.
 """
 import hashlib
+import hmac
 import os
 import secrets
 import sqlite3
 import threading
 import time
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 
+from config import utc_now_naive, utc_now_str
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class AuthenticationRequiredError(PermissionError):
+    """Application-level authorization error raised when a caller is unauthenticated."""
+
+
+class AccessDeniedError(PermissionError):
+    """Application-level authorization error raised when an authenticated user lacks permission."""
+
+
+class RateLimitExceededError(RuntimeError):
+    """Application-level throttling error raised when configured operation rate limits are exceeded."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_seconds: int = 1,
+        action_name: str = "",
+        limit: int = 0,
+        window_seconds: int = 0,
+    ):
+        super().__init__(message)
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
+        self.action_name = action_name
+        self.limit = limit
+        self.window_seconds = window_seconds
+
+
+# Development-only process-scoped signing key fallback (never used in production/staging)
+_DEV_FALLBACK_SIGNING_KEY = secrets.token_hex(32).encode("utf-8")
+
+
+def get_session_signing_key() -> bytes:
+    """
+    Resolve the HMAC session binding key from SESSION_SIGNING_KEY.
+    In production or staging, requires a strong configured secret and never silently
+    falls back to an ephemeral key. Never includes the key material in error messages.
+    """
+    from config import (
+        SecurityConfigurationError,
+        is_strict_security_env,
+        validate_session_signing_key,
+    )
+
+    raw_key = os.getenv("SESSION_SIGNING_KEY")
+    is_valid, reason = validate_session_signing_key(raw_key)
+    if is_strict_security_env():
+        if not is_valid:
+            raise SecurityConfigurationError(f"Production configuration error: {reason}")
+        return str(raw_key).strip().encode("utf-8")
+
+    if is_valid:
+        return str(raw_key).strip().encode("utf-8")
+    return _DEV_FALLBACK_SIGNING_KEY
+
+
+def _compute_session_binding(session_token: str, username: str, role: str) -> str:
+    """Compute keyed HMAC binding session token, canonical username, and authoritative role."""
+    payload = f"{session_token}|{username.strip().lower()}|{role}".encode("utf-8")
+    return hmac.new(get_session_signing_key(), payload, hashlib.sha256).hexdigest()
 
 
 def _dispatch_pg_sync(fn):
@@ -66,17 +130,36 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
 
 import json
 
+from config import (
+    RATE_LIMIT_LOGIN_ATTEMPTS,
+    RATE_LIMIT_LOGIN_IP_ATTEMPTS,
+    RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS,
+    RATE_LIMIT_LOGIN_WINDOW_SECONDS,
+    RATE_LIMIT_ADMISSION_MAX_REQUESTS,
+    RATE_LIMIT_ADMISSION_WINDOW_SECONDS,
+    RATE_LIMIT_USER_MGMT_MAX_REQUESTS,
+    RATE_LIMIT_USER_MGMT_WINDOW_SECONDS,
+)
+
 # Re-entrant thread lock for serialized append-only audit logging
 _AUDIT_LOG_LOCK = threading.RLock()
+_RATE_LIMIT_LOCK = threading.RLock()
+_LOGIN_THROTTLE_LOCK = threading.RLock()
 
 # Login attempt throttling tracker: {username: [timestamp1, timestamp2, ...]}
 _FAILED_LOGINS = {}
 _FAILED_LOGIN_LOCK = threading.Lock()
-MAX_FAILED_ATTEMPTS = 5
-LOCKOUT_WINDOW_SECONDS = 900  # 15 minutes
-MAX_FAILED_IP_ATTEMPTS = 15
+MAX_FAILED_ATTEMPTS = RATE_LIMIT_LOGIN_ATTEMPTS
+LOCKOUT_WINDOW_SECONDS = RATE_LIMIT_LOGIN_WINDOW_SECONDS
+MAX_FAILED_IP_ATTEMPTS = RATE_LIMIT_LOGIN_IP_ATTEMPTS
+MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS = RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS
+GLOBAL_FALLBACK_BUCKET_ID = "__global_no_ip__"
+GLOBAL_FALLBACK_ATTEMPT_TYPE = "global_fallback"
 SESSION_IDLE_TIMEOUT_SECONDS = 1800       # 30 minutes
 SESSION_ABSOLUTE_LIFETIME_SECONDS = 28800  # 8 hours
+
+_USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,99}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # Timing attack mitigation static dummy salt
 _DUMMY_SALT = "0" * 32
@@ -86,17 +169,201 @@ DEFAULT_PBKDF2_ITERATIONS = 600000
 LEGACY_PBKDF2_ITERATIONS = 100000
 
 
+def _read_positive_int_override(env_name: str, fallback: int) -> int:
+    raw = os.getenv(env_name)
+    if raw is None or not str(raw).strip():
+        return fallback
+    try:
+        val = int(str(raw).strip())
+        return val if val > 0 else fallback
+    except ValueError:
+        return fallback
+
+
+def get_configured_rate_limit(action_name: str) -> tuple[int, int]:
+    """Return ``(max_requests, window_seconds)`` for a rate-limited operation bucket."""
+    if action_name == "admission_ops":
+        return (
+            _read_positive_int_override("RATE_LIMIT_ADMISSION_MAX_REQUESTS", RATE_LIMIT_ADMISSION_MAX_REQUESTS),
+            _read_positive_int_override("RATE_LIMIT_ADMISSION_WINDOW_SECONDS", RATE_LIMIT_ADMISSION_WINDOW_SECONDS),
+        )
+    if action_name == "user_mgmt":
+        return (
+            _read_positive_int_override("RATE_LIMIT_USER_MGMT_MAX_REQUESTS", RATE_LIMIT_USER_MGMT_MAX_REQUESTS),
+            _read_positive_int_override("RATE_LIMIT_USER_MGMT_WINDOW_SECONDS", RATE_LIMIT_USER_MGMT_WINDOW_SECONDS),
+        )
+    return (30, 60)
+
+
+def _ensure_rate_limit_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS rate_limit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bucket_key TEXT NOT NULL,
+            action_name TEXT NOT NULL,
+            event_time REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_rate_limit_lookup
+        ON rate_limit_events (action_name, bucket_key, event_time)
+    """)
+
+
+def check_and_consume_rate_limit(
+    action_name: str,
+    bucket_key: str,
+    *,
+    max_requests: Optional[int] = None,
+    window_seconds: Optional[int] = None,
+    actor_role: str = "SYSTEM",
+) -> None:
+    """
+    Enforce a persistent SQLite sliding-window rate limit keyed by user/IP (not session state).
+    Raises RateLimitExceededError when the configured limit is reached.
+    """
+    default_limit, default_window = get_configured_rate_limit(action_name)
+    limit = int(max_requests if max_requests is not None else default_limit)
+    window = int(window_seconds if window_seconds is not None else default_window)
+    clean_bucket = str(bucket_key or "anonymous").strip().lower()[:150]
+    now_ts = time.time()
+    cutoff_ts = now_ts - window
+
+    with _RATE_LIMIT_LOCK:
+        conn = get_sqlite_conn()
+        try:
+            _ensure_rate_limit_table(conn)
+            conn.execute(
+                "DELETE FROM rate_limit_events WHERE action_name = ? AND event_time < ?",
+                (action_name, cutoff_ts),
+            )
+            rows = conn.execute(
+                "SELECT event_time FROM rate_limit_events "
+                "WHERE action_name = ? AND bucket_key = ? AND event_time >= ? "
+                "ORDER BY event_time ASC",
+                (action_name, clean_bucket, cutoff_ts),
+            ).fetchall()
+            if len(rows) >= limit:
+                oldest_ts = float(rows[0]["event_time"])
+                retry_after = max(1, int(window - (now_ts - oldest_ts)))
+                conn.commit()
+                conn.close()
+                log_audit_event(
+                    actor_username=clean_bucket,
+                    actor_role=actor_role,
+                    action=f"rate_limit.{action_name}",
+                    target_id=clean_bucket,
+                    target_type="rate_limit",
+                    status="DENIED",
+                    details=(
+                        f"Rate limit exceeded for '{action_name}' "
+                        f"({limit} requests per {window}s; retry in {retry_after}s)."
+                    ),
+                )
+                raise RateLimitExceededError(
+                    f"Rate limit exceeded for '{action_name}': maximum {limit} requests "
+                    f"per {window} seconds. Please wait {retry_after} second(s) before retrying.",
+                    retry_after_seconds=retry_after,
+                    action_name=action_name,
+                    limit=limit,
+                    window_seconds=window,
+                )
+            conn.execute(
+                "INSERT INTO rate_limit_events (bucket_key, action_name, event_time) VALUES (?, ?, ?)",
+                (clean_bucket, action_name, now_ts),
+            )
+            conn.commit()
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def clear_rate_limit_events(action_name: Optional[str] = None, bucket_key: Optional[str] = None) -> None:
+    """Clear persisted sliding-window rate-limit records (primarily for administrative reset/testing)."""
+    with _RATE_LIMIT_LOCK:
+        conn = get_sqlite_conn()
+        try:
+            _ensure_rate_limit_table(conn)
+            if action_name and bucket_key:
+                conn.execute(
+                    "DELETE FROM rate_limit_events WHERE action_name = ? AND bucket_key = ?",
+                    (action_name, str(bucket_key).strip().lower()),
+                )
+            elif action_name:
+                conn.execute("DELETE FROM rate_limit_events WHERE action_name = ?", (action_name,))
+            elif bucket_key:
+                conn.execute(
+                    "DELETE FROM rate_limit_events WHERE bucket_key = ?",
+                    (str(bucket_key).strip().lower(),),
+                )
+            else:
+                conn.execute("DELETE FROM rate_limit_events")
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def validate_safe_text(
+    value: Any,
+    field_name: str,
+    *,
+    required: bool = True,
+    min_len: int = 1,
+    max_len: int = 150,
+    allow_newlines: bool = False,
+    allow_angle_brackets: bool = False,
+) -> Optional[str]:
+    """Validate text field type, length, control characters, and unsafe markup."""
+    if value is None:
+        if required:
+            raise ValueError(f"{field_name} is required.")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a text value.")
+    if "\x00" in value or _CONTROL_CHAR_RE.search(value):
+        raise ValueError(f"{field_name} contains unsupported control characters.")
+    if not allow_newlines and ("\n" in value or "\r" in value):
+        raise ValueError(f"{field_name} must be a single-line value.")
+    cleaned = value.strip()
+    if not cleaned:
+        if required:
+            raise ValueError(f"{field_name} is required.")
+        return None
+    if len(cleaned) < min_len or len(cleaned) > max_len:
+        raise ValueError(f"{field_name} must be between {min_len} and {max_len} characters.")
+    if not allow_angle_brackets and ("<" in cleaned or ">" in cleaned):
+        raise ValueError(f"{field_name} contains invalid characters ('<' or '>').")
+    return cleaned
+
+
+def validate_username_input(username: Any) -> str:
+    """Validate and canonicalize a hospital account username (3-100 chars, safe identifier)."""
+    cleaned = validate_safe_text(username, "Username", required=True, min_len=3, max_len=100)
+    if not _USERNAME_PATTERN.fullmatch(cleaned or ""):
+        raise ValueError(
+            "Username must be 3-100 characters, start with a letter or digit, "
+            "and use only letters, digits, '.', '_', or '-'."
+        )
+    return cleaned.lower()
+
+
 def validate_password_complexity(password: str) -> tuple[bool, str]:
     """
     Validates password complexity against healthcare SaaS security standards:
-    - Minimum 8 characters
+    - String between 8 and 256 characters, no control chars
     - At least 1 uppercase letter
     - At least 1 lowercase letter
     - At least 1 digit
     - At least 1 special character
     """
-    if not password or len(password) < 8:
+    if not isinstance(password, str) or not password or len(password) < 8:
         return False, "Password must be at least 8 characters in length."
+    if len(password) > 256:
+        return False, "Password must not exceed 256 characters."
+    if "\x00" in password or _CONTROL_CHAR_RE.search(password):
+        return False, "Password contains unsupported control characters."
     if not re.search(r"[A-Z]", password):
         return False, "Password must include at least one uppercase letter (A-Z)."
     if not re.search(r"[a-z]", password):
@@ -166,7 +433,7 @@ def get_sqlite_conn():
 def record_login_attempt(identifier: str, attempt_type: str, success: bool, ip_address: Optional[str] = None):
     """
     Records a login attempt persistently in SQLite and PostgreSQL.
-    Tracks both username and client IP for persistent brute-force mitigation.
+    Tracks username, client IP, or unattributed global fallback buckets without storing secrets.
     """
     if not identifier:
         return
@@ -174,18 +441,25 @@ def record_login_attempt(identifier: str, attempt_type: str, success: bool, ip_a
     now_ts = time.time()
     suc_int = 1 if success else 0
 
-    # Write to SQLite
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
-            VALUES (?, ?, ?, ?, ?)
-        """, (clean_id, attempt_type, now_ts, suc_int, ip_address))
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f"[Auth] Warning recording login attempt to SQLite: {e}")
+    # Write to SQLite under throttle lock for concurrency safety
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
+                VALUES (?, ?, ?, ?, ?)
+            """, (clean_id, attempt_type, now_ts, suc_int, ip_address))
+            conn.commit()
+        except Exception as e:
+            print(f"[Auth] Warning recording login attempt to SQLite: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     # Write to Postgres asynchronously if available
     def _pg_attempt():
@@ -218,18 +492,25 @@ def is_account_locked(username: str) -> tuple[bool, int]:
 
     # 1. Query persistent SQLite
     recent_failures = []
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT attempt_time FROM login_attempts
-            WHERE LOWER(identifier) = ? AND attempt_type = 'username' AND success = 0 AND attempt_time >= ?
-            ORDER BY attempt_time ASC
-        """, (clean_user, cutoff_ts))
-        recent_failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-        conn.close()
-    except Exception:
-        pass
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT attempt_time FROM login_attempts
+                WHERE LOWER(identifier) = ? AND attempt_type = 'username' AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+            """, (clean_user, cutoff_ts))
+            recent_failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     # 2. Check in-memory mirror as well (for test compatibility)
     with _FAILED_LOGIN_LOCK:
@@ -250,46 +531,137 @@ def is_ip_locked(ip_address: Optional[str]) -> tuple[bool, int]:
     Checks if an IP address is throttled due to excessive failed attempts across accounts.
     Returns (is_locked, remaining_lockout_seconds).
     """
-    if not ip_address:
+    if not ip_address or not str(ip_address).strip():
         return False, 0
-    clean_ip = ip_address.strip()
+    clean_ip = str(ip_address).strip()
     now_ts = time.time()
     cutoff_ts = now_ts - LOCKOUT_WINDOW_SECONDS
 
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT attempt_time FROM login_attempts
-            WHERE identifier = ? AND attempt_type = 'ip' AND success = 0 AND attempt_time >= ?
-            ORDER BY attempt_time ASC
-        """, (clean_ip, cutoff_ts))
-        failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-        conn.close()
-        if len(failures) >= MAX_FAILED_IP_ATTEMPTS:
-            remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - failures[0]))
-            return True, max(1, remaining)
-    except Exception:
-        pass
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT attempt_time FROM login_attempts
+                WHERE identifier = ? AND attempt_type = 'ip' AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+            """, (clean_ip, cutoff_ts))
+            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+            if len(failures) >= MAX_FAILED_IP_ATTEMPTS:
+                remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - failures[0]))
+                return True, max(1, remaining)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
     return False, 0
 
 
-def clear_failed_login_attempts(username: str, ip_address: Optional[str] = None):
-    """Resets failed attempt counters upon successful authentication."""
+def is_global_fallback_locked() -> tuple[bool, int]:
+    """
+    Checks the persistent global fallback throttle bucket used ONLY when client IP is unavailable.
+    Mitigates username-spraying brute-force attacks across rotating accounts in proxy-less deployments.
+    Default threshold: RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS (25) failures per LOCKOUT_WINDOW_SECONDS (900s).
+    Returns (is_locked, remaining_lockout_seconds).
+    """
+    max_attempts = _read_positive_int_override(
+        "RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS",
+        MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS,
+    )
+    window_secs = _read_positive_int_override(
+        "RATE_LIMIT_LOGIN_WINDOW_SECONDS",
+        LOCKOUT_WINDOW_SECONDS,
+    )
+    now_ts = time.time()
+    cutoff_ts = now_ts - window_secs
+
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT attempt_time FROM login_attempts
+                WHERE identifier = ? AND attempt_type = ? AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+            """, (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE, cutoff_ts))
+            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+            if len(failures) >= max_attempts:
+                remaining = int(window_secs - (now_ts - failures[0]))
+                return True, max(1, remaining)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return False, 0
+
+
+def clear_global_fallback_lockout():
+    """Explicitly clears the unattributed global fallback login throttle bucket (admin/test reset)."""
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
+                (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
+            )
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def clear_failed_login_attempts(
+    username: str,
+    ip_address: Optional[str] = None,
+    clear_global: bool = False,
+):
+    """
+    Resets failed attempt counters upon successful authentication for username and explicit IP.
+    Never clears the global fallback security throttle unless explicitly requested via clear_global=True.
+    """
     clean_user = username.strip().lower()
     with _FAILED_LOGIN_LOCK:
         _FAILED_LOGINS.pop(clean_user, None)
 
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM login_attempts WHERE LOWER(identifier) = ? AND attempt_type = 'username'", (clean_user,))
-        if ip_address:
-            cursor.execute("DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = 'ip'", (ip_address.strip(),))
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = get_sqlite_conn()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM login_attempts WHERE LOWER(identifier) = ? AND attempt_type = 'username'", (clean_user,))
+            if ip_address and str(ip_address).strip():
+                cursor.execute("DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = 'ip'", (str(ip_address).strip(),))
+            if clear_global:
+                cursor.execute(
+                    "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
+                    (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
+                )
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def create_server_session(username: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> str:
@@ -423,7 +795,8 @@ def validate_server_session(
         "last_login": user.get("last_login"),
         "login_timestamp": session_created,
         "must_change_password": bool(user.get("must_change_password", 0)),
-        "session_token": session_token
+        "session_token": session_token,
+        "_session_sig": _compute_session_binding(session_token, user["username"], user["role"]),
     }
     return safe_user
 
@@ -440,6 +813,21 @@ def revoke_server_session(session_token: str):
         conn.close()
     except Exception:
         pass
+
+    def _pg_revoke():
+        try:
+            from db.postgres import get_engine
+            from sqlalchemy import text
+            engine = get_engine()
+            if engine is not None:
+                with engine.begin() as pg_conn:
+                    pg_conn.execute(
+                        text("UPDATE active_sessions SET is_revoked = true WHERE session_id = :sid;"),
+                        {"sid": session_token},
+                    )
+        except Exception:
+            pass
+    _dispatch_pg_sync(_pg_revoke)
 
 
 def revoke_all_user_sessions(username: str):
@@ -522,29 +910,60 @@ def authenticate_user(
     - Comprehensive cryptographic audit logging.
     Returns sanitized user profile dict on success, None on failure.
     """
-    if not username or not password:
+    if not isinstance(username, str) or not isinstance(password, str):
         log_audit_event(
-            actor_username=username or "anonymous",
+            actor_username="anonymous",
             actor_role="UNKNOWN",
             action="auth.login",
             status="FAILED",
-            details="Empty username or password provided"
+            details="Invalid credential data type rejected",
         )
         return None
 
     clean_user = username.strip().lower()
-    now_epoch = time.time()
+    if (
+        not clean_user
+        or not password
+        or len(clean_user) > 100
+        or len(password) > 256
+        or "\x00" in username
+        or "\x00" in password
+        or _CONTROL_CHAR_RE.search(username)
+        or _CONTROL_CHAR_RE.search(password)
+    ):
+        log_audit_event(
+            actor_username=(clean_user[:100] if clean_user else "anonymous"),
+            actor_role="UNKNOWN",
+            action="auth.login",
+            status="FAILED",
+            details="Empty, malformed, or oversized credentials rejected",
+        )
+        return None
 
-    # 1. IP-based rate limiting check
-    if ip_address:
-        ip_locked, ip_rem = is_ip_locked(ip_address)
+    now_epoch = time.time()
+    clean_ip = ip_address.strip() if isinstance(ip_address, str) and ip_address.strip() else None
+
+    # 1. IP-based rate limiting check, or global fallback throttle when client IP is unavailable
+    if clean_ip:
+        ip_locked, ip_rem = is_ip_locked(clean_ip)
         if ip_locked:
             log_audit_event(
                 actor_username=clean_user,
                 actor_role="UNKNOWN",
                 action="auth.login",
                 status="DENIED",
-                details=f"IP address '{ip_address}' temporarily blocked due to excessive failed attempts ({ip_rem}s remaining)."
+                details=f"Client IP throttled due to excessive failed attempts ({ip_rem}s remaining)."
+            )
+            return None
+    else:
+        gf_locked, gf_rem = is_global_fallback_locked()
+        if gf_locked:
+            log_audit_event(
+                actor_username=clean_user,
+                actor_role="UNKNOWN",
+                action="auth.login",
+                status="DENIED",
+                details=f"Unattributed client login requests throttled via global fallback ({gf_rem}s remaining)."
             )
             return None
 
@@ -566,9 +985,11 @@ def authenticate_user(
     # Execute dummy PBKDF2 calculation to equalize response timing and prevent user enumeration
     if not user:
         hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), _DUMMY_SALT.encode('utf-8'), DEFAULT_PBKDF2_ITERATIONS)
-        record_login_attempt(clean_user, 'username', success=False, ip_address=ip_address)
-        if ip_address:
-            record_login_attempt(ip_address, 'ip', success=False, ip_address=ip_address)
+        record_login_attempt(clean_user, 'username', success=False, ip_address=clean_ip)
+        if clean_ip:
+            record_login_attempt(clean_ip, 'ip', success=False, ip_address=clean_ip)
+        else:
+            record_login_attempt(GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE, success=False, ip_address=None)
         with _FAILED_LOGIN_LOCK:
             _FAILED_LOGINS.setdefault(clean_user, []).append(now_epoch)
 
@@ -583,9 +1004,11 @@ def authenticate_user(
 
     # 4. Verify password against stored hash
     if not verify_password(password, user["password_hash"], user["salt"]):
-        record_login_attempt(clean_user, 'username', success=False, ip_address=ip_address)
-        if ip_address:
-            record_login_attempt(ip_address, 'ip', success=False, ip_address=ip_address)
+        record_login_attempt(clean_user, 'username', success=False, ip_address=clean_ip)
+        if clean_ip:
+            record_login_attempt(clean_ip, 'ip', success=False, ip_address=clean_ip)
+        else:
+            record_login_attempt(GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE, success=False, ip_address=None)
         with _FAILED_LOGIN_LOCK:
             _FAILED_LOGINS.setdefault(clean_user, []).append(now_epoch)
 
@@ -598,9 +1021,9 @@ def authenticate_user(
         )
         return None
 
-    # 5. Successful authentication: clear failed attempt history
-    clear_failed_login_attempts(clean_user, ip_address=ip_address)
-    record_login_attempt(clean_user, 'username', success=True, ip_address=ip_address)
+    # 5. Successful authentication: reset account/IP failures (preserves global fallback state)
+    clear_failed_login_attempts(clean_user, ip_address=clean_ip)
+    record_login_attempt(clean_user, 'username', success=True, ip_address=clean_ip)
 
     # Rehash-on-login migration: if user authenticated using legacy iterations, upgrade to 600,000
     try:
@@ -623,7 +1046,7 @@ def authenticate_user(
         print(f"[Auth] Notice during rehash-on-login upgrade: {e}")
 
     # Update last login timestamp
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = utc_now_str()
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
@@ -655,7 +1078,8 @@ def authenticate_user(
         "last_login": now_str,
         "login_timestamp": now_epoch,
         "must_change_password": bool(user.get("must_change_password", 0)),
-        "session_token": session_token
+        "session_token": session_token,
+        "_session_sig": _compute_session_binding(session_token, user["username"], user["role"]),
     }
     return safe_user
 
@@ -678,62 +1102,177 @@ def has_permission(user_or_role: Any, permission: str) -> bool:
     return permission in ROLE_PERMISSIONS[role]
 
 
-def require_permission(permission: str, user: Optional[Dict[str, Any]] = None):
+def _resolve_verified_caller(user: Optional[Dict[str, Any]], action: str) -> Dict[str, Any]:
     """
-    Defense-in-depth authorization check for service layer and backend handlers.
-    Raises PermissionError if unauthorized.
+    Resolve and verify caller identity and authoritative DB role.
+    Rejects unauthenticated callers with AuthenticationRequiredError and detects
+    session-state role tampering or forged tokens.
     """
     if user is None:
         user = get_current_user()
-    
-    if not user or not user.get("role"):
+
+    if not user or not isinstance(user, dict) or not user.get("username") or not user.get("role"):
         log_audit_event(
             actor_username="anonymous",
             actor_role="NONE",
-            action=permission,
+            action=action,
             status="DENIED",
-            details="Unauthenticated caller attempted protected action"
+            details="Unauthenticated caller attempted protected action",
         )
-        raise PermissionError(f"Authentication required to perform '{permission}'")
+        raise AuthenticationRequiredError(f"Authentication required to perform '{action}'")
 
-    if not has_permission(user, permission):
+    token = user.get("session_token")
+    if token:
+        try:
+            verified = validate_server_session(token)
+        except RuntimeError:
+            verified = user
+        if verified is None:
+            log_audit_event(
+                actor_username=str(user.get("username", "anonymous")),
+                actor_role="NONE",
+                action=action,
+                status="DENIED",
+                details="Invalid or expired session token rejected",
+            )
+            raise AuthenticationRequiredError(f"Valid authenticated session required to perform '{action}'")
+        if not verified.get("_transient"):
+            claimed_role = user.get("role")
+            claimed_user = str(user.get("username", "")).strip().lower()
+            if claimed_role != verified["role"] or claimed_user != str(verified["username"]).strip().lower():
+                log_audit_event(
+                    actor_username=verified["username"],
+                    actor_role=verified["role"],
+                    action="auth.role_tamper_detected",
+                    status="DENIED",
+                    details=f"Session claim ({claimed_user}/{claimed_role}) mismatched authoritative DB record",
+                )
+                raise AccessDeniedError("Authorization failed: session role claim does not match server record.")
+            return verified
+
+    # Fallback for direct service tests supplying actor dicts without session_token
+    db_user = get_user_by_username(str(user.get("username", "")))
+    if db_user:
+        if not db_user.get("is_active"):
+            raise AuthenticationRequiredError(f"Account '{db_user['username']}' is inactive.")
+        if db_user.get("role") != user.get("role"):
+            log_audit_event(
+                actor_username=db_user["username"],
+                actor_role=str(db_user.get("role")),
+                action="auth.role_tamper_detected",
+                status="DENIED",
+                details=f"Caller claimed role '{user.get('role')}' instead of '{db_user.get('role')}'",
+            )
+            raise AccessDeniedError("Authorization failed: caller role does not match authoritative user record.")
+    return user
+
+
+def require_permission(permission: str, user: Optional[Dict[str, Any]] = None):
+    """
+    Defense-in-depth authorization check for service layer and backend handlers.
+    Raises AuthenticationRequiredError if unauthenticated or AccessDeniedError if unauthorized.
+    """
+    verified_user = _resolve_verified_caller(user, permission)
+
+    if not has_permission(verified_user, permission):
         log_audit_event(
-            actor_username=user.get("username", "unknown"),
-            actor_role=user.get("role", "unknown"),
+            actor_username=verified_user.get("username", "unknown"),
+            actor_role=verified_user.get("role", "unknown"),
             action=permission,
             status="DENIED",
-            details=f"Role '{user.get('role')}' does not hold required permission '{permission}'"
+            details=f"Role '{verified_user.get('role')}' does not hold required permission '{permission}'",
         )
-        raise PermissionError(
-            f"Access Denied: Role '{user.get('role')}' is not authorized to perform '{permission}'"
+        raise AccessDeniedError(
+            f"Access Denied: Role '{verified_user.get('role')}' is not authorized to perform '{permission}'"
         )
 
 
 def require_role(allowed_roles: List[str], user: Optional[Dict[str, Any]] = None):
-    """Verifies that the caller possesses one of the allowed roles."""
-    if user is None:
-        user = get_current_user()
-    
-    if not user or user.get("role") not in allowed_roles:
-        actor_role = user.get("role") if user else "NONE"
-        actor_name = user.get("username") if user else "anonymous"
+    """Verifies that the caller is authenticated and possesses one of the allowed roles."""
+    verified_user = _resolve_verified_caller(user, "role.check")
+
+    if verified_user.get("role") not in allowed_roles:
+        actor_role = verified_user.get("role", "NONE")
+        actor_name = verified_user.get("username", "anonymous")
         log_audit_event(
             actor_username=actor_name,
             actor_role=actor_role,
             action="role.check",
             status="DENIED",
-            details=f"Required role in {allowed_roles}, got '{actor_role}'"
+            details=f"Required role in {allowed_roles}, got '{actor_role}'",
         )
-        raise PermissionError(f"Access Denied: Requires one of roles {allowed_roles}")
+        raise AccessDeniedError(f"Access Denied: Requires one of roles {allowed_roles}")
+
+
+def require_verified_admin(
+    action: str,
+    permission: str,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Strictly authorize a sensitive administrative operation for an authenticated ADMIN.
+    Unlike legacy direct-test fallbacks, rejects actor dicts without a valid server session token.
+    """
+    user = actor_user if actor_user is not None else get_current_user()
+    if not user or not isinstance(user, dict) or not user.get("username") or not user.get("role"):
+        log_audit_event(
+            actor_username="anonymous",
+            actor_role="NONE",
+            action=action,
+            status="DENIED",
+            details="Unauthenticated caller attempted restricted administrative operation",
+        )
+        raise AuthenticationRequiredError(f"Valid server-authenticated ADMIN session required for '{action}'.")
+
+    token = user.get("session_token")
+    if not isinstance(token, str) or not token.strip():
+        log_audit_event(
+            actor_username=str(user.get("username", "anonymous"))[:100],
+            actor_role="NONE",
+            action=action,
+            status="DENIED",
+            details="Actor missing server session token attempted restricted administrative operation",
+        )
+        raise AuthenticationRequiredError(f"Valid server-authenticated session required for '{action}'.")
+
+    try:
+        verified = validate_server_session(token)
+    except Exception:
+        verified = None
+
+    if not verified or verified.get("_transient"):
+        log_audit_event(
+            actor_username=str(user.get("username", "anonymous"))[:100],
+            actor_role="NONE",
+            action=action,
+            status="DENIED",
+            details="Invalid, expired, or unverified server session rejected for administrative operation",
+        )
+        raise AuthenticationRequiredError(f"Valid server-authenticated session required for '{action}'.")
+
+    claimed_role = str(user.get("role", "")).strip()
+    claimed_user = str(user.get("username", "")).strip().lower()
+    if claimed_role != verified["role"] or claimed_user != str(verified["username"]).strip().lower():
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="auth.role_tamper_detected",
+            status="DENIED",
+            details=f"Session claim mismatched authoritative DB record on '{action}'",
+        )
+        raise AccessDeniedError("Authorization failed: session role claim does not match server record.")
+
+    require_role([ROLE_ADMIN], verified)
+    require_permission(permission, verified)
+    return verified
 
 
 def get_current_user() -> Optional[Dict[str, Any]]:
     """
     Retrieves the currently authenticated user from Streamlit session state.
-    Defense-in-depth: If a session token exists, authoritatively validates it against
-    the database to enforce idle timeout, absolute lifetime, and active status,
-    and resets any client-side role tampering.
-    Uses a 5-second throttle to prevent database thrashing across fast UI interactions.
+    Defense-in-depth: Rejects session dicts without a valid server session token,
+    verifies session integrity binding on every call (immediately catching role/username tampering),
+    and validates against the database on binding mismatch or every 5 seconds.
     """
     try:
         import streamlit as st
@@ -741,24 +1280,50 @@ def get_current_user() -> Optional[Dict[str, Any]]:
             cached_user = st.session_state["authenticated_user"]
             if cached_user and isinstance(cached_user, dict):
                 token = cached_user.get("session_token")
-                if token:
-                    now = time.time()
-                    last_check = st.session_state.get("_last_token_validation_ts", 0)
-                    if now - last_check > 5.0:
-                        try:
-                            valid_user = validate_server_session(token)
-                            if valid_user is None:
-                                # Session has explicitly expired, timed out, or been revoked
-                                st.session_state.pop("authenticated_user", None)
-                                st.session_state.pop("_last_token_validation_ts", None)
-                                return None
-                            elif valid_user and not valid_user.get("_transient"):
-                                st.session_state["_last_token_validation_ts"] = now
-                                for field in ("role", "full_name", "department", "must_change_password"):
-                                    if field in valid_user:
-                                        cached_user[field] = valid_user[field]
-                        except Exception as e_check:
-                            print(f"[Auth] Transient error during background session validation: {e_check}")
+                if not token:
+                    st.session_state.pop("authenticated_user", None)
+                    st.session_state.pop("_last_token_validation_ts", None)
+                    return None
+                now = time.time()
+                last_check = st.session_state.get("_last_token_validation_ts", 0)
+                expected_sig = _compute_session_binding(
+                    str(token),
+                    str(cached_user.get("username", "")),
+                    str(cached_user.get("role", "")),
+                )
+                cached_sig = str(cached_user.get("_session_sig", ""))
+                sig_valid = bool(cached_sig) and hmac.compare_digest(
+                    cached_sig,
+                    expected_sig,
+                )
+                sig_tampered = bool(cached_sig) and not sig_valid
+                if not sig_valid or (now - last_check > 5.0):
+                    try:
+                        valid_user = validate_server_session(token)
+                        if valid_user is None:
+                            # Session has explicitly expired, timed out, or been revoked
+                            st.session_state.pop("authenticated_user", None)
+                            st.session_state.pop("_last_token_validation_ts", None)
+                            return None
+                        elif valid_user and not valid_user.get("_transient"):
+                            if sig_tampered:
+                                log_audit_event(
+                                    actor_username=valid_user["username"],
+                                    actor_role=valid_user["role"],
+                                    action="auth.session_tamper_detected",
+                                    status="DENIED",
+                                    details="Session-state identity or role signature mismatch repaired from server record.",
+                                )
+                            st.session_state["_last_token_validation_ts"] = now
+                            cached_user.clear()
+                            cached_user.update(valid_user)
+                        elif sig_tampered:
+                            # Never trust a tampered session signature during DB errors
+                            return None
+                    except Exception as e_check:
+                        print(f"[Auth] Transient error during background session validation: {e_check}")
+                        if sig_tampered:
+                            return None
                 return cached_user
     except Exception:
         pass
@@ -781,8 +1346,9 @@ def logout_user():
         )
     try:
         import streamlit as st
-        if "authenticated_user" in st.session_state:
-            del st.session_state["authenticated_user"]
+        st.session_state.pop("authenticated_user", None)
+        st.session_state.pop("_last_token_validation_ts", None)
+        st.session_state.pop("pending_pw_change_user", None)
         st.session_state["current_page"] = "Dashboard"
     except Exception:
         pass
@@ -854,7 +1420,7 @@ def log_audit_event(
     Never logs plaintext passwords, tokens, or sensitive patient identifiable keys.
     """
     with _AUDIT_LOG_LOCK:
-        now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = utc_now_str()
 
         # Local SQLite serialized append
         prev_hash = "GENESIS"
@@ -909,7 +1475,7 @@ def log_audit_event(
                             INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
                             VALUES (:ts, :act_user, :act_role, :action, :tgt_id, :tgt_type, :status, :details, :phash, :rhash);
                         """), {
-                            "ts": datetime.utcnow(),
+                            "ts": utc_now_naive(),
                             "act_user": actor_username,
                             "act_role": actor_role,
                             "action": action,
@@ -1012,8 +1578,90 @@ def verify_audit_log_chain() -> Dict[str, Any]:
         return {"valid": False, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": f"Verification error: {str(e)}"}
 
 
-def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
-    """Retrieves recent audit logs for administrative inspection."""
+def verify_audit_integrity(actor_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """
+    ADMIN-only read-only audit integrity verification wrapper around verify_audit_log_chain().
+    Never modifies or deletes audit_logs entries, sanitizes internal DB errors, and explicitly
+    reports SQLite-only verification scope vs PostgreSQL limitation.
+    """
+    require_verified_admin("audit.verify_integrity", "audit.view", actor_user)
+    verified_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    pg_configured = False
+    try:
+        from db.postgres import get_engine
+        pg_configured = get_engine() is not None
+    except Exception:
+        pg_configured = False
+
+    limitation_note = (
+        "Verification checks only the local SQLite audit_logs hash chain. "
+        "PostgreSQL audit log hash-chain verification is unavailable in the current "
+        "architecture, and PostgreSQL audit records are not verified by this check."
+    )
+
+    try:
+        raw = verify_audit_log_chain()
+    except Exception:
+        raw = {
+            "valid": False,
+            "total_records": 0,
+            "chained_records": 0,
+            "tampered_at_id": None,
+            "details": "Verification error",
+        }
+
+    is_valid = bool(raw.get("valid", False))
+    total_records = int(raw.get("total_records", 0) or 0)
+    chained_records = int(raw.get("chained_records", 0) or 0)
+    tampered_id = raw.get("tampered_at_id")
+    raw_details = str(raw.get("details") or "")
+
+    if is_valid:
+        status = "VERIFIED"
+        first_failure = None
+        summary = (
+            f"SQLite audit hash chain is valid across {chained_records} chained record(s) "
+            f"({total_records} total record(s) inspected)."
+        )
+    elif tampered_id is not None:
+        status = "TAMPERED"
+        if "Broken chain link" in raw_details:
+            first_failure = f"First integrity failure detected at audit record ID {tampered_id}: broken hash chain link."
+        elif "Digest mismatch" in raw_details:
+            first_failure = f"First integrity failure detected at audit record ID {tampered_id}: record payload digest mismatch."
+        else:
+            first_failure = f"First integrity failure detected at audit record ID {tampered_id}."
+        summary = first_failure
+    else:
+        status = "ERROR"
+        first_failure = "Unable to verify the local SQLite audit_logs table safely due to a database read error."
+        summary = first_failure
+
+    return {
+        "valid": is_valid,
+        "status": status,
+        "hash_chain_valid": is_valid,
+        "total_records": total_records,
+        "chained_records": chained_records,
+        "tampered_at_id": tampered_id,
+        "first_failure": first_failure,
+        "verified_at": verified_at,
+        "database_checked": "SQLite (local audit_logs)",
+        "postgresql_configured": pg_configured,
+        "postgresql_verified": False,
+        "limitation_note": limitation_note,
+        "summary": summary,
+    }
+
+
+def get_recent_audit_logs(
+    limit: int = 50,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieves recent audit logs for authorized administrative inspection ('audit.view')."""
+    require_permission("audit.view", actor_user)
+    safe_limit = max(1, min(int(limit), 1000))
     # Try PostgreSQL first if available
     try:
         from db.postgres import get_engine
@@ -1023,7 +1671,7 @@ def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
             with engine.connect() as conn:
                 res = conn.execute(
                     text("SELECT * FROM audit_logs ORDER BY id DESC LIMIT :limit;"),
-                    {"limit": limit}
+                    {"limit": safe_limit}
                 ).mappings().all()
                 if res:
                     return [dict(r) for r in res]
@@ -1034,7 +1682,7 @@ def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -1042,8 +1690,9 @@ def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
         return []
 
 
-def get_all_users() -> List[Dict[str, Any]]:
-    """Retrieves all registered hospital accessors and user accounts for administrative inspection."""
+def get_all_users(actor_user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Retrieves all registered hospital accessors for administrative inspection ('users.manage')."""
+    require_permission("users.manage", actor_user)
     # Try PostgreSQL first
     try:
         from db.postgres import get_engine
@@ -1088,33 +1737,41 @@ def create_new_user(
     Enforces 'users.manage' permission on the administrative caller.
     """
     require_permission("users.manage", actor_user)
-    actor_username = actor_user.get("username", "admin") if actor_user else "admin"
+    actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
+    check_and_consume_rate_limit("user_mgmt", actor_username, actor_role=actor_role)
 
     # Validation
-    if not username or not username.strip():
-        raise ValueError("Username is required.")
-    valid_pw, pw_msg = validate_password_complexity((password or "").strip())
+    clean_user = validate_username_input(username)
+    pw_str = password.strip() if isinstance(password, str) else password
+    valid_pw, pw_msg = validate_password_complexity(pw_str)
     if not valid_pw:
         raise ValueError(pw_msg)
-    if not full_name or not full_name.strip():
-        raise ValueError("Full Name is required.")
-    
+    clean_name = validate_safe_text(full_name, "Full Name", required=True, min_len=2, max_len=150)
+    if not re.search(r"[A-Za-z]", clean_name or ""):
+        raise ValueError("Full Name must contain alphabetic characters.")
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError(f"Role is required. Permitted roles are: {sorted(VALID_ROLES)}")
+
     clean_role = role.strip().upper()
     if clean_role not in VALID_ROLES:
-        raise ValueError(f"Invalid role '{role}'. Permitted roles are: {VALID_ROLES}")
+        raise ValueError(f"Invalid role '{role}'. Permitted roles are: {sorted(VALID_ROLES)}")
 
-    clean_user = username.strip().lower()
-    clean_name = full_name.strip()
-    clean_dept = (department or "Hospital").strip()
+    clean_dept = validate_safe_text(
+        department if department is not None else "Hospital",
+        "Department",
+        required=False,
+        min_len=2,
+        max_len=100,
+    ) or "Hospital"
 
     # Check for existing user
     existing = get_user_by_username(clean_user)
     if existing:
         raise ValueError(f"User account '{clean_user}' already exists.")
 
-    pw_hash, salt = hash_password(password.strip())
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    pw_hash, salt = hash_password(pw_str)
+    now_ts = utc_now_str()
     must_change_int = 1 if must_change_password else 0
 
     # 1. SQLite insert
@@ -1141,7 +1798,7 @@ def create_new_user(
                     ON CONFLICT (username) DO NOTHING;
                 """), {
                     "u": clean_user, "h": pw_hash, "s": salt, "r": clean_role,
-                    "fn": clean_name, "d": clean_dept, "ts": datetime.utcnow(), "mcp": bool(must_change_password)
+                    "fn": clean_name, "d": clean_dept, "ts": utc_now_naive(), "mcp": bool(must_change_password)
                 })
     except Exception as e:
         print(f"[Auth] Warning writing new user to Postgres: {e}")
@@ -1170,10 +1827,12 @@ def create_new_user(
 
 def _resolve_username(identifier: Any) -> Optional[str]:
     """Safely determines the unique username regardless of DB-specific autoincrement sequence."""
-    if identifier is None:
+    if identifier is None or isinstance(identifier, bool):
+        return None
+    if not isinstance(identifier, (str, int)):
         return None
     s = str(identifier).strip()
-    if not s:
+    if not s or len(s) > 100 or _CONTROL_CHAR_RE.search(s):
         return None
 
     # Check if directly matches a username
@@ -1221,6 +1880,10 @@ def toggle_user_status(
     require_permission("users.manage", actor_user)
     actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
+    check_and_consume_rate_limit("user_mgmt", actor_username, actor_role=actor_role)
+
+    if not isinstance(is_active, bool) and is_active not in (0, 1):
+        raise ValueError("Account status flag must be a boolean value.")
 
     target_name = _resolve_username(user_identifier)
     if not target_name:
@@ -1254,6 +1917,9 @@ def toggle_user_status(
     except Exception:
         pass
 
+    if not is_active:
+        revoke_all_user_sessions(clean_target)
+
     status_str = "activated" if is_active else "deactivated"
     log_audit_event(
         actor_username=actor_username,
@@ -1275,6 +1941,7 @@ def delete_user(
     require_permission("users.manage", actor_user)
     actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
+    check_and_consume_rate_limit("user_mgmt", actor_username, actor_role=actor_role)
 
     target_name = _resolve_username(user_identifier)
     if not target_name:
@@ -1324,14 +1991,16 @@ def update_user_password(
 ) -> bool:
     """
     Updates the password for an accessor account.
-    Enforces 'users.manage' permission, validates password complexity (>=6 chars),
+    Enforces 'users.manage' permission, validates password complexity,
     hashes with PBKDF2-HMAC-SHA256, and synchronizes across SQLite and PostgreSQL.
     """
     require_permission("users.manage", actor_user)
     actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
+    check_and_consume_rate_limit("user_mgmt", actor_username, actor_role=actor_role)
 
-    valid_pw, pw_msg = validate_password_complexity((new_password or "").strip())
+    pw_str = new_password.strip() if isinstance(new_password, str) else new_password
+    valid_pw, pw_msg = validate_password_complexity(pw_str)
     if not valid_pw:
         raise ValueError(pw_msg)
 
@@ -1340,7 +2009,7 @@ def update_user_password(
         raise ValueError(f"Accessor account '{user_identifier}' not found.")
 
     clean_target = target_name.strip().lower()
-    pw_hash, salt = hash_password(new_password.strip())
+    pw_hash, salt = hash_password(pw_str)
 
     # Update SQLite
     conn = get_sqlite_conn()
@@ -1393,6 +2062,7 @@ def update_user_profile(
     require_permission("users.manage", actor_user)
     actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
+    check_and_consume_rate_limit("user_mgmt", actor_username, actor_role=actor_role)
 
     target_name = _resolve_username(user_identifier)
     if not target_name:
@@ -1403,15 +2073,26 @@ def update_user_profile(
     # Validate role if provided
     clean_role = None
     if role is not None:
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError(f"Invalid role '{role}'. Permitted roles are: {sorted(VALID_ROLES)}")
         clean_role = role.strip().upper()
         if clean_role not in VALID_ROLES:
-            raise ValueError(f"Invalid role '{role}'. Permitted roles are: {VALID_ROLES}")
-        # Safeguard: Prevent admin from demoting their own active session if they are currently an admin
-        if clean_target == actor_username and clean_role != ROLE_ADMIN:
-            raise ValueError("You cannot demote your own active administrator account.")
+            raise ValueError(f"Invalid role '{role}'. Permitted roles are: {sorted(VALID_ROLES)}")
+        # Safeguard: Prevent any user from changing or demoting their own active role
+        target_record = get_user_by_username(clean_target)
+        current_target_role = target_record.get("role") if target_record else None
+        if clean_target == actor_username and clean_role != current_target_role:
+            raise ValueError("You cannot modify your own active account role.")
 
-    clean_name = full_name.strip() if full_name is not None and full_name.strip() else None
-    clean_dept = department.strip() if department is not None and department.strip() else None
+    clean_name = None
+    if full_name is not None:
+        clean_name = validate_safe_text(full_name, "Full Name", required=True, min_len=2, max_len=150)
+        if not re.search(r"[A-Za-z]", clean_name or ""):
+            raise ValueError("Full Name must contain alphabetic characters.")
+
+    clean_dept = None
+    if department is not None:
+        clean_dept = validate_safe_text(department, "Department", required=True, min_len=2, max_len=100)
 
     # Update SQLite
     conn = get_sqlite_conn()
@@ -1512,7 +2193,7 @@ def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
 
     curr_hash = latest["record_hash"] if latest else "GENESIS"
     checkpoint_data = {
-        "checkpoint_timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "checkpoint_timestamp": f"{utc_now_str()} UTC",
         "total_records": total_count,
         "latest_record_id": latest["id"] if latest else 0,
         "latest_record_hash": curr_hash,
@@ -1582,10 +2263,18 @@ def provision_initial_admin(
     """
     clean_user = username.strip().lower()
 
-    # Check if ANY active administrator already exists in database
+    # Check if ANY active administrator or account with this username already exists
     conn = get_sqlite_conn()
     cur = conn.cursor()
-    cur.execute("SELECT id, username, full_name, role FROM users WHERE role = 'ADMIN' AND is_active = 1 LIMIT 1")
+    cur.execute(
+        """
+        SELECT id, username, full_name, role
+        FROM users
+        WHERE (role = 'ADMIN' AND is_active = 1) OR LOWER(username) = ?
+        LIMIT 1
+        """,
+        (clean_user,),
+    )
     existing_admin = cur.fetchone()
     conn.close()
 
@@ -1593,7 +2282,7 @@ def provision_initial_admin(
         return {
             "created": False,
             "username": existing_admin["username"],
-            "message": f"Administrator account '{existing_admin['username']}' already exists. Existing credentials preserved."
+            "message": f"Administrator or matching account '{existing_admin['username']}' already exists. Existing credentials preserved."
         }
 
     import os
@@ -1618,7 +2307,7 @@ def provision_initial_admin(
         raise ValueError(f"Initial administrator password invalid: {msg}")
 
     pw_hash, salt = hash_password(initial_pw)
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = utc_now_str()
 
     # Insert into SQLite
     conn = get_sqlite_conn()
@@ -1672,9 +2361,16 @@ def reauthenticate_admin(username: str, password: str) -> bool:
     Reauthenticates an administrator before performing high-risk actions
     (e.g., account deletion, mass data purge, security configuration update).
     """
-    if not username or not password:
+    if not isinstance(username, str) or not isinstance(password, str):
         return False
-    user = get_user_by_username(username.strip().lower())
+    clean_user = username.strip().lower()
+    if not clean_user or not password or len(clean_user) > 100 or len(password) > 256:
+        return False
+    try:
+        check_and_consume_rate_limit("user_mgmt", clean_user, actor_role=ROLE_ADMIN)
+    except RateLimitExceededError:
+        return False
+    user = get_user_by_username(clean_user)
     if not user or not user.get("is_active") or user.get("role") != ROLE_ADMIN:
         return False
     return verify_password(password, user["password_hash"], user["salt"])
@@ -1688,16 +2384,37 @@ def change_user_password(
 ) -> tuple[bool, str]:
     """
     Securely changes a user's password:
+    - Validates input types/bounds and enforces rate limiting.
     - Verifies current password.
     - Validates new password complexity.
     - Ensures new password differs from current.
     - Resets must_change_password = 0.
     - Invalidates all existing sessions for the user.
     """
+    if not isinstance(username, str) or not isinstance(current_password, str) or not isinstance(new_password, str):
+        return False, "Invalid credential payload type."
     clean_user = username.strip().lower()
+    if (
+        not clean_user
+        or not current_password
+        or not new_password
+        or len(clean_user) > 100
+        or len(current_password) > 256
+        or len(new_password) > 256
+        or "\x00" in current_password
+        or _CONTROL_CHAR_RE.search(clean_user)
+        or _CONTROL_CHAR_RE.search(current_password)
+    ):
+        return False, "Invalid password change parameters."
+
     user = get_user_by_username(clean_user)
     if not user or not user.get("is_active"):
         return False, "User account not found or inactive."
+
+    try:
+        check_and_consume_rate_limit("user_mgmt", clean_user, actor_role=str(user.get("role", "UNKNOWN")))
+    except RateLimitExceededError as exc:
+        return False, str(exc)
 
     # Verify current password
     if not verify_password(current_password, user["password_hash"], user["salt"]):

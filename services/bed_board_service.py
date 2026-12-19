@@ -14,6 +14,7 @@ import json
 from datetime import datetime
 
 from config import DB_PATH
+from services.auth_service import require_permission
 
 
 DEPARTMENT_PREFIXES = {
@@ -80,7 +81,7 @@ def _get_bed_sort_key(bed_number):
     return bed_number, 1, 0
 
 
-def get_bed_board_data():
+def get_bed_board_data(actor_user=None):
     """
     Build the individual bed board using existing hospital data.
 
@@ -91,6 +92,7 @@ def get_bed_board_data():
 
     This function does not modify hospital data.
     """
+    require_permission("beds.view", actor_user)
 
     conn = sqlite3.connect(str(DB_PATH), timeout=30)
     conn.row_factory = sqlite3.Row
@@ -138,7 +140,11 @@ def get_bed_board_data():
                    patient_id,
                    patient_name,
                    admission_id,
-                   admitted_at
+                   admitted_at,
+                   data_source,
+                   fhir_encounter_id,
+                   fhir_sync_status,
+                   fhir_last_synced_at
             FROM patient_admissions
             WHERE status = 'Admitted'
               AND bed_number IS NOT NULL
@@ -319,6 +325,22 @@ def get_bed_board_data():
                     ),
                     "admitted_at": (
                         admission.get("admitted_at")
+                        if admission else None
+                    ),
+                    "data_source": (
+                        admission.get("data_source") or "LOCAL"
+                        if admission else "LOCAL"
+                    ),
+                    "fhir_encounter_id": (
+                        admission.get("fhir_encounter_id")
+                        if admission else None
+                    ),
+                    "fhir_sync_status": (
+                        admission.get("fhir_sync_status") or "PENDING"
+                        if admission else None
+                    ),
+                    "fhir_last_synced_at": (
+                        admission.get("fhir_last_synced_at")
                         if admission else None
                     ),
                     "updated_at": (

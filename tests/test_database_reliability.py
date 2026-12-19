@@ -25,18 +25,35 @@ from services.admission_service import (
 from db.database import (
     record_sync_outbox, get_pending_outbox_events, backup_database
 )
+from services.auth_service import authenticate_user, clear_failed_login_attempts, revoke_server_session
 
 
 class TestDatabaseReliability(unittest.TestCase):
+    _TEST_BEDS = ("TEST-CONC-BED-77", "TEST-IDEMP-B01", "TEST-DIS-B01")
+
     def setUp(self):
         self.conn = get_sqlite_conn()
         self.admin_user = {"username": "admin", "role": "ADMIN"}
+        cursor = self.conn.cursor()
+        for bed in self._TEST_BEDS:
+            cursor.execute("""
+                INSERT OR REPLACE INTO bed_status (
+                    bed_number, department, status, updated_at, updated_by
+                ) VALUES (?, 'Medicine', 'Available', '2026-12-19 00:00:00', 'test')
+            """, (bed,))
+        self.conn.commit()
 
     def tearDown(self):
         try:
             cursor = self.conn.cursor()
-            cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-RELIAB-%'")
+            cursor.execute(
+                "DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-RELIAB-%' "
+                "OR bed_number IN ('MED-B118', 'MED-B117', 'MED-B116')"
+            )
+            cursor.execute("DELETE FROM bed_status WHERE bed_number IN ('MED-B118', 'MED-B117', 'MED-B116')")
             cursor.execute("DELETE FROM sync_outbox WHERE entity_id LIKE 'ADM-RELIAB-%'")
+            placeholders = ",".join("?" for _ in self._TEST_BEDS)
+            cursor.execute(f"DELETE FROM bed_status WHERE bed_number IN ({placeholders})", self._TEST_BEDS)
             self.conn.commit()
         except Exception:
             pass
@@ -46,13 +63,13 @@ class TestDatabaseReliability(unittest.TestCase):
         """
         Concurrency Stress Test:
         8 independent threads, each creating its own independent SQLite connection,
-        simultaneously race to claim the exact same bed ('TEST-CONC-BED-77').
+        simultaneously race to claim the exact same valid Medicine bed ('MED-B118').
         The database unique index idx_active_bed_occupancy MUST guarantee:
         - Exactly 1 thread succeeds in committing the admission.
         - Exactly 7 threads encounter clean conflict handling.
         - Exactly 1 active patient record exists in the database for that bed.
         """
-        target_bed = "TEST-CONC-BED-77"
+        target_bed = "MED-B118"
         num_contenders = 8
         results = []
         conflicts = []
@@ -111,7 +128,7 @@ class TestDatabaseReliability(unittest.TestCase):
             patient_name="Idempotent Patient 1",
             department="Medicine",
             admission_type="Emergency",
-            bed_number="TEST-IDEMP-B01",
+            bed_number="MED-B117",
             idempotency_key=test_key,
             actor_user=self.admin_user
         )
@@ -125,7 +142,7 @@ class TestDatabaseReliability(unittest.TestCase):
                 patient_name="Idempotent Patient 1 (Duplicate)",
                 department="Medicine",
                 admission_type="Emergency",
-                bed_number="TEST-IDEMP-B01",
+                bed_number="MED-B117",
                 idempotency_key=test_key,
                 actor_user=self.admin_user
             )
@@ -145,7 +162,7 @@ class TestDatabaseReliability(unittest.TestCase):
             patient_name="Discharge Patient",
             department="Medicine",
             admission_type="Emergency",
-            bed_number="TEST-DIS-B01",
+            bed_number="MED-B116",
             actor_user=self.admin_user
         )
         adm_id = res["admission_id"]
@@ -173,7 +190,7 @@ class TestDatabaseReliability(unittest.TestCase):
         )
         self.assertTrue(test_evt_id.startswith("EVT-"))
 
-        pending = get_pending_outbox_events()
+        pending = get_pending_outbox_events(entity_id="ADM-RELIAB-TEST")
         found = [e for e in pending if e["event_id"] == test_evt_id]
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["entity_id"], "ADM-RELIAB-TEST")
@@ -188,8 +205,14 @@ class TestDatabaseReliability(unittest.TestCase):
         backup_dir.mkdir(parents=True, exist_ok=True)
         backup_file = backup_dir / f"test_backup_{uuid.uuid4().hex[:6]}.db"
 
-        # 1. Create atomic online backup
-        created_path = backup_database(backup_file)
+        # 1. Create atomic online backup using verified authenticated ADMIN actor
+        clear_failed_login_attempts("admin")
+        verified_admin = authenticate_user("admin", "Admin@Vital2026!")
+        self.assertIsNotNone(verified_admin)
+        try:
+            created_path = backup_database(backup_file, actor_user=verified_admin)
+        finally:
+            revoke_server_session(verified_admin["session_token"])
         self.assertTrue(created_path.exists())
         self.assertGreater(created_path.stat().st_size, 0)
 
