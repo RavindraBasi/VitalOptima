@@ -474,10 +474,29 @@ def _render_compact_bed_board(beds):
 
     st.markdown("**Live Bed Status Overview**")
 
-    preview_beds = beds[:preview_limit]
-    if surge_beds:
-        surge_ids = {b["bed_number"] for b in surge_beds}
-        preview_beds = (surge_beds + [b for b in beds if b["bed_number"] not in surge_ids])[:preview_limit]
+    # Ensure the compact 18-bed preview showcases surge holds plus red/yellow/gray/green/blue statuses
+    featured = []
+    seen_keys = set()
+    for b in surge_beds:
+        k = (b.get("department"), b.get("bed_number"))
+        if k not in seen_keys:
+            featured.append(b)
+            seen_keys.add(k)
+    for target_status in ("EVS Cleaning", "Maintenance", "Blocked", "Unavailable"):
+        matches = [b for b in beds if b.get("status") == target_status]
+        for b in matches[:2]:
+            k = (b.get("department"), b.get("bed_number"))
+            if k not in seen_keys:
+                featured.append(b)
+                seen_keys.add(k)
+    for b in beds:
+        if len(featured) >= preview_limit:
+            break
+        k = (b.get("department"), b.get("bed_number"))
+        if k not in seen_keys:
+            featured.append(b)
+            seen_keys.add(k)
+    preview_beds = featured[:preview_limit]
 
     _render_bed_grid(
         preview_beds,
