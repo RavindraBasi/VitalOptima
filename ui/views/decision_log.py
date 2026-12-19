@@ -20,11 +20,15 @@ def show_decision_log():
 
     rows = get_decision_logs()
     
-    # Compute summary metrics
+    # Compute summary metrics (support both Optimization and Dashboard action statuses)
+    approved_statuses = {"Accepted", "Approved", "Resolved"}
+    modified_statuses = {"Modified", "Assigned", "Acknowledged"}
+    rejected_statuses = {"Rejected"}
+
     total_decisions = len(rows) if rows else 0
-    accepted_count = sum(1 for r in rows if r["decision"] == "Accepted") if rows else 0
-    modified_count = sum(1 for r in rows if r["decision"] == "Modified") if rows else 0
-    rejected_count = sum(1 for r in rows if r["decision"] == "Rejected") if rows else 0
+    accepted_count = sum(1 for r in rows if r["decision"] in approved_statuses) if rows else 0
+    modified_count = sum(1 for r in rows if r["decision"] in modified_statuses) if rows else 0
+    rejected_count = sum(1 for r in rows if r["decision"] in rejected_statuses) if rows else 0
     approval_rate = round((accepted_count / max(1, total_decisions)) * 100, 1) if rows else 0
 
     m1, m2, m3, m4 = st.columns(4)
@@ -72,7 +76,10 @@ def show_decision_log():
         # Format Decision with crisp emoji status badges
         display_df = filtered_df.copy()
         display_df["Decision"] = display_df["Decision"].apply(
-            lambda d: f"🟢 {d}" if d == "Accepted" else (f"🟡 {d}" if d == "Modified" else f"🔴 {d}")
+            lambda d: (
+                f"🟢 {d}" if d in approved_statuses
+                else (f"🟡 {d}" if d in modified_statuses else f"🔴 {d}")
+            )
         )
 
         st.dataframe(

@@ -550,8 +550,10 @@ def get_recent_activities():
         return []
 
 
-def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json=""):
+def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", results_dict=None):
     """Saves a simulation scenario into PostgreSQL with SQLite fallback."""
+    if not results_json and results_dict is not None:
+        results_json = json.dumps(results_dict, default=str)
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
     
     # Try PostgreSQL first

@@ -75,7 +75,7 @@ class DeterministicProvider(BaseAIProvider):
     ) -> Tuple[str, List[Dict[str, Any]]]:
         from src.grok_client import answer_agent_question
         # Forces fallback deterministic execution by passing non-matching key or direct tool routing
-        return answer_agent_question(question, chat_history=chat_history)
+        return answer_agent_question(question, conversation_history=chat_history)
 
 
 class GrokProvider(BaseAIProvider):
@@ -115,7 +115,7 @@ class GrokProvider(BaseAIProvider):
         from src.grok_client import answer_agent_question
         return answer_agent_question(
             question=question,
-            chat_history=chat_history,
+            conversation_history=chat_history,
             api_key=self.override_key,
             model_name=self.model_name
         )

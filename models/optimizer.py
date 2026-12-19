@@ -216,7 +216,8 @@ class ResourceOptimizer:
 
         # Sanitize inputs
         clean_demands = {k: max(0, int(v)) for k, v in pending_demands.items()}
-        clean_capacities = {k: max(0, int(v) - damaged.get(k, 0)) for k, v in available_capacities.items()}
+        gross_capacities = {k: max(0, int(v)) for k, v in available_capacities.items()}
+        clean_capacities = {k: max(0, cap - damaged.get(k, 0)) for k, cap in gross_capacities.items()}
 
         total_demand = sum(clean_demands.values())
         if total_demand == 0:
@@ -240,7 +241,7 @@ class ResourceOptimizer:
 
         # Check OR-Tools availability
         if not ORTOOLS_AVAILABLE or pywraplp is None:
-            return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+            return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
         try:
             solver = pywraplp.Solver.CreateSolver(self.preferred_solver)
@@ -251,7 +252,7 @@ class ResourceOptimizer:
                 solver = pywraplp.Solver.CreateSolver("SCIP")
                 self.solver_name = "SCIP"
             if not solver:
-                return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+                return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
             # -------------------------------------------------------------
             # Decision Variables
@@ -334,7 +335,7 @@ class ResourceOptimizer:
             status_code = solver.Solve()
 
         except (OSError, Exception):
-            return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+            return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
         exec_ms = round((time.time() - start_time) * 1000, 2)
 
@@ -502,7 +503,9 @@ class ResourceOptimizer:
         Priority-constrained greedy heuristic fallback.
         Accurately documented as a deterministic heuristic rather than a mathematically proven MILP.
         """
-        rem_caps = dict(clean_capacities)
+        gross_caps = {k: max(0, int(v)) for k, v in clean_capacities.items()}
+        net_caps = {k: max(0, cap - damaged_beds.get(k, 0)) for k, cap in gross_caps.items()}
+        rem_caps = dict(net_caps)
         allocations = []
         unmet_summary = {}
         total_obj = 0.0
@@ -555,10 +558,10 @@ class ResourceOptimizer:
             unmet_summary[pg] = needed
             total_obj += (UNMET_PENALTIES.get(pg, 100) * needed)
 
-        saturated_depts = [d for d, cap in clean_capacities.items() if cap > 0 and rem_caps.get(d, 0) == 0]
+        saturated_depts = [d for d, cap in net_caps.items() if cap > 0 and rem_caps.get(d, 0) == 0]
 
         is_valid, violations = validate_allocation(
-            allocations, clean_demands, clean_capacities, unmet_summary, damaged_beds=damaged_beds
+            allocations, clean_demands, gross_caps, unmet_summary, damaged_beds=damaged_beds
         )
 
         total_allocated = sum(a["Count"] for a in allocations)
@@ -573,7 +576,7 @@ class ResourceOptimizer:
             diagnostics.append(f"Saturated units: {', '.join(saturated_depts)}.")
 
         recommendations = self._synthesize_recommendations(
-            allocations, unmet_summary, clean_demands, clean_capacities, saturated_depts
+            allocations, unmet_summary, clean_demands, net_caps, saturated_depts
         )
 
         exec_ms = round((time.time() - start_time) * 1000, 2)

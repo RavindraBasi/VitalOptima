@@ -783,12 +783,14 @@ def show_simulator():
             st.markdown("<div style='height: 0.6rem;'></div>", unsafe_allow_html=True)
             r_cols = st.columns(min(len(recs), 3))
             for r_idx, rec_item in enumerate(recs[:3]):
+                rec_title = rec_item.get("title") or rec_item.get("action") or "Operational Recommendation"
+                rec_impact = rec_item.get("impact") or rec_item.get("rationale") or ""
                 with r_cols[r_idx]:
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-top: 3px solid #1E60F2; border-radius: 8px; padding: 0.75rem 0.85rem; height: 100%;">
-                        <div style="font-size: 0.72rem; font-weight: 700; color: #1E60F2; text-transform: uppercase;">{rec_item.get('category')}</div>
-                        <div style="font-size: 0.86rem; font-weight: 700; color: #0F172A; margin: 0.2rem 0;">{rec_item.get('action')}</div>
-                        <div style="font-size: 0.78rem; color: #64748B;">{rec_item.get('rationale')}</div>
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #1E60F2; text-transform: uppercase;">{rec_item.get('category', 'Resource Allocation')}</div>
+                        <div style="font-size: 0.86rem; font-weight: 700; color: #0F172A; margin: 0.2rem 0;">{rec_title}</div>
+                        <div style="font-size: 0.78rem; color: #64748B;">{rec_impact}</div>
                     </div>
                     """, unsafe_allow_html=True)
 
@@ -851,14 +853,22 @@ def show_simulator():
             with st.expander(f"📜 View Saved Scenarios in PostgreSQL ({len(saved_scenarios)} recorded)", expanded=False):
                 sc_data = []
                 for s in saved_scenarios:
+                    raw_res = s.get("results_json", "") or ""
+                    icu_disp = f"{s.get('icu_reduction')}%"
+                    try:
+                        parsed_res = json.loads(raw_res) if raw_res.strip().startswith("{") else {}
+                        if isinstance(parsed_res, dict) and "icu_loss_beds" in parsed_res.get("parameters", {}):
+                            icu_disp = f"{parsed_res['parameters']['icu_loss_beds']} beds"
+                    except Exception:
+                        pass
                     sc_data.append({
                         "ID": s.get("id"),
                         "Timestamp": s.get("timestamp"),
                         "Scenario Name": s.get("name"),
                         "Surge %": f"+{s.get('surge_pct')}%",
-                        "ICU Outage %": f"{s.get('icu_reduction')}%",
+                        "ICU Reduction": icu_disp,
                         "Staff Loss %": f"{s.get('staff_loss')}%",
-                        "Results Telemetry": s.get("results_json", "")[:60] + "..."
+                        "Results Telemetry": raw_res[:60] + ("..." if len(raw_res) > 60 else "")
                     })
                 st.dataframe(pd.DataFrame(sc_data), width="stretch", hide_index=True)
 
