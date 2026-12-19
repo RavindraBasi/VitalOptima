@@ -83,3 +83,32 @@ def test_dashboard_forecast_and_optimization_mobile_responsive():
         at.run()
         assert not at.exception, f"Exception on {page}: {at.exception}"
         assert len(at.main) > 0
+
+
+def test_operational_views_mobile_responsive():
+    from streamlit.testing.v1 import AppTest
+
+    r2_src = (ROOT_DIR / "ui" / "views" / "r2_rostering_panel.py").read_text(encoding="utf-8")
+    css = get_custom_css("Light Mode")
+
+    assert "autosize=True" in r2_src
+    assert "automargin=True" in r2_src
+    assert '"responsive": True' in r2_src
+    assert '[data-testid="stForm"]' in css
+    assert '[data-testid="stMetricValue"]' in css
+    assert "-webkit-overflow-scrolling: touch;" in css
+
+    at = AppTest.from_file(str(ROOT_DIR / "app.py"), default_timeout=30)
+    at.run()
+    if any(b.key == "btn_get_started" for b in at.button):
+        at.button(key="btn_get_started").click()
+        at.run()
+    if any(b.key == "quick_admin_btn" for b in at.button):
+        at.button(key="quick_admin_btn").click()
+        at.run()
+
+    for page in ("Resource Management", "Decision Log", "Historical Data & Records"):
+        at.session_state["current_page"] = page
+        at.run()
+        assert not at.exception, f"Exception on {page}: {at.exception}"
+        assert len(at.main) > 0

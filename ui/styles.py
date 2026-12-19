@@ -1563,9 +1563,38 @@ def get_custom_css(theme="Light Mode"):
         .stButton > button,
         [data-baseweb="tab"],
         [data-baseweb="select"] > div,
+        [data-testid="stDateInput"] input,
+        [data-testid="stTextInput"] input,
+        [data-testid="stNumberInput"] input,
         [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button,
         [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {
             min-height: 44px !important;
+        }
+        [data-testid="stForm"],
+        [data-testid="stDateInput"],
+        [data-testid="stMultiSelect"],
+        [data-testid="stTextInput"],
+        [data-testid="stNumberInput"],
+        [data-testid="stSelectbox"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+        }
+        [data-testid="stMetric"] {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            overflow-wrap: anywhere !important;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: clamp(1.15rem, 4.5vw, 1.65rem) !important;
+            white-space: normal !important;
+        }
+        [data-testid="stDataFrame"],
+        [data-testid="stTable"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            overflow-x: auto !important;
+            -webkit-overflow-scrolling: touch;
         }
         [data-testid="stSidebar"] {
             max-width: 85vw !important;
