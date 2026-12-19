@@ -1,5 +1,7 @@
 import unittest
 import sys
+import tempfile
+from unittest import mock
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -9,7 +11,13 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 import pandas as pd
 
-from models.forecaster import DemandForecaster, DIURNAL_WEIGHTS_24H
+from models.forecaster import (
+    DemandForecaster,
+    DIURNAL_WEIGHTS_24H,
+    compute_mape,
+    compute_split_conformal_quantile,
+    evaluate_conformal_interval,
+)
 from config import DATA_DIR
 
 
@@ -158,12 +166,104 @@ class TestForecastIntegrity(unittest.TestCase):
         self.assertLess(ridge_mae, pers_mae)
 
     def test_split_conformal_prediction_intervals(self):
-        """Verifies split conformal intervals with finite-sample correction."""
+        """Verifies split conformal intervals with finite-sample correction for both models."""
         metrics = self.forecaster.metrics
         self.assertIn("conformal_test_coverage_pct", metrics)
         self.assertIn("conformal_interval_halfwidth", metrics)
         self.assertGreater(metrics["conformal_interval_halfwidth"], 0)
         self.assertGreaterEqual(metrics["conformal_test_coverage_pct"], 50.0)
+
+        self.assertIn("conformal_by_model", metrics)
+        by_model = metrics["conformal_by_model"]
+        for model_key in ("random_forest", "ridge"):
+            self.assertIn(model_key, by_model)
+            entry = by_model[model_key]
+            self.assertEqual(entry["nominal_coverage_pct"], 90.0)
+            self.assertGreater(entry["conformal_interval_halfwidth"], 0)
+            self.assertGreater(entry["overall_test_coverage_pct"], 0)
+
+        # Each model must be calibrated on its own calibration residuals
+        df, cols = self.forecaster._prepare_features(self.raw_df)
+        n_train = int(len(df) * 0.70)
+        n_cal = int(len(df) * 0.15)
+        cal_df = df.iloc[n_train:n_train + n_cal]
+        y_cal = cal_df["emergency_arrivals"].values
+        X_cal = cal_df[cols]
+
+        rf_q, rf_k = compute_split_conformal_quantile(
+            np.abs(y_cal - self.forecaster.model_arrivals.predict(X_cal)), alpha=0.10
+        )
+        ridge_q, ridge_k = compute_split_conformal_quantile(
+            np.abs(y_cal - self.forecaster.model_arrivals_ridge.predict(X_cal)), alpha=0.10
+        )
+        self.assertAlmostEqual(
+            by_model["random_forest"]["conformal_interval_halfwidth"], round(rf_q, 2), places=2
+        )
+        self.assertAlmostEqual(
+            by_model["ridge"]["conformal_interval_halfwidth"], round(ridge_q, 2), places=2
+        )
+        self.assertEqual(by_model["random_forest"]["order_statistic_index_1based"], rf_k)
+        self.assertEqual(by_model["ridge"]["order_statistic_index_1based"], ridge_k)
+        self.assertNotEqual(
+            by_model["random_forest"]["conformal_interval_halfwidth"],
+            by_model["ridge"]["conformal_interval_halfwidth"],
+        )
+
+    def test_test_label_perturbation_does_not_change_calibration_width(self):
+        """Verifies untouched test labels never influence conformal calibration widths."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            orig_csv = tmp_path / "orig.csv"
+            pert_csv = tmp_path / "pert.csv"
+
+            self.raw_df.to_csv(orig_csv, index=False)
+            df_pert = self.raw_df.copy()
+            # Perturb strictly the last 55 untouched test rows (rows 310:)
+            df_pert.loc[310:, "emergency_arrivals"] = df_pert.loc[310:, "emergency_arrivals"] * 5.0
+            df_pert.to_csv(pert_csv, index=False)
+
+            with (
+                mock.patch("models.forecaster.HAS_POSTGRES_LOADER", False),
+                mock.patch.object(DemandForecaster, "_export_reproducible_evaluation", return_value=None),
+            ):
+                fc_orig = DemandForecaster(data_path=orig_csv)
+                fc_pert = DemandForecaster(data_path=pert_csv)
+
+            self.assertEqual(fc_orig._conformal_q, fc_pert._conformal_q)
+            self.assertEqual(fc_orig._conformal_q_ridge, fc_pert._conformal_q_ridge)
+
+    def test_conformal_order_statistic_bounds_and_coverage(self):
+        """Verifies finite-sample order statistic selection, interval bounds, and observed coverage."""
+        # For n=9, alpha=0.10: ceil((9 + 1) * 0.90) = 9 -> 9th sorted residual (not interpolated)
+        abs_res = np.array([9.0, 1.0, 5.0, 3.0, 7.0, 2.0, 8.0, 4.0, 6.0, 10.0][:9])
+        q, k = compute_split_conformal_quantile(abs_res, alpha=0.10)
+        self.assertEqual(k, 9)
+        self.assertEqual(q, 9.0)
+
+        y_pred = np.array([100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 200.0])
+        y_true = np.array([105.0, 95.0, 109.0, 110.0, 90.0, 100.0, 220.0])
+        res = evaluate_conformal_interval(y_true, y_pred, halfwidth=q, alpha=0.10)
+
+        np.testing.assert_allclose(res["lower_bounds"], y_pred - 9.0)
+        np.testing.assert_allclose(res["upper_bounds"], y_pred + 9.0)
+        # Covered: 105, 95, 109, 100 (4 of 7 = 57.14%)
+        self.assertAlmostEqual(res["overall_test_coverage_pct"], round(4.0 / 7.0 * 100.0, 2), places=2)
+        self.assertEqual(res["nominal_coverage_pct"], 90.0)
+
+        # Also verify exported predictions.csv bounds match model-specific conformal halfwidths
+        preds_df = pd.read_csv(PROJECT_ROOT / "evaluation" / "forecasting" / "predictions.csv")
+        rf_q = self.forecaster.metrics["conformal_by_model"]["random_forest"]["conformal_interval_halfwidth"]
+        ridge_q = self.forecaster.metrics["conformal_by_model"]["ridge"]["conformal_interval_halfwidth"]
+        np.testing.assert_allclose(
+            preds_df["upper_bound_90_conf"] - preds_df["lower_bound_90_conf"],
+            2.0 * rf_q,
+            atol=0.05,
+        )
+        np.testing.assert_allclose(
+            preds_df["upper_bound_90_conf_ridge"] - preds_df["lower_bound_90_conf_ridge"],
+            2.0 * ridge_q,
+            atol=0.05,
+        )
 
     def test_reproducible_evaluation_artifacts_exist(self):
         """Verifies that machine-readable reproducibility artifacts are created."""
@@ -195,6 +295,15 @@ class TestForecastIntegrity(unittest.TestCase):
         p_val = data["statistical_significance_tests"]["Ridge_vs_Persistence"]["paired_t_test"]["p_value"]
         self.assertLess(p_val, 0.01)
 
+        # Per-model conformal diagnostics in independent validation
+        diag = data["residual_and_conformal_diagnostics"]
+        self.assertIn("conformal_by_model", diag)
+        for model_key in ("ridge", "random_forest"):
+            self.assertIn(model_key, diag["conformal_by_model"])
+            self.assertEqual(diag["conformal_by_model"][model_key]["nominal_coverage_pct"], 90.0)
+            self.assertGreater(diag["conformal_by_model"][model_key]["conformal_interval_halfwidth"], 0)
+            self.assertGreater(diag["conformal_by_model"][model_key]["overall_test_coverage_pct"], 0)
+
     def test_regime_shift_mathematical_consistency(self):
         """Verifies mathematical explanation of Seasonal Naive degradation under winter surge."""
         import json
@@ -209,6 +318,78 @@ class TestForecastIntegrity(unittest.TestCase):
         self.assertLess(inv["test_lag7_autocorr"], inv["train_lag7_autocorr"])
         # In single split, Seasonal Naive MAE is higher than Persistence
         self.assertGreater(inv["seasonal_naive_single_mae"], inv["persistence_single_mae"])
+
+    def test_compute_mape_edge_cases_and_formula(self):
+        """Verifies zero-safe MAPE calculation on known values, zero actuals, all-zeros, and empty inputs."""
+        # Known small example: |100 - 110|/100 = 10%, |200 - 240|/200 = 20% -> mean = 15.0%
+        self.assertAlmostEqual(compute_mape([100.0, 200.0], [110.0, 240.0]), 15.0, places=6)
+
+        # Zero actual values must be ignored (not raise ZeroDivisionError or skew denominator)
+        self.assertAlmostEqual(compute_mape([100.0, 0.0, 200.0], [110.0, 999.0, 240.0]), 15.0, places=6)
+
+        # All-zero actual values must return None (undefined), never 0%
+        self.assertIsNone(compute_mape([0.0, 0.0, 0.0], [10.0, 20.0, 0.0]))
+
+        # Empty arrays must safely return None
+        self.assertIsNone(compute_mape([], []))
+        self.assertIsNone(compute_mape(np.array([]), np.array([])))
+
+    def test_mape_present_for_all_models_and_artifacts(self):
+        """Verifies MAPE is computed for all 4 models and exported to all expected evaluation artifacts."""
+        import json
+
+        metrics = self.forecaster.metrics
+        self.assertIsNotNone(metrics.get("mape_pct"))
+        self.assertGreater(metrics["mape_pct"], 0.0)
+
+        # Benchmarks DataFrame must include MAPE (%) for all 4 models
+        benchmarks = self.forecaster.get_benchmark_metrics()
+        self.assertIn("MAPE (%)", benchmarks.columns)
+        self.assertEqual(len(benchmarks), 4)
+        self.assertFalse(benchmarks["MAPE (%)"].isna().any())
+
+        # architectures_compared must include mape for all 4 models
+        arch = metrics["architectures_compared"]
+        for m_key in ("ridge", "random_forest", "persistence", "seasonal_naive"):
+            self.assertIn("mape", arch[m_key])
+            self.assertIsNotNone(arch[m_key]["mape"])
+            self.assertGreater(arch[m_key]["mape"], 0.0)
+
+        # Rolling-origin backtest fold_metrics.csv and aggregate_metrics.json
+        eval_dir = PROJECT_ROOT / "evaluation" / "forecasting"
+        fold_df = pd.read_csv(eval_dir / "fold_metrics.csv")
+        self.assertIn("mape", fold_df.columns)
+        self.assertFalse(fold_df["mape"].isna().any())
+
+        with open(eval_dir / "aggregate_metrics.json", "r") as f:
+            agg = json.load(f)
+        for m_key in ("Ridge", "Random_Forest", "Persistence", "Seasonal_Naive"):
+            self.assertIn("mape_fold_mean", agg[m_key])
+            self.assertIn("mape_fold_std", agg[m_key])
+            self.assertIn("mape_pooled", agg[m_key])
+            self.assertIn("mape_eligible_observations", agg[m_key])
+            self.assertIsNotNone(agg[m_key]["mape_pooled"])
+
+        # ml_outputs/forecast_evaluation.json
+        with open(PROJECT_ROOT / "ml_outputs" / "forecast_evaluation.json", "r") as f:
+            ml_eval = json.load(f)
+        self.assertIn("mape_pct", ml_eval["metrics"])
+        for row in ml_eval["benchmarks"]:
+            self.assertIn("MAPE (%)", row)
+
+        # Independent validation JSON
+        with open(eval_dir / "independent_validation_metrics.json", "r") as f:
+            ind_val = json.load(f)
+        for m_key in ("Ridge", "Random_Forest", "Persistence", "Seasonal_Naive"):
+            m_summary = ind_val["rolling_origin_10_fold_summary"][m_key]
+            self.assertIn("mape_fold_mean", m_summary)
+            self.assertIn("mape_pooled", m_summary)
+            self.assertIsNotNone(m_summary["mape_pooled"])
+
+        ss_diag = ind_val["residual_and_conformal_diagnostics"]["single_split_diagnostics"]
+        for m_key in ("ridge", "random_forest", "persistence", "seasonal_naive"):
+            self.assertIn("mape", ss_diag[m_key])
+            self.assertIsNotNone(ss_diag[m_key]["mape"])
 
 
 if __name__ == "__main__":

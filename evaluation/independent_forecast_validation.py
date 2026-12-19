@@ -18,13 +18,50 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from models.forecaster import DemandForecaster
+from models.forecaster import (
+    DemandForecaster,
+    RIDGE_CONFIG,
+    RF_CONFIG,
+    build_ridge_model,
+    build_rf_model,
+    compute_mape,
+    _round_opt,
+    compute_split_conformal_quantile,
+    evaluate_conformal_interval,
+)
 
 
 def durbin_watson(residuals: np.ndarray) -> float:
     """Calculates Durbin-Watson statistic to detect first-order autocorrelation in residuals."""
     diff = np.diff(residuals)
     return float(np.sum(diff ** 2) / max(1e-8, np.sum(residuals ** 2)))
+
+
+def build_ridge_vs_rf_conclusion(
+    p_wilcoxon: float,
+    p_ttest: float,
+    n_folds: int,
+    mean_mae_diff: float,
+    alpha: float = 0.05,
+) -> str:
+    """Dynamically summarize Ridge vs Random Forest significance from fold-level p-values."""
+    better_model = "Ridge" if mean_mae_diff < 0 else "Random Forest"
+    caution = (
+        f"Because fold-level testing uses a small sample (n = {n_folds} paired folds), "
+        "statistical power is limited and results should be interpreted cautiously."
+    )
+    if p_wilcoxon < alpha:
+        return (
+            f"Statistically significant difference between Ridge and Random Forest at alpha = {alpha:.2f} "
+            f"across n = {n_folds} paired folds (Wilcoxon p = {p_wilcoxon:.4f}, paired t-test p = {p_ttest:.4f}; "
+            f"{better_model} achieved lower mean fold MAE). {caution}"
+        )
+    return (
+        f"No statistically significant difference between Ridge and Random Forest at alpha = {alpha:.2f} "
+        f"across n = {n_folds} paired folds (Wilcoxon p = {p_wilcoxon:.4f}, paired t-test p = {p_ttest:.4f}). "
+        f"Although {better_model} showed lower average fold MAE (mean difference = {mean_mae_diff:+.3f}), "
+        f"operational preference for Ridge rests on lower parameter variance, near-zero bias, and simplicity. {caution}"
+    )
 
 
 def run_independent_validation():
@@ -56,6 +93,8 @@ def run_independent_validation():
 
     pers_mae_single = float(np.mean(np.abs(y_test_single - pers_preds_single)))
     snaive_mae_single = float(np.mean(np.abs(y_test_single - snaive_preds_single)))
+    pers_mape_single = compute_mape(y_test_single, pers_preds_single)
+    snaive_mape_single = compute_mape(y_test_single, snaive_preds_single)
 
     # Autocorrelation lag-1 vs lag-7 in train vs test
     test_series = pd.Series(y_test_single)
@@ -78,7 +117,9 @@ def run_independent_validation():
         "test_lag1_autocorr": round(r1_test, 3),
         "test_lag7_autocorr": round(r7_test, 3),
         "persistence_single_mae": round(pers_mae_single, 2),
+        "persistence_single_mape": _round_opt(pers_mape_single),
         "seasonal_naive_single_mae": round(snaive_mae_single, 2),
+        "seasonal_naive_single_mape": _round_opt(snaive_mape_single),
         "mathematical_explanation": (
             "During the stable summer/autumn training period, stationary 7-day day-of-week seasonality "
             "dominated (r7=0.51), allowing Seasonal Naive to outperform Persistence across Folds 1-3. "
@@ -104,6 +145,13 @@ def run_independent_validation():
     rf_errors_all = []
     pers_errors_all = []
     snaive_errors_all = []
+    pooled_actuals_10f = []
+    pooled_preds_10f = {
+        "Ridge": [],
+        "Random_Forest": [],
+        "Persistence": [],
+        "Seasonal_Naive": [],
+    }
 
     for fold_idx in range(n_splits):
         cutoff = min_train + (fold_idx * step)
@@ -117,21 +165,14 @@ def run_independent_validation():
         y_tr = train_fold["emergency_arrivals"]
         X_te = test_fold[feature_cols]
         y_te = test_fold["emergency_arrivals"].values
+        pooled_actuals_10f.extend(y_te.tolist())
 
-        # Ridge
-        from sklearn.linear_model import Ridge
-        from sklearn.ensemble import RandomForestRegressor
-        from sklearn.preprocessing import StandardScaler
+        # Unified Ridge & Random Forest models (shared configuration with models/forecaster.py)
+        ridge = build_ridge_model(random_state=42)
+        ridge.fit(X_tr, y_tr)
+        pred_ridge = ridge.predict(X_te)
 
-        scaler = StandardScaler()
-        X_tr_sc = scaler.fit_transform(X_tr)
-        X_te_sc = scaler.transform(X_te)
-
-        ridge = Ridge(alpha=10.0, random_state=42)
-        ridge.fit(X_tr_sc, y_tr)
-        pred_ridge = ridge.predict(X_te_sc)
-
-        rf = RandomForestRegressor(n_estimators=100, max_depth=5, min_samples_leaf=3, random_state=42)
+        rf = build_rf_model(random_state=42)
         rf.fit(X_tr, y_tr)
         pred_rf = rf.predict(X_te)
 
@@ -147,104 +188,188 @@ def run_independent_validation():
         ]:
             abs_err = np.abs(y_te - preds)
             err_collector.extend(abs_err)
+            pooled_preds_10f[m_name].extend(np.asarray(preds, dtype=float).tolist())
+            fold_mape = compute_mape(y_te, preds)
             fold_records.append({
                 "fold": fold_idx + 1,
                 "model": m_name,
                 "mae": round(float(np.mean(abs_err)), 2),
                 "rmse": round(float(np.sqrt(np.mean((y_te - preds) ** 2))), 2),
+                "mape": _round_opt(fold_mape),
                 "wape": round(float(np.sum(abs_err) / np.sum(y_te) * 100), 2),
                 "bias": round(float(np.mean(preds - y_te)), 2)
             })
 
     fold_df = pd.DataFrame(fold_records)
+    pooled_actuals_arr_10f = np.asarray(pooled_actuals_10f, dtype=float)
+    eligible_obs_10f = int(np.sum(pooled_actuals_arr_10f != 0))
     agg_10fold = {}
     for m in ["Persistence", "Seasonal_Naive", "Ridge", "Random_Forest"]:
         m_df = fold_df[fold_df["model"] == m]
+        m_fold_mapes = m_df["mape"].dropna()
+        pooled_mape_10f = compute_mape(pooled_actuals_arr_10f, pooled_preds_10f[m])
         agg_10fold[m] = {
             "mae_mean": round(float(m_df["mae"].mean()), 2),
             "mae_std": round(float(m_df["mae"].std()), 2),
             "rmse_mean": round(float(m_df["rmse"].mean()), 2),
             "rmse_std": round(float(m_df["rmse"].std()), 2),
+            "mape_fold_mean": round(float(m_fold_mapes.mean()), 2) if not m_fold_mapes.empty else None,
+            "mape_fold_std": round(float(m_fold_mapes.std()), 2) if len(m_fold_mapes) > 1 else (0.0 if len(m_fold_mapes) == 1 else None),
+            "mape_pooled": _round_opt(pooled_mape_10f),
+            "mape_eligible_observations": eligible_obs_10f,
             "wape_mean": round(float(m_df["wape"].mean()), 2),
             "bias_mean": round(float(m_df["bias"].mean()), 2)
         }
 
-    # 4. Paired Statistical Tests: Ridge vs Random Forest & Ridge vs Baselines
+    # 4. Paired Statistical Tests on Fold-Level MAEs (n = number of folds, not pooled daily errors)
+    ridge_fold_mae = fold_df[fold_df["model"] == "Ridge"].sort_values("fold")["mae"].to_numpy()
+    rf_fold_mae = fold_df[fold_df["model"] == "Random_Forest"].sort_values("fold")["mae"].to_numpy()
+    pers_fold_mae = fold_df[fold_df["model"] == "Persistence"].sort_values("fold")["mae"].to_numpy()
+    snaive_fold_mae = fold_df[fold_df["model"] == "Seasonal_Naive"].sort_values("fold")["mae"].to_numpy()
+    n_paired_folds = len(ridge_fold_mae)
+
+    # Descriptive daily absolute error arrays (not treated as independent observations for p-values)
     ridge_err = np.array(ridge_errors_all)
     rf_err = np.array(rf_errors_all)
     pers_err = np.array(pers_errors_all)
     snaive_err = np.array(snaive_errors_all)
 
-    # Paired t-test
-    t_stat_rf, p_val_rf_t = stats.ttest_rel(ridge_err, rf_err)
-    # Wilcoxon signed-rank test
-    w_stat_rf, p_val_rf_w = stats.wilcoxon(ridge_err, rf_err)
+    alpha_level = 0.05
 
-    t_stat_pers, p_val_pers_t = stats.ttest_rel(ridge_err, pers_err)
-    w_stat_pers, p_val_pers_w = stats.wilcoxon(ridge_err, pers_err)
+    # Paired t-test and Wilcoxon signed-rank test on independent fold-level MAEs
+    t_stat_rf, p_val_rf_t = stats.ttest_rel(ridge_fold_mae, rf_fold_mae)
+    w_stat_rf, p_val_rf_w = stats.wilcoxon(ridge_fold_mae, rf_fold_mae)
 
-    t_stat_snaive, p_val_snaive_t = stats.ttest_rel(ridge_err, snaive_err)
-    w_stat_snaive, p_val_snaive_w = stats.wilcoxon(ridge_err, snaive_err)
+    t_stat_pers, p_val_pers_t = stats.ttest_rel(ridge_fold_mae, pers_fold_mae)
+    w_stat_pers, p_val_pers_w = stats.wilcoxon(ridge_fold_mae, pers_fold_mae)
+
+    t_stat_snaive, p_val_snaive_t = stats.ttest_rel(ridge_fold_mae, snaive_fold_mae)
+    w_stat_snaive, p_val_snaive_w = stats.wilcoxon(ridge_fold_mae, snaive_fold_mae)
+
+    mean_fold_mae_diff = float(np.mean(ridge_fold_mae - rf_fold_mae))
+    rf_conclusion = build_ridge_vs_rf_conclusion(
+        p_wilcoxon=float(p_val_rf_w),
+        p_ttest=float(p_val_rf_t),
+        n_folds=n_paired_folds,
+        mean_mae_diff=mean_fold_mae_diff,
+        alpha=alpha_level,
+    )
 
     statistical_tests = {
+        "methodology_note": (
+            f"Primary significance tests compare n = {n_paired_folds} paired fold-level MAEs rather than pooling "
+            f"all {len(ridge_err)} daily errors across 7-day horizons, avoiding within-fold autocorrelation bias. "
+            "Because fold-level testing uses a small sample, p-values should be interpreted cautiously."
+        ),
         "Ridge_vs_Random_Forest": {
-            "mean_error_difference": round(float(np.mean(ridge_err - rf_err)), 3),
+            "unit_of_analysis": "paired_fold_maes",
+            "n_paired_folds": int(n_paired_folds),
+            "primary_test": "wilcoxon_signed_rank",
+            "significance_threshold": alpha_level,
+            "mean_error_difference": round(mean_fold_mae_diff, 3),
             "paired_t_test": {"statistic": round(float(t_stat_rf), 4), "p_value": round(float(p_val_rf_t), 4)},
             "wilcoxon_signed_rank": {"statistic": round(float(w_stat_rf), 4), "p_value": round(float(p_val_rf_w), 4)},
-            "statistically_significant_at_05": bool(p_val_rf_w < 0.05),
-            "conclusion": (
-                "No statistically significant difference between Ridge and Random Forest (p > 0.05). "
-                "Ridge is preferred for clinical deployment based on lower parameter variance, near-zero bias, "
-                "and superior computational simplicity, not an exaggerated accuracy claim."
-            )
+            "statistically_significant_at_05": bool(p_val_rf_w < alpha_level),
+            "descriptive_daily_errors": {
+                "n_daily_observations": int(len(ridge_err)),
+                "ridge_mean_mae": round(float(np.mean(ridge_err)), 2),
+                "rf_mean_mae": round(float(np.mean(rf_err)), 2),
+                "mean_error_difference": round(float(np.mean(ridge_err - rf_err)), 3),
+                "note": "Descriptive performance only; pooled daily errors within 7-day folds are not treated as independent observations in significance tests."
+            },
+            "sample_size_note": (
+                f"Fold-level testing uses a small sample (n = {n_paired_folds} paired folds) and should be interpreted cautiously."
+            ),
+            "conclusion": rf_conclusion,
         },
         "Ridge_vs_Persistence": {
+            "unit_of_analysis": "paired_fold_maes",
+            "n_paired_folds": int(n_paired_folds),
             "mae_reduction_pct": round(float((np.mean(pers_err) - np.mean(ridge_err)) / np.mean(pers_err) * 100), 2),
-            "paired_t_test": {"statistic": round(float(t_stat_pers), 4), "p_value": float(p_val_pers_t)},
-            "wilcoxon_signed_rank": {"statistic": round(float(w_stat_pers), 4), "p_value": float(p_val_pers_w)},
+            "paired_t_test": {"statistic": round(float(t_stat_pers), 4), "p_value": round(float(p_val_pers_t), 6)},
+            "wilcoxon_signed_rank": {"statistic": round(float(w_stat_pers), 4), "p_value": round(float(p_val_pers_w), 6)},
             "statistically_significant_at_01": bool(p_val_pers_w < 0.01)
         },
         "Ridge_vs_Seasonal_Naive": {
+            "unit_of_analysis": "paired_fold_maes",
+            "n_paired_folds": int(n_paired_folds),
             "mae_reduction_pct": round(float((np.mean(snaive_err) - np.mean(ridge_err)) / np.mean(snaive_err) * 100), 2),
-            "paired_t_test": {"statistic": round(float(t_stat_snaive), 4), "p_value": float(p_val_snaive_t)},
-            "wilcoxon_signed_rank": {"statistic": round(float(w_stat_snaive), 4), "p_value": float(p_val_snaive_w)},
+            "paired_t_test": {"statistic": round(float(t_stat_snaive), 4), "p_value": round(float(p_val_snaive_t), 6)},
+            "wilcoxon_signed_rank": {"statistic": round(float(w_stat_snaive), 4), "p_value": round(float(p_val_snaive_w), 6)},
             "statistically_significant_at_01": bool(p_val_snaive_w < 0.01)
         }
     }
 
-    # 5. Residual Autocorrelation & Conformal Surge Evaluation
-    # Single held-out residuals
-    test_df_single = prepared_df.iloc[-55:].copy()
+    # 5. Residual Autocorrelation & Per-Model Conformal Surge Evaluation
+    # Strict 3-way split matching forecaster.py: 70% train / 15% calibration / 15% untouched test
+    n_train_split = int(total_len * 0.70)
+    n_cal_split = int(total_len * 0.15)
+    train_df_single = prepared_df.iloc[:n_train_split].copy()
+    cal_df_single = prepared_df.iloc[n_train_split:n_train_split + n_cal_split].copy()
+    test_df_single = prepared_df.iloc[n_train_split + n_cal_split:].copy()
+
+    X_train_full = train_df_single[feature_cols]
+    y_train_full = train_df_single["emergency_arrivals"].values
+    X_cal_single = cal_df_single[feature_cols]
+    y_cal_act = cal_df_single["emergency_arrivals"].values
     X_test_single = test_df_single[feature_cols]
     y_test_act = test_df_single["emergency_arrivals"].values
 
-    # Fit Ridge on training split (first 250 rows)
-    X_train_full = prepared_df.iloc[:250][feature_cols]
-    y_train_full = prepared_df.iloc[:250]["emergency_arrivals"].values
-    scaler_full = StandardScaler()
-    X_tr_sc_full = scaler_full.fit_transform(X_train_full)
-    X_te_sc_full = scaler_full.transform(X_test_single)
+    # Fit each model strictly on training data
+    ridge_full = build_ridge_model(random_state=42)
+    ridge_full.fit(X_train_full, y_train_full)
+    rf_full = build_rf_model(random_state=42)
+    rf_full.fit(X_train_full, y_train_full)
 
-    ridge_full = Ridge(alpha=10.0, random_state=42)
-    ridge_full.fit(X_tr_sc_full, y_train_full)
-    preds_full = ridge_full.predict(X_te_sc_full)
-    residuals_single = y_test_act - preds_full
+    # Calibrate each model independently on its own calibration residuals (finite-sample order statistic)
+    alpha_conf = 0.10
+    q_ridge, k_ridge = compute_split_conformal_quantile(
+        np.abs(y_cal_act - ridge_full.predict(X_cal_single)), alpha=alpha_conf
+    )
+    q_rf, k_rf = compute_split_conformal_quantile(
+        np.abs(y_cal_act - rf_full.predict(X_cal_single)), alpha=alpha_conf
+    )
+
+    # Evaluate each model on untouched test data (never adjusting q on test residuals)
+    preds_ridge_test = ridge_full.predict(X_test_single)
+    preds_rf_test = rf_full.predict(X_test_single)
+    preds_pers_test = test_df_single["lag_1_arrivals"].values
+    preds_snaive_test = test_df_single["lag_7_arrivals"].values
+    residuals_single = y_test_act - preds_ridge_test
+
+    single_split_diagnostics = {}
+    for m_key, m_preds in [
+        ("ridge", preds_ridge_test),
+        ("random_forest", preds_rf_test),
+        ("persistence", preds_pers_test),
+        ("seasonal_naive", preds_snaive_test),
+    ]:
+        m_abs = np.abs(y_test_act - m_preds)
+        single_split_diagnostics[m_key] = {
+            "mae": round(float(np.mean(m_abs)), 2),
+            "rmse": round(float(np.sqrt(np.mean((y_test_act - m_preds) ** 2))), 2),
+            "mape": _round_opt(compute_mape(y_test_act, m_preds)),
+            "wape": round(float(100.0 * np.sum(m_abs) / max(1e-6, np.sum(y_test_act))), 2),
+            "mape_eligible_observations": int(np.sum(y_test_act != 0)),
+        }
 
     dw_stat = durbin_watson(residuals_single)
     skewness = float(stats.skew(residuals_single))
     kurt = float(stats.kurtosis(residuals_single))
 
-    # Conformal coverage on normal vs surge days (surge = arrivals >= 85th percentile)
-    conformal_q = float(forecaster.metrics.get("conformal_interval_halfwidth", 25.22))
-    in_interval = np.abs(residuals_single) <= conformal_q
-    overall_coverage = float(np.mean(in_interval) * 100)
+    ridge_conf = evaluate_conformal_interval(y_test_act, preds_ridge_test, q_ridge, alpha=alpha_conf)
+    rf_conf = evaluate_conformal_interval(y_test_act, preds_rf_test, q_rf, alpha=alpha_conf)
 
-    surge_threshold = float(np.percentile(y_test_act, 85))
-    surge_mask = y_test_act >= surge_threshold
-    normal_mask = ~surge_mask
-
-    normal_coverage = float(np.mean(in_interval[normal_mask]) * 100)
-    surge_coverage = float(np.mean(in_interval[surge_mask]) * 100)
+    ridge_conf_summary = {
+        **{k: v for k, v in ridge_conf.items() if k not in ("lower_bounds", "upper_bounds")},
+        "calibration_size": int(len(y_cal_act)),
+        "order_statistic_index_1based": int(k_ridge),
+    }
+    rf_conf_summary = {
+        **{k: v for k, v in rf_conf.items() if k not in ("lower_bounds", "upper_bounds")},
+        "calibration_size": int(len(y_cal_act)),
+        "order_statistic_index_1based": int(k_rf),
+    }
 
     residual_diagnostics = {
         "durbin_watson_statistic": round(dw_stat, 3),
@@ -254,12 +379,19 @@ def run_independent_validation():
         ),
         "residual_skewness": round(skewness, 3),
         "residual_kurtosis": round(kurt, 3),
-        "conformal_halfwidth": round(conformal_q, 2),
-        "overall_test_coverage_pct": round(overall_coverage, 2),
-        "normal_demand_coverage_pct": round(normal_coverage, 2),
-        "peak_surge_coverage_pct": round(surge_coverage, 2),
+        "single_split_diagnostics": single_split_diagnostics,
+        "conformal_method": "finite_sample_order_statistic",
+        "nominal_coverage_pct": ridge_conf_summary["nominal_coverage_pct"],
+        "conformal_halfwidth": ridge_conf_summary["conformal_interval_halfwidth"],
+        "overall_test_coverage_pct": ridge_conf_summary["overall_test_coverage_pct"],
+        "normal_demand_coverage_pct": ridge_conf_summary["normal_demand_coverage_pct"],
+        "peak_surge_coverage_pct": ridge_conf_summary["peak_surge_coverage_pct"],
+        "conformal_by_model": {
+            "ridge": ridge_conf_summary,
+            "random_forest": rf_conf_summary,
+        },
         "surge_coverage_disclosure": (
-            "Under severe tail surges (>85th percentile), empirical coverage dips because upper-bound volatility "
+            "Under severe tail surges (>=85th percentile), empirical coverage dips because upper-bound volatility "
             "exceeds symmetric interval bounds, motivating our two-stage stochastic scenario optimization."
         )
     }
@@ -272,6 +404,10 @@ def run_independent_validation():
             "date_range": f"{date_min} to {date_max}",
             "provenance": "De-identified daily census telemetry generated from tertiary hospital operational distributions. Zero PHI."
         },
+        "model_configurations": {
+            "ridge": RIDGE_CONFIG,
+            "random_forest": RF_CONFIG,
+        },
         "benchmark_inconsistency_investigation": investigation,
         "rolling_origin_10_fold_summary": agg_10fold,
         "statistical_significance_tests": statistical_tests,
@@ -283,12 +419,25 @@ def run_independent_validation():
         json.dump(final_report, f, indent=2)
 
     print(f"\n[PHASE 9 COMPLETED] Independent metrics exported to: {out_file}")
-    print(f"10-Fold Ridge MAE: {agg_10fold['Ridge']['mae_mean']} +/- {agg_10fold['Ridge']['mae_std']}")
-    print(f"10-Fold RF MAE: {agg_10fold['Random_Forest']['mae_mean']} +/- {agg_10fold['Random_Forest']['mae_std']}")
-    print(f"Ridge vs RF Wilcoxon p-value: {statistical_tests['Ridge_vs_Random_Forest']['wilcoxon_signed_rank']['p_value']}")
-    print(f"Ridge vs Persistence MAE Reduction: {statistical_tests['Ridge_vs_Persistence']['mae_reduction_pct']}% (p < 0.001)")
+    print(f"10-Fold Ridge MAE: {agg_10fold['Ridge']['mae_mean']} +/- {agg_10fold['Ridge']['mae_std']} | Pooled MAPE: {agg_10fold['Ridge']['mape_pooled']}% (Fold Mean: {agg_10fold['Ridge']['mape_fold_mean']}%)")
+    print(f"10-Fold RF MAE: {agg_10fold['Random_Forest']['mae_mean']} +/- {agg_10fold['Random_Forest']['mae_std']} | Pooled MAPE: {agg_10fold['Random_Forest']['mape_pooled']}% (Fold Mean: {agg_10fold['Random_Forest']['mape_fold_mean']}%)")
+    print(f"Single-Split MAPE -> Ridge: {single_split_diagnostics['ridge']['mape']}%, RF: {single_split_diagnostics['random_forest']['mape']}%, Persistence: {single_split_diagnostics['persistence']['mape']}%, Seasonal Naive: {single_split_diagnostics['seasonal_naive']['mape']}%")
+    print(f"Ridge vs RF Fold-Level (n={n_paired_folds}): paired t-test p={statistical_tests['Ridge_vs_Random_Forest']['paired_t_test']['p_value']}, Wilcoxon p={statistical_tests['Ridge_vs_Random_Forest']['wilcoxon_signed_rank']['p_value']}")
+    print(f"Ridge vs RF Conclusion: {statistical_tests['Ridge_vs_Random_Forest']['conclusion']}")
+    print(f"Ridge vs Persistence MAE Reduction: {statistical_tests['Ridge_vs_Persistence']['mae_reduction_pct']}% (n={n_paired_folds} folds, Wilcoxon p={statistical_tests['Ridge_vs_Persistence']['wilcoxon_signed_rank']['p_value']})")
     print(f"Residual Durbin-Watson: {dw_stat:.3f}")
-    print(f"Conformal Coverage: Overall={overall_coverage:.1f}%, Normal={normal_coverage:.1f}%, Surge={surge_coverage:.1f}%")
+    print(
+        f"Ridge Conformal (q={ridge_conf_summary['conformal_interval_halfwidth']}, nominal=90.0%): "
+        f"Overall={ridge_conf_summary['overall_test_coverage_pct']}%, "
+        f"Normal={ridge_conf_summary['normal_demand_coverage_pct']}%, "
+        f"Surge={ridge_conf_summary['peak_surge_coverage_pct']}%"
+    )
+    print(
+        f"RF Conformal    (q={rf_conf_summary['conformal_interval_halfwidth']}, nominal=90.0%): "
+        f"Overall={rf_conf_summary['overall_test_coverage_pct']}%, "
+        f"Normal={rf_conf_summary['normal_demand_coverage_pct']}%, "
+        f"Surge={rf_conf_summary['peak_surge_coverage_pct']}%"
+    )
 
     return final_report
 

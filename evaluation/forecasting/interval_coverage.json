@@ -8,9 +8,38 @@
     "test_coverage_pct": 70.9
   },
   "split_conformal_method": {
-    "conformal_quantile_halfwidth": 25.22,
-    "full_width": 50.44,
-    "test_coverage_pct": 78.2
+    "method": "finite_sample_order_statistic",
+    "conformal_quantile_halfwidth": 24.97,
+    "full_width": 49.94,
+    "test_coverage_pct": 78.2,
+    "by_model": {
+      "random_forest": {
+        "nominal_coverage_pct": 90.0,
+        "conformal_interval_halfwidth": 24.97,
+        "overall_test_coverage_pct": 78.18,
+        "normal_demand_coverage_pct": 88.89,
+        "peak_surge_coverage_pct": 30.0,
+        "surge_threshold": 203.0,
+        "n_test": 55,
+        "n_normal": 45,
+        "n_surge": 10,
+        "calibration_size": 53,
+        "order_statistic_index_1based": 49
+      },
+      "ridge": {
+        "nominal_coverage_pct": 90.0,
+        "conformal_interval_halfwidth": 30.15,
+        "overall_test_coverage_pct": 90.91,
+        "normal_demand_coverage_pct": 95.56,
+        "peak_surge_coverage_pct": 70.0,
+        "surge_threshold": 203.0,
+        "n_test": 55,
+        "n_normal": 45,
+        "n_surge": 10,
+        "calibration_size": 53,
+        "order_statistic_index_1based": 49
+      }
+    }
   },
   "disclosure": "Observed test coverage reflects elevated variance during late-year unseasonal surge period."
 }
