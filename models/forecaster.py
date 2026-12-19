@@ -23,6 +23,7 @@ import sys
 import os
 import json
 import hashlib
+from collections import deque
 from enum import Enum
 from pathlib import Path
 from typing import Dict, Any, Tuple, List, Optional
@@ -36,8 +37,277 @@ import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from config import DATA_DIR, ML_OUTPUTS_DIR
+
+
+RIDGE_CONFIG: Dict[str, Any] = {
+    "preprocessing": "StandardScaler",
+    "alpha": 10.0,
+    "previous_config": {"preprocessing": "none", "alpha": 1.0},
+}
+
+RF_CONFIG: Dict[str, Any] = {
+    "n_estimators": 100,
+    "max_depth": 6,
+    "min_samples_split": 4,
+    "min_samples_leaf": 2,
+}
+
+ACI_CONFIG: Dict[str, Any] = {
+    "alpha": 0.10,
+    "gamma": 0.05,
+    "alpha_min": 0.01,
+    "alpha_max": 0.50,
+    "causal_vol_window": 7,
+    "alpha_bounds_note": (
+        "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during "
+        "sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median "
+        "after prolonged calm stretches."
+    ),
+    "hybrid_note": (
+        "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a "
+        "heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+    ),
+}
+
+
+def build_ridge_model(random_state: int = 42) -> Pipeline:
+    """Construct the unified StandardScaler + Ridge(alpha=10.0) pipeline."""
+    return Pipeline([
+        ("scaler", StandardScaler()),
+        ("ridge", Ridge(alpha=RIDGE_CONFIG["alpha"], random_state=random_state)),
+    ])
+
+
+def build_rf_model(random_state: int = 42) -> RandomForestRegressor:
+    """Construct the unified Random Forest regressor configuration."""
+    return RandomForestRegressor(
+        n_estimators=RF_CONFIG["n_estimators"],
+        max_depth=RF_CONFIG["max_depth"],
+        min_samples_split=RF_CONFIG["min_samples_split"],
+        min_samples_leaf=RF_CONFIG["min_samples_leaf"],
+        random_state=random_state,
+    )
+
+
+def compute_mape(y_true: Any, y_pred: Any) -> Optional[float]:
+    """
+    Compute Mean Absolute Percentage Error (MAPE %) ignoring zero actual values.
+    Returns None for empty inputs or when all actual values are zero (undefined).
+    """
+    y_t = np.asarray(y_true, dtype=float)
+    y_p = np.asarray(y_pred, dtype=float)
+    if y_t.size == 0 or y_p.size == 0:
+        return None
+    if y_t.shape != y_p.shape:
+        raise ValueError(f"Shape mismatch between y_true {y_t.shape} and y_pred {y_p.shape}.")
+    nonzero_mask = y_t != 0
+    if not np.any(nonzero_mask):
+        return None
+    return float(np.mean(np.abs((y_t[nonzero_mask] - y_p[nonzero_mask]) / y_t[nonzero_mask])) * 100.0)
+
+
+def _round_opt(value: Optional[float], digits: int = 2) -> Optional[float]:
+    """Round an optional float value while preserving None."""
+    return None if value is None else round(float(value), digits)
+
+
+def compute_split_conformal_quantile(abs_residuals: np.ndarray, alpha: float = 0.10) -> Tuple[float, int]:
+    """Select the finite-sample split conformal order statistic from sorted calibration residuals."""
+    scores = np.sort(np.asarray(abs_residuals, dtype=float))
+    n_cal = len(scores)
+    if n_cal == 0:
+        raise ValueError("Calibration residuals must not be empty.")
+    k = min(n_cal, max(1, int(np.ceil((n_cal + 1) * (1.0 - alpha)))))
+    return float(scores[k - 1]), k
+
+
+def evaluate_conformal_interval(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    halfwidth: float,
+    alpha: float = 0.10,
+    surge_quantile: float = 85.0,
+) -> Dict[str, Any]:
+    """Evaluate conformal prediction bounds and observed overall, normal, and surge coverage."""
+    y_arr = np.asarray(y_true, dtype=float)
+    pred_arr = np.asarray(y_pred, dtype=float)
+    lower = pred_arr - float(halfwidth)
+    upper = pred_arr + float(halfwidth)
+    in_interval = (y_arr >= lower) & (y_arr <= upper)
+    surge_threshold = float(np.percentile(y_arr, surge_quantile))
+    surge_mask = y_arr >= surge_threshold
+    normal_mask = ~surge_mask
+    return {
+        "nominal_coverage_pct": round((1.0 - alpha) * 100.0, 1),
+        "conformal_interval_halfwidth": round(float(halfwidth), 2),
+        "overall_test_coverage_pct": round(float(100.0 * np.mean(in_interval)), 2),
+        "normal_demand_coverage_pct": round(float(100.0 * np.mean(in_interval[normal_mask])), 2) if np.any(normal_mask) else 0.0,
+        "peak_surge_coverage_pct": round(float(100.0 * np.mean(in_interval[surge_mask])), 2) if np.any(surge_mask) else 0.0,
+        "surge_threshold": round(surge_threshold, 2),
+        "n_test": int(len(y_arr)),
+        "n_normal": int(np.sum(normal_mask)),
+        "n_surge": int(np.sum(surge_mask)),
+        "lower_bounds": lower,
+        "upper_bounds": upper,
+    }
+
+
+def aci_step_alpha(
+    alpha_t: float,
+    err_t: float,
+    target_alpha: float = 0.10,
+    gamma: float = 0.05,
+    alpha_min: float = 0.01,
+    alpha_max: float = 0.50,
+) -> float:
+    """
+    Update Adaptive Conformal Inference (ACI) miscoverage level after observing day t.
+    A miss (err_t = 1) decreases alpha_{t+1} (widening next interval); coverage (err_t = 0)
+    gradually increases alpha_{t+1} (relaxing next interval), clamped to [alpha_min, alpha_max].
+    """
+    updated = float(alpha_t) + float(gamma) * (float(target_alpha) - float(err_t))
+    return float(np.clip(updated, float(alpha_min), float(alpha_max)))
+
+
+def summarize_conformal_sequence(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    halfwidths: np.ndarray,
+    surge_threshold: float,
+    alpha: float = 0.10,
+    surge_threshold_source: str = "historical_train_cal_p85",
+) -> Dict[str, Any]:
+    """Summarize empirical coverage and interval widths for time-varying conformal intervals."""
+    y_arr = np.asarray(y_true, dtype=float)
+    pred_arr = np.asarray(y_pred, dtype=float)
+    q_arr = np.asarray(halfwidths, dtype=float)
+    lower = pred_arr - q_arr
+    upper = pred_arr + q_arr
+    in_interval = (y_arr >= lower) & (y_arr <= upper)
+    widths = 2.0 * q_arr
+    surge_mask = y_arr >= float(surge_threshold)
+    normal_mask = ~surge_mask
+    return {
+        "nominal_coverage_pct": round((1.0 - alpha) * 100.0, 1),
+        "overall_test_coverage_pct": round(float(100.0 * np.mean(in_interval)), 2) if len(y_arr) else None,
+        "normal_demand_coverage_pct": round(float(100.0 * np.mean(in_interval[normal_mask])), 2) if np.any(normal_mask) else None,
+        "peak_surge_coverage_pct": round(float(100.0 * np.mean(in_interval[surge_mask])), 2) if np.any(surge_mask) else None,
+        "mean_interval_width": round(float(np.mean(widths)), 2) if len(widths) else None,
+        "max_interval_width": round(float(np.max(widths)), 2) if len(widths) else None,
+        "surge_threshold": round(float(surge_threshold), 2),
+        "surge_threshold_source": surge_threshold_source,
+        "n_test": int(len(y_arr)),
+        "n_normal": int(np.sum(normal_mask)),
+        "n_surge": int(np.sum(surge_mask)),
+        "lower_bounds": lower,
+        "upper_bounds": upper,
+        "halfwidths": q_arr,
+        "covered_flags": in_interval,
+    }
+
+
+def run_sequential_conformal_methods(
+    y_cal: np.ndarray,
+    pred_cal: np.ndarray,
+    vol_cal: np.ndarray,
+    y_test: np.ndarray,
+    pred_test: np.ndarray,
+    vol_test: np.ndarray,
+    surge_threshold: float,
+    alpha: float = ACI_CONFIG["alpha"],
+    gamma: float = ACI_CONFIG["gamma"],
+    alpha_min: float = ACI_CONFIG["alpha_min"],
+    alpha_max: float = ACI_CONFIG["alpha_max"],
+    rolling_window: Optional[int] = None,
+    surge_threshold_source: str = "historical_train_cal_p85",
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Compare five strictly causal conformal interval methods on identical calibration and test predictions:
+    1. static_split: Fixed order-statistic halfwidth from initial calibration split.
+    2. normalized_conformal: Causal volatility-scaled split conformal using prior-day rolling std.
+    3. rolling_recalibration: Sequential sliding calibration buffer updated strictly after each test day.
+    4. aci: Adaptive Conformal Inference updating alpha_t causally on fixed calibration residuals.
+    5. aci_rolling_hybrid: Heuristic hybrid combining ACI alpha_t updates with a rolling residual buffer.
+    """
+    y_cal_arr = np.asarray(y_cal, dtype=float)
+    pred_cal_arr = np.asarray(pred_cal, dtype=float)
+    vol_cal_arr = np.clip(np.asarray(vol_cal, dtype=float), 1.0, None)
+    y_test_arr = np.asarray(y_test, dtype=float)
+    pred_test_arr = np.asarray(pred_test, dtype=float)
+    vol_test_arr = np.clip(np.asarray(vol_test, dtype=float), 1.0, None)
+
+    cal_abs = np.abs(y_cal_arr - pred_cal_arr)
+    n_test = len(y_test_arr)
+    buf_len = rolling_window if rolling_window is not None else len(cal_abs)
+
+    # 1. Static Split Conformal
+    q_static, _ = compute_split_conformal_quantile(cal_abs, alpha=alpha)
+    qs_static = np.full(n_test, q_static, dtype=float)
+
+    # 2. Causal Normalized Conformal
+    q_norm, _ = compute_split_conformal_quantile(cal_abs / vol_cal_arr, alpha=alpha)
+    qs_norm = q_norm * vol_test_arr
+
+    # 3. Rolling Sequential Recalibration (uses only past residuals < t)
+    roll_buffer: deque[float] = deque(cal_abs[-buf_len:].tolist(), maxlen=buf_len)
+    qs_rolling = np.zeros(n_test, dtype=float)
+    for t in range(n_test):
+        q_t, _ = compute_split_conformal_quantile(np.asarray(roll_buffer, dtype=float), alpha=alpha)
+        qs_rolling[t] = q_t
+        roll_buffer.append(abs(float(y_test_arr[t] - pred_test_arr[t])))
+
+    # 4. Pure Adaptive Conformal Inference (ACI on fixed initial calibration pool)
+    alpha_t = float(alpha)
+    qs_aci = np.zeros(n_test, dtype=float)
+    aci_alphas: List[float] = []
+    for t in range(n_test):
+        aci_alphas.append(round(alpha_t, 4))
+        q_t, _ = compute_split_conformal_quantile(cal_abs, alpha=alpha_t)
+        qs_aci[t] = q_t
+        err_t = 1.0 if abs(float(y_test_arr[t] - pred_test_arr[t])) > q_t else 0.0
+        alpha_t = aci_step_alpha(alpha_t, err_t, target_alpha=alpha, gamma=gamma, alpha_min=alpha_min, alpha_max=alpha_max)
+
+    # 5. Hybrid ACI + Rolling Calibration (heuristic; no standard fixed-pool ACI guarantees)
+    alpha_h = float(alpha)
+    hyb_buffer: deque[float] = deque(cal_abs[-buf_len:].tolist(), maxlen=buf_len)
+    qs_hybrid = np.zeros(n_test, dtype=float)
+    hyb_alphas: List[float] = []
+    for t in range(n_test):
+        hyb_alphas.append(round(alpha_h, 4))
+        q_t, _ = compute_split_conformal_quantile(np.asarray(hyb_buffer, dtype=float), alpha=alpha_h)
+        qs_hybrid[t] = q_t
+        res_t = abs(float(y_test_arr[t] - pred_test_arr[t]))
+        err_t = 1.0 if res_t > q_t else 0.0
+        alpha_h = aci_step_alpha(alpha_h, err_t, target_alpha=alpha, gamma=gamma, alpha_min=alpha_min, alpha_max=alpha_max)
+        hyb_buffer.append(res_t)
+
+    method_halfwidths = {
+        "static_split": (qs_static, None),
+        "normalized_conformal": (qs_norm, None),
+        "rolling_recalibration": (qs_rolling, None),
+        "aci": (qs_aci, aci_alphas),
+        "aci_rolling_hybrid": (qs_hybrid, hyb_alphas),
+    }
+
+    results: Dict[str, Dict[str, Any]] = {}
+    for method_name, (hw_arr, alpha_trace) in method_halfwidths.items():
+        summary = summarize_conformal_sequence(
+            y_true=y_test_arr,
+            y_pred=pred_test_arr,
+            halfwidths=hw_arr,
+            surge_threshold=surge_threshold,
+            alpha=alpha,
+            surge_threshold_source=surge_threshold_source,
+        )
+        if alpha_trace is not None:
+            summary["alpha_trace"] = alpha_trace
+            summary["final_alpha"] = round(float(alpha_t if method_name == "aci" else alpha_h), 4)
+        results[method_name] = summary
+    return results
 
 try:
     from db.postgres import load_census_dataset
@@ -143,18 +413,12 @@ class DemandForecaster:
             if alt_path.exists():
                 self.census_csv = alt_path
 
-        # Core ML Models
-        self.model_arrivals = RandomForestRegressor(
-            n_estimators=100, max_depth=6, min_samples_split=4, min_samples_leaf=2, random_state=self.random_state
-        )
-        self.model_admissions = RandomForestRegressor(
-            n_estimators=100, max_depth=6, min_samples_split=4, min_samples_leaf=2, random_state=self.random_state
-        )
-        self.model_icu = RandomForestRegressor(
-            n_estimators=100, max_depth=6, min_samples_split=4, min_samples_leaf=2, random_state=self.random_state
-        )
-        self.model_occupancy = Ridge(alpha=1.0)
-        self.model_arrivals_ridge = Ridge(alpha=1.0)
+        # Core ML Models (unified configurations shared with validation/backtest)
+        self.model_arrivals = build_rf_model(self.random_state)
+        self.model_admissions = build_rf_model(self.random_state)
+        self.model_icu = build_rf_model(self.random_state)
+        self.model_occupancy = build_ridge_model(self.random_state)
+        self.model_arrivals_ridge = build_ridge_model(self.random_state)
 
         # Operational state
         self.is_trained: bool = False
@@ -166,7 +430,8 @@ class DemandForecaster:
         self._cal_q05: float = -22.38
         self._cal_q95: float = 20.14
         self._cal_interval_width: float = 42.52
-        self._conformal_q: float = 22.0
+        self._conformal_q: float = 24.97
+        self._conformal_q_ridge: float = 30.15
         self.backtest_results: Dict[str, Any] = {}
         self.target_taxonomy = TARGET_TAXONOMY
 
@@ -209,6 +474,15 @@ class DemandForecaster:
         # 3. Strict non-leaky rolling windows: rolling over shift(1)
         df["rolling_3_arrivals"] = df["emergency_arrivals"].shift(1).rolling(3, min_periods=1).mean()
         df["rolling_7_arrivals"] = df["emergency_arrivals"].shift(1).rolling(7, min_periods=1).mean()
+        df["causal_vol_7"] = (
+            df["emergency_arrivals"]
+            .shift(1)
+            .rolling(ACI_CONFIG["causal_vol_window"], min_periods=2)
+            .std()
+            .ffill()
+            .fillna(1.0)
+            .clip(lower=1.0)
+        )
 
         # 4. Contextual operational signals
         staff_base = df["staff_available"] if "staff_available" in df.columns else 140
@@ -286,23 +560,27 @@ class DemandForecaster:
         self.model_arrivals_ridge.fit(X_train, y_train_arr)
 
         # -------------------------------------------------------------
-        # CALIBRATION PERIOD: Calibrate prediction interval quantiles
+        # CALIBRATION PERIOD: Calibrate prediction interval quantiles per model
         # -------------------------------------------------------------
         pred_cal_arr = self.model_arrivals.predict(X_cal)
+        pred_cal_ridge = self.model_arrivals_ridge.predict(X_cal)
         cal_residuals = y_cal_arr.values - pred_cal_arr
-        self._cal_residuals_std = float(np.std(cal_residuals))
-        # 90% empirical quantiles (5th and 95th percentiles of calibration residuals)
+        cal_residuals_ridge = y_cal_arr.values - pred_cal_ridge
+        self._test_residuals_std_cal = float(np.std(cal_residuals))
+        self._cal_residuals_std = self._test_residuals_std_cal
+        # 90% empirical quantiles (5th and 95th percentiles of RF calibration residuals)
         self._cal_q05 = float(np.percentile(cal_residuals, 5))
         self._cal_q95 = float(np.percentile(cal_residuals, 95))
         self._cal_interval_width = float(self._cal_q95 - self._cal_q05)
 
-        # Split Conformal Prediction Nonconformity Score with finite-sample correction
-        # alpha = 0.10 (nominal 90% confidence)
+        # Split Conformal Prediction using finite-sample order statistic (alpha = 0.10 -> 90% nominal)
+        # Calibrated independently for Random Forest and Ridge strictly on calibration residuals
         n_c = len(cal_residuals)
         alpha = 0.10
-        conformal_level = min(1.0, np.ceil((n_c + 1) * (1 - alpha)) / n_c)
-        abs_residuals = np.abs(cal_residuals)
-        self._conformal_q = float(np.quantile(abs_residuals, min(1.0, conformal_level)))
+        self._conformal_q, rf_conformal_k = compute_split_conformal_quantile(np.abs(cal_residuals), alpha=alpha)
+        self._conformal_q_ridge, ridge_conformal_k = compute_split_conformal_quantile(
+            np.abs(cal_residuals_ridge), alpha=alpha
+        )
 
         # -------------------------------------------------------------
         # UNTOUCHED HELD-OUT TEST PERIOD: Final model evaluation
@@ -319,7 +597,12 @@ class DemandForecaster:
         # Test evaluation metrics for Random Forest
         mae_arr = float(mean_absolute_error(y_test_arr, pred_arr))
         rmse_arr = float(np.sqrt(mean_squared_error(y_test_arr, pred_arr)))
-        wape_arr = float(100.0 * np.sum(np.abs(residuals_arr)) / max(1e-6, np.sum(y_test_arr)))
+        mape_arr = compute_mape(y_test_arr.values, pred_arr)
+
+        wape_arr = float(
+            100.0 * np.sum(np.abs(residuals_arr)) /
+            max(1e-6, np.sum(y_test_arr))
+        )
         r2_arr = float(r2_score(y_test_arr, pred_arr))
         bias_arr = float(np.mean(pred_arr - y_test_arr.values))
 
@@ -329,34 +612,87 @@ class DemandForecaster:
         test_in_interval = (y_test_arr.values >= test_lower_bound) & (y_test_arr.values <= test_upper_bound)
         observed_coverage_pct = float(100.0 * np.mean(test_in_interval))
 
-        # Conformal prediction interval coverage
-        conf_lower = pred_arr - self._conformal_q
-        conf_upper = pred_arr + self._conformal_q
-        conf_in_interval = (y_test_arr.values >= conf_lower) & (y_test_arr.values <= conf_upper)
-        conformal_coverage_pct = float(100.0 * np.mean(conf_in_interval))
+        # Conformal prediction interval coverage evaluated independently per model on untouched test split
+        rf_conformal_eval = evaluate_conformal_interval(y_test_arr.values, pred_arr, self._conformal_q, alpha=alpha)
+        ridge_conformal_eval = evaluate_conformal_interval(y_test_arr.values, pred_ridge, self._conformal_q_ridge, alpha=alpha)
+        conformal_coverage_pct = float(rf_conformal_eval["overall_test_coverage_pct"])
+
+        # Causal sequential conformal comparison using historical (train + cal) 85th percentile surge threshold
+        hist_surge_threshold = float(np.percentile(np.concatenate([y_train_arr.values, y_cal_arr.values]), 85))
+        rf_seq_comp = run_sequential_conformal_methods(
+            y_cal=y_cal_arr.values,
+            pred_cal=pred_cal_arr,
+            vol_cal=cal_df["causal_vol_7"].values,
+            y_test=y_test_arr.values,
+            pred_test=pred_arr,
+            vol_test=test_df["causal_vol_7"].values,
+            surge_threshold=hist_surge_threshold,
+            alpha=ACI_CONFIG["alpha"],
+            gamma=ACI_CONFIG["gamma"],
+            alpha_min=ACI_CONFIG["alpha_min"],
+            alpha_max=ACI_CONFIG["alpha_max"],
+            rolling_window=len(cal_df),
+        )
+        ridge_seq_comp = run_sequential_conformal_methods(
+            y_cal=y_cal_arr.values,
+            pred_cal=pred_cal_ridge,
+            vol_cal=cal_df["causal_vol_7"].values,
+            y_test=y_test_arr.values,
+            pred_test=pred_ridge,
+            vol_test=test_df["causal_vol_7"].values,
+            surge_threshold=hist_surge_threshold,
+            alpha=ACI_CONFIG["alpha"],
+            gamma=ACI_CONFIG["gamma"],
+            alpha_min=ACI_CONFIG["alpha_min"],
+            alpha_max=ACI_CONFIG["alpha_max"],
+            rolling_window=len(cal_df),
+        )
+        self._adaptive_conformal_summary = {
+            "historical_surge_threshold": round(hist_surge_threshold, 2),
+            "aci_config": ACI_CONFIG,
+            "random_forest": {
+                m_name: {
+                    k: v
+                    for k, v in m_res.items()
+                    if k not in ("lower_bounds", "upper_bounds", "halfwidths", "covered_flags", "alpha_trace")
+                }
+                for m_name, m_res in rf_seq_comp.items()
+            },
+            "ridge": {
+                m_name: {
+                    k: v
+                    for k, v in m_res.items()
+                    if k not in ("lower_bounds", "upper_bounds", "halfwidths", "covered_flags", "alpha_trace")
+                }
+                for m_name, m_res in ridge_seq_comp.items()
+            },
+        }
 
         # Benchmarks: Persistence (t-1), Seasonal-Naive (t-7), Ridge, Random Forest on emergency arrivals
         pers_pred = test_df["lag_1_arrivals"].values
         pers_mae = float(mean_absolute_error(y_test_arr, pers_pred))
         pers_rmse = float(np.sqrt(mean_squared_error(y_test_arr, pers_pred)))
+        pers_mape = compute_mape(y_test_arr.values, pers_pred)
         pers_wape = float(100.0 * np.sum(np.abs(y_test_arr - pers_pred)) / max(1e-6, np.sum(y_test_arr)))
 
         snaive_pred = test_df["lag_7_arrivals"].values
         snaive_mae = float(mean_absolute_error(y_test_arr, snaive_pred))
         snaive_rmse = float(np.sqrt(mean_squared_error(y_test_arr, snaive_pred)))
+        snaive_mape = compute_mape(y_test_arr.values, snaive_pred)
         snaive_wape = float(100.0 * np.sum(np.abs(y_test_arr - snaive_pred)) / max(1e-6, np.sum(y_test_arr)))
 
         ridge_mae = float(mean_absolute_error(y_test_arr, pred_ridge))
         ridge_rmse = float(np.sqrt(mean_squared_error(y_test_arr, pred_ridge)))
+        ridge_mape = compute_mape(y_test_arr.values, pred_ridge)
         ridge_wape = float(100.0 * np.sum(np.abs(y_test_arr - pred_ridge)) / max(1e-6, np.sum(y_test_arr)))
         ridge_bias = float(np.mean(pred_ridge - y_test_arr.values))
 
         # Benchmarks table
         self.benchmarks_df = pd.DataFrame([
-            {"Model": "Persistence (t-1)", "MAE": round(pers_mae, 2), "RMSE": round(pers_rmse, 2), "WAPE (%)": round(pers_wape, 2), "Type": "Baseline"},
-            {"Model": "Seasonal Naive (t-7)", "MAE": round(snaive_mae, 2), "RMSE": round(snaive_rmse, 2), "WAPE (%)": round(snaive_wape, 2), "Type": "Baseline"},
-            {"Model": "Ridge Regression", "MAE": round(ridge_mae, 2), "RMSE": round(ridge_rmse, 2), "WAPE (%)": round(ridge_wape, 2), "Type": "Linear Baseline"},
-            {"Model": "Random Forest (VitalOptima)", "MAE": round(mae_arr, 2), "RMSE": round(rmse_arr, 2), "WAPE (%)": round(wape_arr, 2), "Type": "Selected ML Model"}
+            {"Model": "Persistence (t-1)", "MAE": round(pers_mae, 2), "RMSE": round(pers_rmse, 2), "MAPE (%)": _round_opt(pers_mape), "WAPE (%)": round(pers_wape, 2), "Type": "Baseline"},
+            {"Model": "Seasonal Naive (t-7)", "MAE": round(snaive_mae, 2), "RMSE": round(snaive_rmse, 2), "MAPE (%)": _round_opt(snaive_mape), "WAPE (%)": round(snaive_wape, 2), "Type": "Baseline"},
+            {"Model": "Ridge Regression", "MAE": round(ridge_mae, 2), "RMSE": round(ridge_rmse, 2), "MAPE (%)": _round_opt(ridge_mape), "WAPE (%)": round(ridge_wape, 2), "Type": "Linear Baseline"},
+            {"Model": "Random Forest (VitalOptima)", "MAE": round(mae_arr, 2), "RMSE": round(rmse_arr, 2), "MAPE (%)": _round_opt(mape_arr), "WAPE (%)": round(wape_arr, 2), "Type": "Selected ML Model"}
         ])
 
         # Feature importances
@@ -391,12 +727,31 @@ class DemandForecaster:
             "mae": round(mae_arr, 2),
             "r2": round(r2_arr, 3),
             "rmse": round(rmse_arr, 2),
+            "mape_pct": _round_opt(mape_arr),
             "wape_pct": round(wape_arr, 2),
             "forecast_bias": round(bias_arr, 2),
             "nominal_coverage_pct": 90.0,
             "observed_test_coverage_pct": round(observed_coverage_pct, 1),
             "conformal_test_coverage_pct": round(conformal_coverage_pct, 1),
             "conformal_interval_halfwidth": round(self._conformal_q, 2),
+            "conformal_by_model": {
+                "random_forest": {
+                    **{k: v for k, v in rf_conformal_eval.items() if k not in ("lower_bounds", "upper_bounds")},
+                    "calibration_size": int(n_c),
+                    "order_statistic_index_1based": int(rf_conformal_k),
+                },
+                "ridge": {
+                    **{k: v for k, v in ridge_conformal_eval.items() if k not in ("lower_bounds", "upper_bounds")},
+                    "calibration_size": int(n_c),
+                    "order_statistic_index_1based": int(ridge_conformal_k),
+                },
+            },
+            "model_configurations": {
+                "ridge": RIDGE_CONFIG,
+                "random_forest": RF_CONFIG,
+                "aci": ACI_CONFIG,
+            },
+            "adaptive_conformal_comparison": self._adaptive_conformal_summary,
             "cal_q05": round(self._cal_q05, 2),
             "cal_q95": round(self._cal_q95, 2),
             "cal_interval_width": round(self._cal_interval_width, 2),
@@ -405,10 +760,10 @@ class DemandForecaster:
             "avg_daily_admissions": round(float(raw_df["admissions"].mean()), 1),
             "feature_cols": feature_cols,
             "architectures_compared": {
-                "ridge": {"mae": round(ridge_mae, 2), "rmse": round(ridge_rmse, 2), "wape": round(ridge_wape, 2), "bias": round(ridge_bias, 2)},
-                "random_forest": {"mae": round(mae_arr, 2), "rmse": round(rmse_arr, 2), "wape": round(wape_arr, 2), "bias": round(bias_arr, 2)},
-                "persistence": {"mae": round(pers_mae, 2), "rmse": round(pers_rmse, 2), "wape": round(pers_wape, 2)},
-                "seasonal_naive": {"mae": round(snaive_mae, 2), "rmse": round(snaive_rmse, 2), "wape": round(snaive_wape, 2)}
+                "ridge": {"mae": round(ridge_mae, 2), "rmse": round(ridge_rmse, 2), "mape": _round_opt(ridge_mape), "wape": round(ridge_wape, 2), "bias": round(ridge_bias, 2)},
+                "random_forest": {"mae": round(mae_arr, 2), "rmse": round(rmse_arr, 2), "mape": _round_opt(mape_arr), "wape": round(wape_arr, 2), "bias": round(bias_arr, 2)},
+                "persistence": {"mae": round(pers_mae, 2), "rmse": round(pers_rmse, 2), "mape": _round_opt(pers_mape), "wape": round(pers_wape, 2)},
+                "seasonal_naive": {"mae": round(snaive_mae, 2), "rmse": round(snaive_rmse, 2), "mape": _round_opt(snaive_mape), "wape": round(snaive_wape, 2)}
             }
         }
 
@@ -436,6 +791,8 @@ class DemandForecaster:
 
         fold_records = []
         all_models = ["Persistence", "Seasonal_Naive", "Ridge", "Random_Forest"]
+        pooled_actuals: List[float] = []
+        pooled_preds: Dict[str, List[float]] = {m: [] for m in all_models}
 
         for fold_idx in range(n_splits):
             cutoff = min_train + (fold_idx * step)
@@ -450,13 +807,14 @@ class DemandForecaster:
 
             X_te = test_fold[feature_cols]
             y_te = test_fold["emergency_arrivals"]
+            pooled_actuals.extend(y_te.values.tolist())
 
-            # Train models strictly up to cutoff
-            rf = RandomForestRegressor(n_estimators=50, max_depth=6, random_state=self.random_state)
+            # Train models strictly up to cutoff using unified configurations
+            rf = build_rf_model(self.random_state)
             rf.fit(X_tr, y_tr)
             pred_rf = rf.predict(X_te)
 
-            rg = Ridge(alpha=1.0)
+            rg = build_ridge_model(self.random_state)
             rg.fit(X_tr, y_tr)
             pred_rg = rg.predict(X_te)
 
@@ -472,8 +830,10 @@ class DemandForecaster:
 
             for m_name in all_models:
                 m_pred = preds[m_name]
+                pooled_preds[m_name].extend(np.asarray(m_pred, dtype=float).tolist())
                 mae = float(mean_absolute_error(y_te, m_pred))
                 rmse = float(np.sqrt(mean_squared_error(y_te, m_pred)))
+                mape = compute_mape(y_te.values, m_pred)
                 wape = float(100.0 * np.sum(np.abs(y_te - m_pred)) / max(1e-6, np.sum(y_te)))
                 bias = float(np.mean(m_pred - y_te.values))
 
@@ -486,6 +846,7 @@ class DemandForecaster:
                     "model": m_name,
                     "mae": round(mae, 2),
                     "rmse": round(rmse, 2),
+                    "mape": _round_opt(mape),
                     "wape": round(wape, 2),
                     "bias": round(bias, 2)
                 })
@@ -499,6 +860,22 @@ class DemandForecaster:
         }).round(2)
         agg_grouped.columns = [f"{c[0]}_{c[1]}" for c in agg_grouped.columns]
         agg_summary = agg_grouped.to_dict(orient="index")
+
+        pooled_actual_arr = np.asarray(pooled_actuals, dtype=float)
+        eligible_obs = int(np.sum(pooled_actual_arr != 0))
+        for m_name in all_models:
+            if m_name not in agg_summary:
+                continue
+            m_fold_mapes = fold_df[fold_df["model"] == m_name]["mape"].dropna()
+            pooled_mape_val = compute_mape(pooled_actual_arr, pooled_preds[m_name])
+            agg_summary[m_name]["mape_fold_mean"] = (
+                round(float(m_fold_mapes.mean()), 2) if not m_fold_mapes.empty else None
+            )
+            agg_summary[m_name]["mape_fold_std"] = (
+                round(float(m_fold_mapes.std()), 2) if len(m_fold_mapes) > 1 else (0.0 if len(m_fold_mapes) == 1 else None)
+            )
+            agg_summary[m_name]["mape_pooled"] = _round_opt(pooled_mape_val)
+            agg_summary[m_name]["mape_eligible_observations"] = eligible_obs
 
         return {
             "n_folds": n_splits,
@@ -544,10 +921,11 @@ class DemandForecaster:
                 "random_seed": self.random_state,
                 "split_ratio": {"train": 0.70, "calibration": 0.15, "test": 0.15},
                 "models": {
-                    "random_forest": {"n_estimators": 100, "max_depth": 6, "min_samples_split": 4},
-                    "ridge": {"alpha": 1.0}
+                    "random_forest": RF_CONFIG,
+                    "ridge": RIDGE_CONFIG,
                 },
                 "conformal_alpha": 0.10,
+                "conformal_method": "finite_sample_order_statistic",
                 "backtest_folds": 5,
                 "backtest_horizon": 7
             }
@@ -565,7 +943,9 @@ class DemandForecaster:
                 "lower_bound_90_emp": np.round(pred_rf + self._cal_q05, 2),
                 "upper_bound_90_emp": np.round(pred_rf + self._cal_q95, 2),
                 "lower_bound_90_conf": np.round(pred_rf - self._conformal_q, 2),
-                "upper_bound_90_conf": np.round(pred_rf + self._conformal_q, 2)
+                "upper_bound_90_conf": np.round(pred_rf + self._conformal_q, 2),
+                "lower_bound_90_conf_ridge": np.round(pred_ridge - self._conformal_q_ridge, 2),
+                "upper_bound_90_conf_ridge": np.round(pred_ridge + self._conformal_q_ridge, 2),
             })
             preds_df.to_csv(eval_dir / "predictions.csv", index=False)
             preds_df.to_csv(ml_out_dir / "test_predictions.csv", index=False)
@@ -589,9 +969,12 @@ class DemandForecaster:
                     "test_coverage_pct": self.metrics["observed_test_coverage_pct"]
                 },
                 "split_conformal_method": {
+                    "method": "finite_sample_order_statistic",
                     "conformal_quantile_halfwidth": self.metrics["conformal_interval_halfwidth"],
                     "full_width": round(self.metrics["conformal_interval_halfwidth"] * 2, 2),
-                    "test_coverage_pct": self.metrics["conformal_test_coverage_pct"]
+                    "test_coverage_pct": self.metrics["conformal_test_coverage_pct"],
+                    "by_model": self.metrics.get("conformal_by_model", {}),
+                    "adaptive_comparison_main_split": self.metrics.get("adaptive_conformal_comparison", {}),
                 },
                 "disclosure": "Observed test coverage reflects elevated variance during late-year unseasonal surge period."
             }
@@ -624,7 +1007,7 @@ class DemandForecaster:
         """
         Generates calibrated 24-hour hourly arrival demand profile derived from the
         daily emergency model forecast distributed via clinical diurnal harmonics.
-        Includes empirical prediction intervals calibrated to held-out test residuals.
+        Derives hourly uncertainty strictly from calibration-split residuals (never test residuals).
         """
         # Forecast forward daily emergency arrivals using the most recent feature row
         last_features = self._prepare_features(self._raw_df)[0].iloc[[-1]]
@@ -648,7 +1031,7 @@ class DemandForecaster:
         capacity_limit = [100] * len(hours)
         available_cap = [max(10, 150 - int(val * 0.9)) for val in hourly_pred]
 
-        hourly_sigma = self._test_residuals_std * 0.18
+        hourly_sigma = self._cal_residuals_std * 0.18
         lower_bounds = [max(0, int(round(v - 1.645 * hourly_sigma))) for v in hourly_pred]
         upper_bounds = [int(round(v + 1.645 * hourly_sigma)) for v in hourly_pred]
 
@@ -676,6 +1059,7 @@ class DemandForecaster:
             "max_shortfall": max(0, int(peak_val - df["Emergency_Capacity"].iloc[0])),
             "mae": self.metrics["mae"],
             "rmse": self.metrics["rmse"],
+            "mape": self.metrics["mape_pct"],
             "wape": self.metrics["wape_pct"],
             "model_architecture": "Random Forest Regressor (100 trees, max_depth=6)",
             "forecast_nature": "Illustrative hourly demand distribution derived from the daily forecast using circadian diurnal harmonics.",
@@ -683,7 +1067,9 @@ class DemandForecaster:
             "nominal_coverage_pct": self.metrics.get("nominal_coverage_pct", 90.0),
             "observed_test_coverage_pct": self.metrics.get("observed_test_coverage_pct", 70.9),
             "conformal_test_coverage_pct": self.metrics.get("conformal_test_coverage_pct", 74.5),
-            "calibration_interval_width": self.metrics.get("cal_interval_width", 42.52)
+            "calibration_interval_width": self.metrics.get("cal_interval_width", 42.52),
+            "uncertainty_source": "calibration_residuals_std",
+            "calibration_residuals_std": round(self._cal_residuals_std, 2),
         }
         return df, metrics
 
