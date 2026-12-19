@@ -139,86 +139,192 @@ def get_custom_css(theme="Light Mode"):
         max-width: 100% !important;
     }
 
-    /* Streamlit Sidebar custom styling */
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #071426 0%, #0A192F 100%) !important;
-        border-right: 1px solid #1E293B;
+    /* Streamlit Sidebar custom styling — Deep Navy Slate (#0F172A) + Soft Royal Blue (#2563EB) Glass Pills */
+    [data-testid="stSidebar"],
+    [data-testid="stSidebar"] > div:first-child {
+        background:
+            radial-gradient(260px circle at 18% 8%, rgba(37, 99, 235, 0.16), transparent 72%),
+            linear-gradient(180deg, #0F172A 0%, #111C33 100%) !important;
+        border-right: 1px solid rgba(51, 65, 85, 0.65) !important;
+        box-shadow: 6px 0 28px rgba(15, 23, 42, 0.22) !important;
+    }
+
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
+        height: auto !important;
+        min-height: 0 !important;
+        padding: 0.5rem 0.65rem 0.05rem 0.65rem !important;
+        margin-bottom: 0 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button {
+        color: #CBD5E1 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] button:hover {
+        color: #FFFFFF !important;
+        background: rgba(255, 255, 255, 0.08) !important;
+    }
+
+    [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+        padding: 0.15rem 0.78rem 1rem 0.78rem !important;
+    }
+
+    [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+        padding: 0.1rem 0.78rem 1rem 0.78rem !important;
     }
 
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
     [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] span,
     [data-testid="stSidebar"] label span {
-        color: #94A3B8 !important;
+        color: #CBD5E1 !important;
     }
 
-    [data-testid="stSidebar"] .brand-title,
-    [data-testid="stSidebar"] .brand-title * {
+    [data-testid="stSidebar"] .brand-title {
+        color: #F8FAFC !important;
+    }
+
+    [data-testid="stSidebar"] .brand-logo-mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.55rem;
+        line-height: 1;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+    }
+
+    [data-testid="stSidebar"] .brand-optima {
+        background: linear-gradient(135deg, #60A5FA 0%, #93C5FD 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+
+    [data-testid="stSidebar"] .sidebar-user-card {
+        background: rgba(30, 41, 59, 0.72);
+        backdrop-filter: blur(16px) saturate(160%);
+        -webkit-backdrop-filter: blur(16px) saturate(160%);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 13px;
+        padding: 0.7rem 0.85rem;
+        margin-bottom: 0.85rem;
+        box-shadow: 0 6px 18px rgba(2, 6, 23, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    [data-testid="stSidebar"] .sidebar-user-card:hover {
+        transform: translateY(-1px);
+        border-color: rgba(59, 130, 246, 0.45);
+        box-shadow: 0 8px 22px rgba(37, 99, 235, 0.18);
+    }
+
+    .sidebar-nav-section {
+        font-size: 0.66rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #94A3B8;
+        padding: 0.1rem 0.35rem 0.25rem 0.35rem;
+    }
+
+    /* Sidebar Glass Navigation Menu Buttons Container */
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] {
+        gap: 0.28rem !important;
+    }
+
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button {
+        width: 100% !important;
+        min-height: 39px !important;
+        height: auto !important;
+        padding: 0.48rem 0.82rem !important;
+        border-radius: 11px !important;
+        display: flex !important;
+        justify-content: flex-start !important;
+        align-items: center !important;
+        text-align: left !important;
+        transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button > div {
+        display: flex !important;
+        justify-content: flex-start !important;
+        align-items: center !important;
+        width: 100% !important;
+    }
+
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button p {
+        font-size: 0.835rem !important;
+        line-height: 1.25 !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        margin: 0 !important;
+        text-align: left !important;
+    }
+
+    /* Inactive Menu Options — Subtle Frosted Slate Glass Pills */
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"],
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"] {
+        background: rgba(30, 41, 59, 0.48) !important;
+        backdrop-filter: blur(12px) saturate(150%) !important;
+        -webkit-backdrop-filter: blur(12px) saturate(150%) !important;
+        border: 1px solid rgba(148, 163, 184, 0.14) !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"] p,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"] p {
+        color: #CBD5E1 !important;
+        font-weight: 600 !important;
+    }
+
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"]:hover,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"]:hover {
+        background: rgba(37, 99, 235, 0.18) !important;
+        border-color: rgba(96, 165, 250, 0.36) !important;
+        box-shadow: 0 4px 14px rgba(37, 99, 235, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+        transform: translateX(3px) !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"]:hover p,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"]:hover p {
         color: #FFFFFF !important;
     }
 
-    /* Sidebar Radio Navigation Pill styling */
-    [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {
-        gap: 0.35rem !important;
-        display: flex !important;
-        flex-direction: column !important;
+    /* Active Selected Indicator Bar — Soft Royal Blue (#2563EB) Glass Pill */
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"],
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"] {
+        background: linear-gradient(135deg, rgba(37, 99, 235, 0.88) 0%, rgba(59, 130, 246, 0.72) 100%) !important;
+        backdrop-filter: blur(18px) saturate(165%) !important;
+        -webkit-backdrop-filter: blur(18px) saturate(165%) !important;
+        border: 1px solid rgba(147, 197, 253, 0.45) !important;
+        box-shadow: inset 3px 0 0 #93C5FD, 0 8px 20px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+        transform: translateX(0) !important;
     }
-
-    [data-testid="stSidebar"] [data-testid="stRadio"] label {
-        background: transparent !important;
-        padding: 0.65rem 1rem !important;
-        border-radius: 10px !important;
-        margin: 0 !important;
-        width: 100% !important;
-        cursor: pointer !important;
-        transition: all 0.2s ease !important;
-        border: 1px solid transparent !important;
-        display: flex !important;
-        align-items: center !important;
-    }
-
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
-        background: rgba(30, 41, 59, 0.6) !important;
-    }
-
-    /* Hide radio group header */
-    [data-testid="stSidebar"] [data-testid="stRadio"] > label {
-        display: none !important;
-    }
-
-    /* Hide the radio circle button and marks completely */
-    [data-testid="stSidebar"] [data-baseweb="radio"] > div:first-child,
-    [data-testid="stSidebar"] [data-testid="stRadio"] label > div:first-child,
-    [data-testid="stSidebar"] [data-testid="stRadio"] label div[class*="ex0avrt0"],
-    [data-testid="stSidebar"] [data-testid="stRadio"] label div[class*="ex0avrt1"],
-    [data-testid="stSidebar"] [data-testid="stRadio"] label div[class*="ex0avrt2"] {
-        display: none !important;
-        width: 0 !important;
-        height: 0 !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        opacity: 0 !important;
-        visibility: hidden !important;
-    }
-
-    /* Inactive Radio text styling */
-    [data-testid="stSidebar"] [data-testid="stRadio"] label p {
-        color: #94A3B8 !important;
-        font-weight: 500 !important;
-        font-size: 0.9rem !important;
-        margin: 0 !important;
-    }
-
-    /* Active selected radio item - vibrant blue pill */
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked),
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input[aria-checked="true"]) {
-        background: #1E60F2 !important;
-        box-shadow: 0 4px 14px rgba(30, 96, 242, 0.45) !important;
-    }
-
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p,
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input[aria-checked="true"]) p {
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"] p,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"] p {
         color: #FFFFFF !important;
         font-weight: 700 !important;
+    }
+
+    /* Sidebar Sign Out Button — Frosted Slate Glass Pill */
+    [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_signout"] button {
+        background: rgba(30, 41, 59, 0.62) !important;
+        backdrop-filter: blur(12px) !important;
+        -webkit-backdrop-filter: blur(12px) !important;
+        border: 1px solid rgba(148, 163, 184, 0.22) !important;
+        border-radius: 11px !important;
+        min-height: 38px !important;
+        box-shadow: 0 2px 10px rgba(2, 6, 23, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+        transition: all 0.2s ease !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_signout"] button p {
+        color: #E2E8F0 !important;
+        font-weight: 600 !important;
+        font-size: 0.84rem !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_signout"] button:hover {
+        background: rgba(239, 68, 68, 0.22) !important;
+        border-color: rgba(248, 113, 113, 0.48) !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_signout"] button:hover p {
+        color: #FEE2E2 !important;
     }
 
     /* Before vs After Optimization styling */
@@ -930,23 +1036,28 @@ def get_custom_css(theme="Light Mode"):
 
     /* Sidebar Logo & Badge */
     .sidebar-brand {
-        padding: 0.75rem 0.5rem 1.5rem 0.5rem;
+        padding: 0.1rem 0.35rem 0.78rem 0.35rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        margin-bottom: 0.68rem;
     }
 
     .brand-title {
-        font-size: 1.35rem;
+        font-size: 1.3rem;
         font-weight: 800;
-        color: #FFFFFF;
+        color: #F8FAFC;
         display: flex;
         align-items: center;
         gap: 0.5rem;
-        letter-spacing: -0.02em;
+        letter-spacing: -0.025em;
     }
 
     .brand-sub {
-        font-size: 0.72rem;
+        font-size: 0.69rem;
         color: #94A3B8;
-        margin-top: 0.2rem;
+        font-weight: 500;
+        margin-top: 0.22rem;
+        padding-left: 0.05rem;
+        white-space: normal;
     }
 
     .sidebar-demo-card, .sidebar-live-card {
