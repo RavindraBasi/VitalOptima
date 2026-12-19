@@ -167,45 +167,203 @@ class Nurse:
     name: str
     home_department: str
     certified_departments: Tuple[str, ...]
+    role: str = "Registered Nurse"
+    is_available: bool = True
     is_float: bool = False
+    source_table: str = "staffing_roster"
+
+
+# Eligible nursing/ward-staff roles in VitalOptima's existing `staffing_roster` table.
+# Explicitly excludes `Doctor` (physician, 48h cap) and `Operating Room Staff` (surgical suites).
+ELIGIBLE_ROSTER_ROLE_MAP: Dict[Tuple[str, str], str] = {
+    ("ICU", "ICU Nurse"): "ICU",
+    ("Emergency Department", "Emergency Department Staff"): "Emergency",
+    ("General Ward", "General Ward Nurse"): "General Ward",
+}
+
+DEPT_DEFAULT_ROLE: Dict[str, str] = {
+    "ICU": "ICU Nurse",
+    "Emergency": "Emergency Department Staff",
+    "General Ward": "General Ward Nurse",
+}
+
+
+def load_staff_pool_from_db(
+    float_nurses: int = 0,
+    max_shifts_per_week: int = MAX_SHIFTS_PER_WEEK,
+) -> Tuple[List[Nurse], Dict[str, Any]]:
+    """
+    Retrieves available clinical nursing/ward staff from VitalOptima's existing
+    `staffing_roster` database table via `db.postgres.load_staffing_roster_dataset()`.
+
+    Note on existing schema:
+      `staffing_roster` stores shift-level aggregate headcounts
+      (`date, shift, department, staff_role, available_count, required_count,
+        maximum_permitted_working_hours, minimum_rest_hours_between_shifts`)
+      and does not contain individual employee rows (`staff_id`, `staff_name`,
+      `individual_availability`). Rather than creating a duplicate table or
+      fabricating personal names, eligible FTE slots are derived directly from
+      the table's nursing/ward-staff rows and documented in `metadata`.
+    """
+    try:
+        from db.postgres import load_staffing_roster_dataset
+        df_roster = load_staffing_roster_dataset()
+    except Exception:
+        df_roster = pd.DataFrame()
+
+    if df_roster.empty:
+        nurses = build_nurse_pool(staff_counts=DEFAULT_STAFF_COUNTS, float_nurses=float_nurses)
+        return nurses, {
+            "table_used": "default_fallback",
+            "records_loaded": 0,
+            "eligible_roles": list(DEPT_DEFAULT_ROLE.values()),
+            "excluded_roles": ["Doctor", "Operating Room Staff"],
+            "missing_fields": ["staff_id", "staff_name", "individual_availability"],
+            "max_working_hours": MAX_HOURS_PER_WEEK,
+            "min_rest_hours": MIN_REST_HOURS,
+            "department_counts": dict(DEFAULT_STAFF_COUNTS),
+        }
+
+    # Filter strictly to eligible nursing / ward-staff roles (exclude Doctor & OR Staff)
+    all_roles = sorted(df_roster["staff_role"].dropna().unique().tolist())
+    excluded_roles = [r for r in all_roles if r not in {k[1] for k in ELIGIBLE_ROSTER_ROLE_MAP}]
+
+    dept_counts: Dict[str, int] = {}
+    max_hours_seen: List[int] = []
+    min_rest_seen: List[int] = []
+
+    for (raw_dept, raw_role), target_dept in ELIGIBLE_ROSTER_ROLE_MAP.items():
+        sub = df_roster[(df_roster["department"] == raw_dept) & (df_roster["staff_role"] == raw_role)]
+        if sub.empty:
+            dept_counts[target_dept] = 0
+            continue
+        # Use up to 7-day window from staffing_roster to derive FTE pool size:
+        # ceil(total_available_shift_slots_over_7d / max_shifts_per_week)
+        dates_sorted = sorted(sub["date"].astype(str).unique())[:7]
+        sub_7d = sub[sub["date"].astype(str).isin(dates_sorted)]
+        total_avail_slots = int(sub_7d["available_count"].sum())
+        fte_count = max(1, int(math.ceil(total_avail_slots / max(1, max_shifts_per_week))))
+        dept_counts[target_dept] = fte_count
+
+        if "maximum_permitted_working_hours" in sub.columns:
+            max_hours_seen.append(int(sub["maximum_permitted_working_hours"].min()))
+        if "minimum_rest_hours_between_shifts" in sub.columns:
+            min_rest_seen.append(int(sub["minimum_rest_hours_between_shifts"].max()))
+
+    nurses = build_nurse_pool(staff_counts=dept_counts, float_nurses=float_nurses, source_table="staffing_roster")
+    metadata = {
+        "table_used": "staffing_roster",
+        "records_loaded": int(len(df_roster)),
+        "eligible_roles": [k[1] for k in ELIGIBLE_ROSTER_ROLE_MAP],
+        "excluded_roles": excluded_roles,
+        "missing_fields": ["staff_id", "staff_name", "individual_availability"],
+        "max_working_hours": min(max_hours_seen) if max_hours_seen else MAX_HOURS_PER_WEEK,
+        "min_rest_hours": max(min_rest_seen) if min_rest_seen else MIN_REST_HOURS,
+        "department_counts": dept_counts,
+        "total_eligible_staff": len(nurses),
+    }
+    return nurses, metadata
+
+
+def build_nurse_pool_from_records(staff_df: pd.DataFrame) -> List[Nurse]:
+    """
+    Builds a Nurse pool directly from individual staff records
+    (`staff_id`, `staff_name`, `department`, `role`/`designation`, `is_available`).
+    Filters out unavailable staff, duplicate IDs, and non-nursing/non-eligible roles.
+    """
+    seen_ids: set[str] = set()
+    nurses: List[Nurse] = []
+    dept_alias = {
+        "ICU": "ICU",
+        "Emergency": "Emergency",
+        "Emergency Department": "Emergency",
+        "General Ward": "General Ward",
+        "Internal Medicine": "General Ward",
+    }
+
+    for _, row in staff_df.iterrows():
+        sid = str(row.get("staff_id", "")).strip()
+        if not sid or sid in seen_ids:
+            continue
+        avail = row.get("is_available", True)
+        if isinstance(avail, str):
+            avail = avail.strip().lower() in ("true", "1", "yes", "available")
+        if not bool(avail):
+            continue
+
+        raw_dept = str(row.get("department", "")).strip()
+        dept = dept_alias.get(raw_dept)
+        if dept is None or dept not in DEPT_NURSE_RATIOS:
+            continue
+
+        role = str(row.get("role") or row.get("designation") or "").strip()
+        role_lower = role.lower()
+        # Exclude physicians / non-ward-nursing roles unless explicitly nursing/ED staff
+        if "doctor" in role_lower or "physician" in role_lower or "surgeon" in role_lower:
+            continue
+        if not role:
+            role = DEPT_DEFAULT_ROLE[dept]
+
+        seen_ids.add(sid)
+        nurses.append(
+            Nurse(
+                nurse_id=sid,
+                name=str(row.get("staff_name") or sid).strip(),
+                home_department=dept,
+                certified_departments=(dept,),
+                role=role,
+                is_available=True,
+                is_float=False,
+                source_table="staff_records",
+            )
+        )
+    return nurses
 
 
 def build_nurse_pool(
     staff_counts: Optional[Dict[str, int]] = None,
     float_nurses: int = 0,
+    source_table: str = "staffing_roster",
 ) -> List[Nurse]:
-    """Creates a deterministic, uniquely identified pool of nurses."""
+    """Creates a deterministic, uniquely identified pool of eligible nurses."""
     counts = dict(DEFAULT_STAFF_COUNTS)
     if staff_counts:
         for dept, val in staff_counts.items():
             counts[dept] = max(0, int(val))
 
-    prefix_map = {"ICU": "ICU", "Emergency": "ED", "General Ward": "GW"}
+    prefix_map = {"ICU": "SR-ICU", "Emergency": "SR-ED", "General Ward": "SR-GW"}
     all_depts = tuple(DEPT_NURSE_RATIOS.keys())
     nurses: List[Nurse] = []
 
     for dept in all_depts:
         cnt = counts.get(dept, 0)
         pref = prefix_map[dept]
+        role = DEPT_DEFAULT_ROLE[dept]
         for i in range(1, cnt + 1):
             nurses.append(
                 Nurse(
-                    nurse_id=f"{pref}-{i:02d}",
-                    name=f"{pref} Nurse {i:02d}",
+                    nurse_id=f"{pref}-{i:03d}",
+                    name=f"{role} #{i:03d}",
                     home_department=dept,
                     certified_departments=(dept,),
+                    role=role,
+                    is_available=True,
                     is_float=False,
+                    source_table=source_table,
                 )
             )
 
     for i in range(1, max(0, int(float_nurses)) + 1):
         nurses.append(
             Nurse(
-                nurse_id=f"FLT-{i:02d}",
-                name=f"Float Nurse {i:02d}",
+                nurse_id=f"SR-FLT-{i:03d}",
+                name=f"Float Nurse #{i:03d}",
                 home_department="Float Pool",
                 certified_departments=all_depts,
+                role="Float Nurse",
+                is_available=True,
                 is_float=True,
+                source_table=source_table,
             )
         )
 
@@ -238,7 +396,7 @@ def build_shift_requirements(
     base_census = shift_census or DEFAULT_SHIFT_CENSUS
     if start_date:
         dates = pd.date_range(start=pd.Timestamp(start_date), periods=num_days, freq="D")
-        day_labels = [d.strftime("%a %Y-%m-%d") for d in dates]
+        day_labels = [d.strftime("%b %d").replace(" 0", " ") for d in dates]
         dow_indices = [int(d.dayofweek) for d in dates]
     else:
         day_labels = [f"{DAY_NAMES[i % 7]} (D{i + 1})" for i in range(num_days)]
@@ -514,6 +672,9 @@ class NurseRosterOptimizer:
         require_full_coverage: bool = False,
         max_shifts_per_week: int = MAX_SHIFTS_PER_WEEK,
         max_consecutive_nights: int = MAX_CONSECUTIVE_NIGHTS,
+        nurses: Optional[List[Nurse]] = None,
+        staff_df: Optional[pd.DataFrame] = None,
+        use_db_staff: bool = True,
     ) -> Dict[str, Any]:
         """
         Builds and solves the CP-SAT nurse rostering problem.
@@ -524,7 +685,7 @@ class NurseRosterOptimizer:
           Phase 2: Lock shortfall at optimum, then balance workload and night equity.
 
         Args:
-            staff_counts: Nurses per department (defaults to DEFAULT_STAFF_COUNTS).
+            staff_counts: Optional nurses per department override (used for What-If).
             float_nurses: Cross-certified float nurses usable in any department.
             num_days: Scheduling horizon (default 7).
             start_date: Optional YYYY-MM-DD start date.
@@ -533,12 +694,34 @@ class NurseRosterOptimizer:
             require_full_coverage: If True, forbids shortfall slack (returns INFEASIBLE
                 if understaffed). If False, minimizes shortfall while strictly enforcing
                 all labor and safety constraints.
+            nurses: Optional explicit list of Nurse objects.
+            staff_df: Optional DataFrame of individual staff records.
+            use_db_staff: If True and no explicit pool/counts given, loads eligible
+                staff from VitalOptima's existing `staffing_roster` database table.
         """
         if not CPSAT_AVAILABLE or cp_model is None:
             raise RuntimeError("OR-Tools CP-SAT is required for nurse roster optimization.")
 
         t0 = time.perf_counter()
-        nurses = build_nurse_pool(staff_counts=staff_counts, float_nurses=float_nurses)
+        data_source_info: Dict[str, Any] = {}
+        if nurses is not None:
+            data_source_info = {"table_used": "explicit_nurse_pool", "total_eligible_staff": len(nurses)}
+        elif staff_df is not None:
+            nurses = build_nurse_pool_from_records(staff_df)
+            data_source_info = {"table_used": "staff_records", "total_eligible_staff": len(nurses)}
+        elif staff_counts is None and use_db_staff:
+            nurses, data_source_info = load_staff_pool_from_db(
+                float_nurses=float_nurses,
+                max_shifts_per_week=max_shifts_per_week,
+            )
+        else:
+            nurses = build_nurse_pool(staff_counts=staff_counts, float_nurses=float_nurses)
+            data_source_info = {
+                "table_used": "staffing_roster_what_if" if staff_counts is not None else "default",
+                "total_eligible_staff": len(nurses),
+            }
+
+        has_float = any(n.is_float for n in nurses) or float_nurses > 0
         day_labels, requirements = build_shift_requirements(
             num_days=num_days,
             start_date=start_date,
@@ -547,7 +730,7 @@ class NurseRosterOptimizer:
         )
         departments = list(DEPT_NURSE_RATIOS.keys())
 
-        if float_nurses == 0:
+        if not has_float:
             # Exact department decomposition: solve each department independently
             assignments: List[Dict[str, Any]] = []
             roster_grid: Dict[str, Dict[str, str]] = {n.nurse_id: {dl: "OFF" for dl in day_labels} for n in nurses}
@@ -629,8 +812,10 @@ class NurseRosterOptimizer:
         roster_rows = []
         for nurse in nurses:
             row = {
-                "Nurse ID": nurse.nurse_id,
+                "Staff ID": nurse.nurse_id,
+                "Staff Name": nurse.name,
                 "Department": nurse.home_department,
+                "Role": nurse.role,
                 **roster_grid[nurse.nurse_id],
                 "Shifts": nurse_shift_counts[nurse.nurse_id],
                 "Nights": nurse_night_counts[nurse.nurse_id],
@@ -674,6 +859,8 @@ class NurseRosterOptimizer:
         actual_staff_counts = {
             dept: sum(1 for n in nurses if n.home_department == dept) for dept in departments
         }
+        allocated_ids = sorted({a["nurse_id"] for a in assignments})
+        unassigned_ids = [n.nurse_id for n in nurses if nurse_shift_counts[n.nurse_id] == 0]
 
         return {
             "status": status_name,
@@ -682,6 +869,9 @@ class NurseRosterOptimizer:
             "solver": "Google OR-Tools CP-SAT",
             "solve_time_ms": solve_ms,
             "total_nurses": len(nurses),
+            "allocated_staff_count": len(allocated_ids),
+            "unassigned_staff_count": len(unassigned_ids),
+            "unassigned_staff_ids": unassigned_ids,
             "staff_counts": actual_staff_counts,
             "float_nurses": float_nurses,
             "surge_multiplier": surge_multiplier,
@@ -691,6 +881,7 @@ class NurseRosterOptimizer:
             "coverage_df": coverage_df,
             "audit": audit,
             "requirements": requirements,
+            "data_source_info": data_source_info,
         }
 
     def _build_infeasible_result(
@@ -956,7 +1147,11 @@ def run_staff_what_if(
     Compares baseline roster against an adjusted staffing level using CP-SAT.
     Proportionally scales department counts when staff_multiplier or staff_delta is supplied.
     """
-    base = dict(base_staff_counts or DEFAULT_STAFF_COUNTS)
+    if base_staff_counts is not None:
+        base = dict(base_staff_counts)
+    else:
+        _, db_meta = load_staff_pool_from_db()
+        base = dict(db_meta.get("department_counts", DEFAULT_STAFF_COUNTS))
     total_base = sum(base.values())
 
     if staff_multiplier is not None:
@@ -1038,7 +1233,11 @@ def sweep_staff_counts(
     Runs a CP-SAT sweep across multiple staff count deltas to quantify the curve
     of staff count -> coverage %, slot compliance %, shortfall, and utilization.
     """
-    base = dict(base_staff_counts or DEFAULT_STAFF_COUNTS)
+    if base_staff_counts is not None:
+        base = dict(base_staff_counts)
+    else:
+        _, db_meta = load_staff_pool_from_db()
+        base = dict(db_meta.get("department_counts", DEFAULT_STAFF_COUNTS))
     total_base = sum(base.values())
     opt = NurseRosterOptimizer(time_limit_seconds=time_limit_seconds)
     rows = []

@@ -26,7 +26,10 @@ from models.nurse_roster import (
     DEFAULT_STAFF_COUNTS,
     NurseRosterOptimizer,
     build_nurse_pool,
+    build_nurse_pool_from_records,
     build_shift_requirements,
+    load_7day_forecast_demand,
+    load_staff_pool_from_db,
     run_staff_what_if,
     sweep_staff_counts,
     verify_roster,
@@ -137,13 +140,14 @@ class TestR2NurseRosterOptimization(unittest.TestCase):
 
     def test_independent_auditor_detects_violations(self):
         nurses = build_nurse_pool({"ICU": 1, "Emergency": 0, "General Ward": 0})
+        nid = nurses[0].nurse_id
         _, reqs = build_shift_requirements(num_days=7)
         bad_assignments = [
             # Double shift on day 0 + Night->Morning violation (day 1->2) + uncertified dept
-            {"nurse_id": "ICU-01", "day_idx": 0, "shift": "Morning", "department": "ICU"},
-            {"nurse_id": "ICU-01", "day_idx": 0, "shift": "Evening", "department": "ICU"},
-            {"nurse_id": "ICU-01", "day_idx": 1, "shift": "Night", "department": "ICU"},
-            {"nurse_id": "ICU-01", "day_idx": 2, "shift": "Morning", "department": "Emergency"},
+            {"nurse_id": nid, "day_idx": 0, "shift": "Morning", "department": "ICU"},
+            {"nurse_id": nid, "day_idx": 0, "shift": "Evening", "department": "ICU"},
+            {"nurse_id": nid, "day_idx": 1, "shift": "Night", "department": "ICU"},
+            {"nurse_id": nid, "day_idx": 2, "shift": "Morning", "department": "Emergency"},
         ]
         audit = verify_roster(bad_assignments, nurses, reqs, num_days=7)
         self.assertGreater(audit["labor_rule_violations"], 0)
@@ -206,6 +210,48 @@ class TestR2NurseRosterOptimization(unittest.TestCase):
             wi["baseline"]["audit"]["total_required_nurse_shifts"],
             wi["adjusted"]["audit"]["total_required_nurse_shifts"],
         )
+
+    def test_db_staffing_roster_integration_and_csv_structure(self):
+        db_nurses, meta = load_staff_pool_from_db()
+        self.assertEqual(meta["table_used"], "staffing_roster")
+        self.assertGreater(len(db_nurses), 0)
+        self.assertIn("Doctor", meta["excluded_roles"])
+        self.assertIn("Operating Room Staff", meta["excluded_roles"])
+
+        fc = load_7day_forecast_demand()
+        res = self.optimizer.solve(
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            use_db_staff=True,
+        )
+        self.assertIn(res["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertTrue(res["audit"]["zero_violations"])
+
+        # Every assigned staff_id must exist in db_nurses and not be duplicated on same (day, shift)
+        valid_ids = {n.nurse_id for n in db_nurses}
+        seen_day_shift = set()
+        for a in res["assignments"]:
+            self.assertIn(a["nurse_id"], valid_ids)
+            key = (a["nurse_id"], a["day_idx"], a["shift"])
+            self.assertNotIn(key, seen_day_shift)
+            seen_day_shift.add(key)
+
+        # CSV structure check
+        rdf = res["roster_df"]
+        for col in ("Staff ID", "Staff Name", "Department", "Role", "Shifts", "Nights", "Hours"):
+            self.assertIn(col, rdf.columns)
+        self.assertEqual(len(rdf.columns), 7 + len(res["day_labels"]))
+
+    def test_individual_staff_records_availability_and_role_filtering(self):
+        staff_df = pd.DataFrame([
+            {"staff_id": "N-101", "staff_name": "Anita Rao", "department": "ICU", "role": "ICU Nurse", "is_available": True},
+            {"staff_id": "N-102", "staff_name": "Dr. Vikram", "department": "ICU", "role": "Doctor", "is_available": True},
+            {"staff_id": "N-103", "staff_name": "Kavita Das", "department": "ICU", "role": "ICU Nurse", "is_available": False},
+            {"staff_id": "N-101", "staff_name": "Anita Rao Dup", "department": "ICU", "role": "ICU Nurse", "is_available": True},
+        ])
+        pool = build_nurse_pool_from_records(staff_df)
+        self.assertEqual([n.nurse_id for n in pool], ["N-101"])
+        self.assertEqual(pool[0].name, "Anita Rao")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """
 VitalOptima R2 UI Panel — 7-Day Nurse Roster Optimization (OR-Tools CP-SAT)
-Generates rule-compliant 7-day schedules, runs an independent 7-rule auditor,
+Generates rule-compliant 7-day schedules grounded in VitalOptima's existing
+`staffing_roster` database table, runs an independent 7-rule auditor,
 and provides interactive What-If staff count impact analysis.
 """
 from __future__ import annotations
@@ -10,10 +11,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from models.nurse_roster import (
-    DEFAULT_STAFF_COUNTS,
     DEPT_NURSE_RATIOS,
     NurseRosterOptimizer,
     load_7day_forecast_demand,
+    load_staff_pool_from_db,
     run_staff_what_if,
     sweep_staff_counts,
 )
@@ -50,21 +51,40 @@ def render_r2_rostering_panel() -> None:
             👩‍⚕️ 7-Day Nurse Roster Optimization (Google OR-Tools CP-SAT)
         </h3>
         <p style="color: #64748B; font-size: 0.88rem; margin: 0; line-height: 1.45;">
-            Generates a 7-day, 3-shift schedule enforcing nurse-to-patient acuity ratios (ICU 1:1, ED 1:3, General Ward 1:5),
-            &ge; 11h rest between shifts, &le; 40h/week, &ge; 2 days off, &le; 3 consecutive nights, and department certifications —
-            audited independently of the solver.
+            Generates a 7-day, 3-shift schedule from VitalOptima's existing <code>staffing_roster</code> database table,
+            enforcing acuity ratios (ICU 1:1, ED 1:3, General Ward 1:5), &ge; 11h rest, &le; 40h/week, &ge; 2 days off,
+            &le; 3 consecutive nights, and role/department eligibility — audited independently of the solver.
         </p>
     </div>
     """, unsafe_allow_html=True)
 
-    # Controls
+    # Load actual staff pool metadata from existing database (`staffing_roster` table)
+    _, db_meta = load_staff_pool_from_db()
+    db_counts = db_meta.get("department_counts", {"ICU": 30, "Emergency": 24, "General Ward": 28})
+
+    with st.expander(
+        f"🗄️ Staff Source: `{db_meta.get('table_used', 'staffing_roster')}` "
+        f"({db_meta.get('total_eligible_staff', 0)} eligible nursing/ED FTEs from {db_meta.get('records_loaded', 0)} DB rows)",
+        expanded=False,
+    ):
+        st.markdown(
+            f"- **Eligible Roles Mapped:** {', '.join(db_meta.get('eligible_roles', []))}\n"
+            f"- **Excluded Non-Nurse Roles:** {', '.join(db_meta.get('excluded_roles', []))}\n"
+            f"- **DB Labor Rules:** Max `{db_meta.get('max_working_hours', 40)}h`/week · "
+            f"Min `{db_meta.get('min_rest_hours', 11)}h` rest between shifts\n"
+            f"- **Schema Note:** `staffing_roster` stores shift-level aggregate headcounts and lacks "
+            f"individual columns (`{', '.join(db_meta.get('missing_fields', []))}`); slot-traceable IDs "
+            f"(`SR-ICU-001`, `SR-ED-001`, `SR-GW-001`) are derived directly from DB counts without inventing personal names."
+        )
+
+    # Controls (defaulted to actual DB counts, adjustable for What-If)
     c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1.2])
     with c1:
-        icu_n = st.number_input("ICU Nurses (1:1)", min_value=5, max_value=60, value=DEFAULT_STAFF_COUNTS["ICU"], key="nr_icu")
+        icu_n = st.number_input("ICU Nurses (1:1)", min_value=5, max_value=150, value=int(db_counts["ICU"]), key="nr_icu")
     with c2:
-        ed_n = st.number_input("ED Nurses (1:3)", min_value=5, max_value=60, value=DEFAULT_STAFF_COUNTS["Emergency"], key="nr_ed")
+        ed_n = st.number_input("ED Staff (1:3)", min_value=5, max_value=150, value=int(db_counts["Emergency"]), key="nr_ed")
     with c3:
-        gw_n = st.number_input("Ward Nurses (1:5)", min_value=5, max_value=60, value=DEFAULT_STAFF_COUNTS["General Ward"], key="nr_gw")
+        gw_n = st.number_input("Ward Nurses (1:5)", min_value=5, max_value=200, value=int(db_counts["General Ward"]), key="nr_gw")
     with c4:
         float_n = st.number_input("Float Nurses", min_value=0, max_value=20, value=0, key="nr_float")
     with c5:
@@ -89,30 +109,32 @@ def render_r2_rostering_panel() -> None:
     fc_arrivals = fc_demand["daily_ed_arrivals"] if use_fc else None
     fc_start = fc_demand["start_date"] if use_fc else None
 
-    # Solve current configuration
+    use_exact_db = (
+        int(icu_n) == int(db_counts["ICU"])
+        and int(ed_n) == int(db_counts["Emergency"])
+        and int(gw_n) == int(db_counts["General Ward"])
+    )
+
     with st.spinner("Solving 7-day nurse roster with OR-Tools CP-SAT..."):
         opt = NurseRosterOptimizer(time_limit_seconds=6.0)
         res = opt.solve(
-            staff_counts=staff_counts,
+            staff_counts=None if use_exact_db else staff_counts,
             float_nurses=int(float_n),
             surge_multiplier=float(surge),
             start_date=fc_start,
             forecast_daily_arrivals=fc_arrivals,
+            use_db_staff=True,
         )
 
     aud = res["audit"]
 
     # KPI Row
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3, m4, m5 = st.columns(5)
     with m1:
-        st.metric(
-            "Solver Status",
-            res["status"],
-            delta=f"{res['solve_time_ms']:.0f} ms | CP-SAT",
-        )
+        st.metric("Solver Status", res["status"], delta=f"{res['solve_time_ms']:.0f} ms | CP-SAT")
     with m2:
         st.metric(
-            "Rule Violations (Total)",
+            "Rule Violations",
             aud["total_violations"],
             delta="ZERO VIOLATIONS" if aud["zero_violations"] else f"{aud['labor_rule_violations']} labor | {aud['ratio_shortfall_slots']} ratio",
             delta_color="normal" if aud["zero_violations"] else "inverse",
@@ -126,7 +148,13 @@ def render_r2_rostering_panel() -> None:
         )
     with m4:
         st.metric(
-            "Avg Weekly Hours / Nurse",
+            "Allocated / Total Staff",
+            f"{res['allocated_staff_count']} / {res['total_nurses']}",
+            delta=f"{res['unassigned_staff_count']} reserve/unassigned",
+        )
+    with m5:
+        st.metric(
+            "Avg Weekly Hours",
             f"{aud['avg_weekly_hours']:.1f}h",
             delta=f"{aud['utilization_pct']:.1f}% of 40h cap",
         )
@@ -136,7 +164,7 @@ def render_r2_rostering_panel() -> None:
     checks_df = pd.DataFrame(aud["rule_checks"])
     st.dataframe(checks_df, width="stretch", hide_index=True)
 
-    # Generated 7-day Roster Table
+    # Tabs: Roster / Shift Coverage / What-If
     sub_tab_roster, sub_tab_cov, sub_tab_whatif = st.tabs([
         "📅 Generated 7-Day Roster",
         "📊 Shift Coverage & Ratios",
@@ -144,18 +172,44 @@ def render_r2_rostering_panel() -> None:
     ])
 
     with sub_tab_roster:
-        dept_filter = st.selectbox(
-            "Filter by Department:",
-            options=["All Departments"] + list(DEPT_NURSE_RATIOS.keys()) + (["Float Pool"] if float_n > 0 else []),
-            key="nr_dept_filter",
-        )
+        f1, f2, f3, f4 = st.columns(4)
+        with f1:
+            dept_filter = st.selectbox(
+                "Department:",
+                options=["All Departments"] + list(DEPT_NURSE_RATIOS.keys()) + (["Float Pool"] if float_n > 0 else []),
+                key="nr_dept_filter",
+            )
+        with f2:
+            staff_query = st.text_input("Staff ID / Name:", placeholder="e.g. SR-ICU-001", key="nr_staff_search").strip().lower()
+        with f3:
+            shift_filter = st.selectbox("Works Shift:", options=["All Shifts", "Morning", "Evening", "Night", "OFF"], key="nr_shift_filter")
+        with f4:
+            status_filter = st.selectbox("Assignment Status:", options=["All Staff", "Assigned (>0 shifts)", "Unassigned (0 shifts)"], key="nr_assign_filter")
+
         rdf = res["roster_df"].copy()
+        day_cols = res["day_labels"]
+
         if dept_filter != "All Departments" and not rdf.empty:
             rdf = rdf[rdf["Department"] == dept_filter]
+        if staff_query and not rdf.empty:
+            mask = rdf["Staff ID"].str.lower().str.contains(staff_query, na=False) | rdf["Staff Name"].str.lower().str.contains(staff_query, na=False)
+            rdf = rdf[mask]
+        if shift_filter != "All Shifts" and not rdf.empty and day_cols:
+            has_shift = rdf[day_cols].apply(lambda col: col.astype(str).str.startswith(shift_filter)).any(axis=1)
+            rdf = rdf[has_shift]
+        if status_filter == "Assigned (>0 shifts)" and not rdf.empty:
+            rdf = rdf[rdf["Shifts"] > 0]
+        elif status_filter == "Unassigned (0 shifts)" and not rdf.empty:
+            rdf = rdf[rdf["Shifts"] == 0]
 
-        day_cols = res["day_labels"]
         styled = rdf.style.map(_style_shift_cell, subset=day_cols) if not rdf.empty and day_cols else rdf
         st.dataframe(styled, width="stretch", hide_index=True, height=380)
+
+        if res["unassigned_staff_count"] > 0:
+            with st.expander(f"ℹ️ Unassigned / Reserve Staff ({res['unassigned_staff_count']} eligible staff with 0 shifts)", expanded=False):
+                un_df = res["roster_df"][res["roster_df"]["Shifts"] == 0][["Staff ID", "Staff Name", "Department", "Role"]]
+                st.dataframe(un_df, width="stretch", hide_index=True)
+
         st.download_button(
             "⬇️ Download 7-Day Roster CSV",
             data=res["roster_df"].to_csv(index=False).encode("utf-8"),
@@ -168,7 +222,6 @@ def render_r2_rostering_panel() -> None:
         cdf = res["coverage_df"]
         st.dataframe(cdf, width="stretch", hide_index=True, height=360)
 
-        # Bar chart comparing required vs assigned nurse-shifts by department
         agg = cdf.groupby("Department", as_index=False)[["Required", "Assigned", "Shortfall"]].sum()
         fig_cov = go.Figure()
         fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Required"], name="Required Nurse-Shifts", marker_color="#94A3B8"))
@@ -184,13 +237,14 @@ def render_r2_rostering_panel() -> None:
         st.plotly_chart(fig_cov, width="stretch", config={"displayModeBar": False})
 
     with sub_tab_whatif:
-        st.markdown("#### What-If: Adjust Total Staff Count & Measure Coverage Impact")
+        st.markdown("#### What-If: Adjust Staff Count & Measure Coverage Impact")
+        total_current = sum(staff_counts.values())
         delta_staff = st.slider(
-            "Change Total Nurse Headcount (relative to current settings):",
-            min_value=-24,
-            max_value=12,
-            value=-12,
-            step=2,
+            "Change Total Nurse Headcount (relative to current pool):",
+            min_value=-max(24, total_current - 30),
+            max_value=20,
+            value=-min(150, max(12, total_current - 65)),
+            step=5,
             key="nr_whatif_delta",
         )
         with st.spinner("Comparing baseline vs adjusted staffing via CP-SAT..."):
@@ -229,7 +283,6 @@ def render_r2_rostering_panel() -> None:
 
         st.dataframe(wi["department_impact"], width="stretch", hide_index=True)
 
-        # Sensitivity sweep curve
         st.markdown("##### Staff Count vs Coverage % & Shortfall Curve (CP-SAT Sweep)")
         sweep_df = _cached_sweep(int(icu_n), int(ed_n), int(gw_n), int(float_n), float(surge))
         fig_sw = go.Figure()
