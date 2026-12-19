@@ -109,12 +109,25 @@ with st.sidebar:
 
     st.html('<div class="sidebar-nav-section">Workspace Modules</div>')
 
+    nav_key_map = {
+        "Dashboard": "nav_btn_dashboard",
+        "AI Insights & Agent": "nav_btn_ai_insights",
+        "Resource Management": "nav_btn_resources",
+        "Demand Forecasting": "nav_btn_forecast",
+        "Optimization": "nav_btn_optimization",
+        "What-if Simulator": "nav_btn_simulator",
+        "Decision Log": "nav_btn_decisions",
+        "Inventory Forecasting": "nav_btn_inventory",
+        "Historical Data & Records": "nav_btn_records",
+        "Admission Workspace": "nav_btn_admission",
+    }
+
     with st.container(key="sidebar_nav_menu"):
         for idx, opt in enumerate(nav_options):
             is_active = (opt == st.session_state["current_page"])
             if st.button(
                 opt,
-                key=f"nav_btn_{idx}",
+                key=nav_key_map.get(opt, f"nav_btn_{idx}"),
                 type="primary" if is_active else "secondary",
                 width="stretch",
             ):
@@ -124,7 +137,6 @@ with st.sidebar:
 
     if has_permission(current_user, "users.manage"):
         is_settings_active = (st.session_state.get("current_page") == "Settings")
-        st.markdown("<div style='height: 0.35rem; border-top: 1px solid rgba(148, 163, 184, 0.16); margin-top: 0.75rem;'></div>", unsafe_allow_html=True)
         if st.button(
             "⚙️",
             key="btn_sidebar_settings",

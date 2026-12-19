@@ -3,6 +3,89 @@ VitalOptima Custom CSS Stylesheet
 Recreates the hospital operations command center aesthetics:
 dark navy sidebar, glassmorphic metric cards, responsive grid, and custom widgets.
 """
+from urllib.parse import quote
+
+
+_SIDEBAR_ICON_PATHS = {
+    "nav_btn_dashboard": (
+        '<rect x="3" y="3" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="3" width="7" height="7" rx="1.5"/>'
+        '<rect x="3" y="14" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="14" width="7" height="7" rx="1.5"/>'
+    ),
+    "nav_btn_ai_insights": (
+        '<path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>'
+        '<path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>'
+    ),
+    "nav_btn_resources": (
+        '<path d="M3 7v11"/><path d="M21 18v-5a2 2 0 0 0-2-2H3"/>'
+        '<path d="M3 14h18"/><circle cx="7.5" cy="10.5" r="2"/>'
+    ),
+    "nav_btn_forecast": (
+        '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>'
+        '<polyline points="16 7 22 7 22 13"/>'
+    ),
+    "nav_btn_optimization": (
+        '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+        '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+        '<line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+        '<line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/>'
+        '<line x1="18" y1="16" x2="22" y2="16"/>'
+    ),
+    "nav_btn_simulator": (
+        '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'
+    ),
+    "nav_btn_decisions": (
+        '<rect x="5" y="3" width="14" height="18" rx="2"/>'
+        '<line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="9" y1="12" x2="15" y2="12"/>'
+        '<line x1="9" y1="16" x2="13" y2="16"/>'
+    ),
+    "nav_btn_inventory": (
+        '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>'
+        '<polyline points="3.27 6.96 12 12.01 20.73 6.96"/>'
+        '<line x1="12" y1="22.08" x2="12" y2="12"/>'
+    ),
+    "nav_btn_records": (
+        '<ellipse cx="12" cy="5" rx="9" ry="3"/>'
+        '<path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>'
+        '<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'
+    ),
+    "nav_btn_admission": (
+        '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="8.5" cy="7" r="4"/>'
+        '<line x1="20" y1="8" x2="20" y2="14"/>'
+        '<line x1="17" y1="11" x2="23" y2="11"/>'
+    ),
+}
+
+
+def _svg_data_uri(inner_svg: str, stroke_hex: str) -> str:
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" '
+        f'fill="none" stroke="{stroke_hex}" stroke-width="1.9" stroke-linecap="round" '
+        f'stroke-linejoin="round">{inner_svg}</svg>'
+    )
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+def _build_sidebar_icon_css() -> str:
+    rules = []
+    for btn_key, inner_svg in _SIDEBAR_ICON_PATHS.items():
+        inactive_uri = _svg_data_uri(inner_svg, "#94A3B8")
+        active_uri = _svg_data_uri(inner_svg, "#60A5FA")
+        rules.append(
+            f"""
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button::before {{
+        background-image: {inactive_uri};
+    }}
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button[kind="primary"]::before,
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button[data-testid="baseButton-primary"]::before {{
+        background-image: {active_uri};
+    }}"""
+        )
+    return "\n".join(rules)
+
 
 def get_custom_css(theme="Light Mode"):
     is_dark = (theme == "Dark Mode")
@@ -228,10 +311,10 @@ def get_custom_css(theme="Light Mode"):
     /* Sidebar Glass Navigation Menu Buttons Container */
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"],
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] [data-testid="stVerticalBlock"] {
-        gap: 0.72rem !important;
+        gap: 0.85rem !important;
     }
 
-    /* Stretch sidebar inner stack to full viewport height so Settings pins to bottom-right corner */
+    /* Stretch sidebar inner stack to full viewport height so Settings pins near bottom-right corner */
     [data-testid="stSidebar"] [data-testid="stSidebarUserContent"],
     [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] > div,
     [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] {
@@ -240,7 +323,7 @@ def get_custom_css(theme="Light Mode"):
         flex-direction: column !important;
     }
 
-    /* Glass-themed Settings Icon Trigger pinned to Bottom-Right Corner of Sidebar */
+    /* Glass-themed Settings Icon Trigger at Bottom-Right (slightly raised from bottom edge) */
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"],
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] > div,
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] [data-testid="stButton"] {
@@ -252,7 +335,8 @@ def get_custom_css(theme="Light Mode"):
 
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] {
         margin-top: auto !important;
-        padding-top: 1rem !important;
+        padding-top: 0.75rem !important;
+        padding-bottom: 1.4rem !important;
         padding-right: 0.1rem !important;
     }
 
@@ -365,26 +449,42 @@ def get_custom_css(theme="Light Mode"):
 
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button {
         width: 100% !important;
-        min-height: 39px !important;
+        min-height: 38px !important;
         height: auto !important;
-        padding: 0.48rem 0.82rem !important;
-        border-radius: 11px !important;
+        padding: 0.28rem 0.65rem 0.28rem 0.45rem !important;
+        border-radius: 12px !important;
         display: flex !important;
         justify-content: flex-start !important;
         align-items: center !important;
+        gap: 0.68rem !important;
         text-align: left !important;
-        transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+        transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button::before {
+        content: "";
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        flex-shrink: 0;
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 17px 17px;
+        background-color: transparent;
+        border: 1px solid transparent;
+        transition: all 0.2s ease;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button > div {
         display: flex !important;
         justify-content: flex-start !important;
         align-items: center !important;
-        width: 100% !important;
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button p {
-        font-size: 0.835rem !important;
+        font-size: 0.84rem !important;
         line-height: 1.25 !important;
         white-space: nowrap !important;
         overflow: hidden !important;
@@ -393,48 +493,59 @@ def get_custom_css(theme="Light Mode"):
         text-align: left !important;
     }
 
-    /* Inactive Menu Options — Subtle Frosted Slate Glass Pills */
+    /* Inactive Menu Options — Clean Flat Items with 2D Icons */
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"],
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"] {
-        background: rgba(30, 41, 59, 0.48) !important;
-        backdrop-filter: blur(12px) saturate(150%) !important;
-        -webkit-backdrop-filter: blur(12px) saturate(150%) !important;
-        border: 1px solid rgba(148, 163, 184, 0.14) !important;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+        background: transparent !important;
+        border: 1px solid transparent !important;
+        box-shadow: none !important;
     }
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"] p,
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"] p {
         color: #CBD5E1 !important;
-        font-weight: 600 !important;
+        font-weight: 500 !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"]:hover,
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"]:hover {
-        background: rgba(37, 99, 235, 0.18) !important;
-        border-color: rgba(96, 165, 250, 0.36) !important;
-        box-shadow: 0 4px 14px rgba(37, 99, 235, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
-        transform: translateX(3px) !important;
+        background: rgba(255, 255, 255, 0.05) !important;
+        border-color: rgba(148, 163, 184, 0.14) !important;
     }
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="secondary"]:hover p,
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-secondary"]:hover p {
         color: #FFFFFF !important;
     }
 
-    /* Active Selected Indicator Bar — Soft Royal Blue (#2563EB) Glass Pill */
+    /* Active Selected Item — Subtle Pill with Box Covering ONLY the 2D Logo + Right Dot */
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"],
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"] {
-        background: linear-gradient(135deg, rgba(37, 99, 235, 0.88) 0%, rgba(59, 130, 246, 0.72) 100%) !important;
-        backdrop-filter: blur(18px) saturate(165%) !important;
-        -webkit-backdrop-filter: blur(18px) saturate(165%) !important;
-        border: 1px solid rgba(147, 197, 253, 0.45) !important;
-        box-shadow: inset 3px 0 0 #93C5FD, 0 8px 20px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
-        transform: translateX(0) !important;
+        background: rgba(255, 255, 255, 0.08) !important;
+        backdrop-filter: blur(14px) !important;
+        -webkit-backdrop-filter: blur(14px) !important;
+        border: 1px solid rgba(148, 163, 184, 0.18) !important;
+        box-shadow: 0 6px 18px rgba(2, 6, 23, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"]::before,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"]::before {
+        background-color: rgba(37, 99, 235, 0.24) !important;
+        border-color: rgba(96, 165, 250, 0.36) !important;
+    }
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"]::after,
+    [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"]::after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #3B82F6;
+        margin-left: auto;
+        flex-shrink: 0;
     }
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[kind="primary"] p,
     [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button[data-testid="baseButton-primary"] p {
         color: #FFFFFF !important;
         font-weight: 700 !important;
     }
+    VAR_SIDEBAR_ICON_CSS
 
     /* Sidebar Sign Out Button — Frosted Slate Glass Pill */
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_signout"] button {
@@ -1575,4 +1686,5 @@ def get_custom_css(theme="Light Mode"):
     css = css.replace("VAR_TEXT_PRIMARY", text_primary)
     css = css.replace("VAR_TEXT_SECONDARY", text_secondary)
     css = css.replace("VAR_CARD_SUB_BG", card_sub_bg)
+    css = css.replace("VAR_SIDEBAR_ICON_CSS", _build_sidebar_icon_css())
     return css
