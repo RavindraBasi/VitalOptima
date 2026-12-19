@@ -480,7 +480,7 @@ def show_settings_view():
 
         fc1, fc2 = st.columns([2.5, 1.5])
         with fc1:
-            conn_status = FhirClient().check_connectivity()
+            conn_status = FhirClient(timeout_seconds=1.5).check_connectivity()
             if conn_status.get("connected"):
                 st.success(
                     f"🟢 Connected to {conn_status.get('server_name')} "

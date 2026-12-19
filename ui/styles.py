@@ -1370,10 +1370,6 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
-<<<<<<< HEAD
-    /* Tightly adjacent container panels with dynamic responsive sizing */
-    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
-=======
     /* Enforce crisp white typography inside blue primary action buttons */
     button[kind="primary"]:not(:disabled),
     button[kind="primaryFormSubmit"]:not(:disabled),
@@ -1391,9 +1387,8 @@ def get_custom_css(theme="Light Mode"):
         -webkit-text-fill-color: #FFFFFF !important;
     }
 
-    /* Unified Container Panels matching Dashboard Grid */
-    div[class*="st-key-panel_"] > div {
->>>>>>> new-origin/Sanju
+    /* Tightly adjacent container panels with dynamic responsive sizing */
+    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
         background: VAR_PANEL_BG !important;
         border-radius: 12px !important;
         padding: 0.85rem 1.0rem !important;

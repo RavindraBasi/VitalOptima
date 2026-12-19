@@ -5,16 +5,39 @@ Uses httpx for resilient HTTP transport and fhir.resources.R4B for typed validat
 """
 from __future__ import annotations
 
+import json
 import os
+import socket
 import time
-from typing import Any, Dict, List, Optional
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import httpx
-from fhir.resources.R4B.bundle import Bundle
-from fhir.resources.R4B.capabilitystatement import CapabilityStatement
-from fhir.resources.R4B.encounter import Encounter
-from fhir.resources.R4B.location import Location
-from fhir.resources.R4B.patient import Patient
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    import httpx as _httpx_types
+
+try:
+    from fhir.resources.R4B.bundle import Bundle
+    from fhir.resources.R4B.capabilitystatement import CapabilityStatement
+    from fhir.resources.R4B.encounter import Encounter
+    from fhir.resources.R4B.location import Location
+    from fhir.resources.R4B.patient import Patient
+
+    _MODEL_MAP = {
+        "Patient": Patient,
+        "Encounter": Encounter,
+        "Location": Location,
+        "Bundle": Bundle,
+        "CapabilityStatement": CapabilityStatement,
+    }
+except ImportError:
+    _MODEL_MAP = None  # type: ignore[assignment]
 
 import config
 
@@ -31,13 +54,7 @@ class FhirPermanentError(FhirClientError):
     """Permanent validation, schema, or 4xx client/mapping failure that must not retry."""
 
 
-_MODEL_MAP = {
-    "Patient": Patient,
-    "Encounter": Encounter,
-    "Location": Location,
-    "Bundle": Bundle,
-    "CapabilityStatement": CapabilityStatement,
-}
+_SUPPORTED_TYPES = {"Patient", "Encounter", "Location", "Bundle", "CapabilityStatement"}
 
 
 def get_fhir_base_url(override_url: Optional[str] = None) -> str:
@@ -46,16 +63,39 @@ def get_fhir_base_url(override_url: Optional[str] = None) -> str:
     return str(raw).strip().rstrip("/")
 
 
+def _fallback_validate_fhir_resource(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Structural FHIR R4 validator used when optional fhir.resources package is absent."""
+    declared = payload.get("resourceType")
+    if declared is not None and declared != resource_type:
+        raise FhirPermanentError(
+            f"Invalid FHIR {resource_type} resource: resourceType '{declared}' does not match '{resource_type}'."
+        )
+    normalized = json.loads(json.dumps(payload, default=str))
+    normalized["resourceType"] = resource_type
+    if resource_type == "Encounter":
+        if not normalized.get("status"):
+            raise FhirPermanentError("Invalid FHIR Encounter resource: missing 'status'.")
+        if not isinstance(normalized.get("class"), dict):
+            raise FhirPermanentError("Invalid FHIR Encounter resource: missing 'class' coding object.")
+    elif resource_type == "Bundle" and not normalized.get("type"):
+        raise FhirPermanentError("Invalid FHIR Bundle resource: missing 'type'.")
+    elif resource_type == "CapabilityStatement" and not normalized.get("status"):
+        raise FhirPermanentError("Invalid FHIR CapabilityStatement resource: missing 'status'.")
+    return normalized
+
+
 def validate_fhir_resource(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Validate a FHIR resource dict using fhir.resources.R4B models.
+    Validate a FHIR resource dict using fhir.resources.R4B models (or structural fallback).
     Returns the normalized JSON-compatible dict on success or raises FhirPermanentError.
     """
     if not isinstance(payload, dict):
         raise FhirPermanentError(f"Expected dict payload for {resource_type}, got {type(payload).__name__}.")
-    model_cls = _MODEL_MAP.get(resource_type)
-    if model_cls is None:
+    if resource_type not in _SUPPORTED_TYPES:
         raise FhirPermanentError(f"Unsupported FHIR resource type: {resource_type}")
+    if _MODEL_MAP is None:
+        return _fallback_validate_fhir_resource(resource_type, payload)
+    model_cls = _MODEL_MAP[resource_type]
     try:
         model = model_cls(**payload)
         return model.model_dump(mode="json", exclude_none=True)
@@ -70,7 +110,7 @@ class FhirClient:
         self,
         base_url: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
-        transport: Optional[httpx.BaseTransport] = None,
+        transport: Optional["_httpx_types.BaseTransport"] = None,
     ):
         self.base_url = get_fhir_base_url(base_url)
         self.timeout_seconds = float(
@@ -85,6 +125,28 @@ class FhirClient:
         if bearer:
             self._headers["Authorization"] = f"Bearer {bearer}"
 
+    def _request_urllib(
+        self,
+        method: str,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+    ) -> tuple[int, str]:
+        """Stdlib HTTP transport used when optional httpx package is unavailable."""
+        if params:
+            qs = urllib.parse.urlencode(params)
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}{qs}"
+        data_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else None
+        req = urllib.request.Request(url=url, data=data_bytes, method=method.upper(), headers=self._headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
+                return resp.status, resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError) as exc:
+            raise FhirRecoverableError(f"FHIR server unreachable or timed out ({type(exc).__name__}): {exc}") from exc
+
     def _request(
         self,
         method: str,
@@ -93,27 +155,34 @@ class FhirClient:
         json_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/{path.lstrip('/')}"
-        try:
-            with httpx.Client(timeout=self.timeout_seconds, transport=self._transport) as client:
-                resp = client.request(
-                    method=method,
-                    url=url,
-                    params=params,
-                    json=json_body,
-                    headers=self._headers,
-                )
-        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
-            raise FhirRecoverableError(f"FHIR server unreachable or timed out ({type(exc).__name__}): {exc}") from exc
-        except httpx.HTTPError as exc:
-            raise FhirRecoverableError(f"FHIR HTTP transport error: {exc}") from exc
+        if httpx is not None:
+            try:
+                with httpx.Client(timeout=self.timeout_seconds, transport=self._transport) as client:
+                    resp = client.request(
+                        method=method,
+                        url=url,
+                        params=params,
+                        json=json_body,
+                        headers=self._headers,
+                    )
+                status_code = resp.status_code
+                body_text = resp.text
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                raise FhirRecoverableError(f"FHIR server unreachable or timed out ({type(exc).__name__}): {exc}") from exc
+            except httpx.HTTPError as exc:
+                raise FhirRecoverableError(f"FHIR HTTP transport error: {exc}") from exc
+        else:
+            if self._transport is not None:
+                raise FhirRecoverableError("Custom httpx transport provided but httpx is not installed.")
+            status_code, body_text = self._request_urllib(method=method, url=url, params=params, json_body=json_body)
 
-        if resp.status_code in (408, 429) or resp.status_code >= 500:
-            raise FhirRecoverableError(f"FHIR server returned transient HTTP {resp.status_code}: {resp.text[:300]}")
-        if resp.status_code >= 400:
-            raise FhirPermanentError(f"FHIR server rejected {method} {path} with HTTP {resp.status_code}: {resp.text[:300]}")
+        if status_code in (408, 429) or status_code >= 500:
+            raise FhirRecoverableError(f"FHIR server returned transient HTTP {status_code}: {body_text[:300]}")
+        if status_code >= 400:
+            raise FhirPermanentError(f"FHIR server rejected {method} {path} with HTTP {status_code}: {body_text[:300]}")
 
         try:
-            data = resp.json()
+            data = json.loads(body_text)
         except Exception as exc:
             raise FhirPermanentError(f"Invalid JSON returned by FHIR server for {method} {path}: {exc}") from exc
 
