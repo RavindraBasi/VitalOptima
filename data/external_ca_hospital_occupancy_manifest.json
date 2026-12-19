@@ -1,0 +1,93 @@
+{
+  "original_source_name": "CDC Respiratory Virus Response (RVR) United States Hospitalization Metrics by Jurisdiction, Timeseries - ARCHIVED",
+  "official_url": "https://data.cdc.gov/d/9t9r-e5a3",
+  "download_endpoint": "https://data.cdc.gov/api/v3/views/9t9r-e5a3/export.csv?accessType=DOWNLOAD",
+  "dataset_id": "9t9r-e5a3",
+  "download_timestamp": "2026-12-19T04:16:00Z",
+  "original_file": "data/raw/cdc_9t9r_e5a3_raw.csv",
+  "original_file_size_bytes": 114258371,
+  "original_file_sha256": "3E204C819AF344399A3D015825125F1170C70997B459A99C609AAF5085AC66FC",
+  "jurisdiction": "CA",
+  "selected_date_range": {
+    "start": "2020-10-01",
+    "end": "2024-04-26"
+  },
+  "number_of_records": 1304,
+  "target_column": "inpatient_beds_used",
+  "target_definition": "All-cause daily occupied staffed inpatient beds across reporting California hospitals (NOT emergency department arrivals).",
+  "column_mapping": {
+    "collection_date": "date",
+    "jurisdiction": "state",
+    "inpatient_beds_used": "inpatient_beds_used",
+    "inpatient_beds": "inpatient_beds_total",
+    "icu_beds_used": "icu_beds_used",
+    "admissions_all_covid_confirmed": "covid_admissions_confirmed",
+    "number_hospitals_reporting_today": "hospitals_reporting",
+    "total_hospitals": "total_hospitals",
+    "derived_reporting_participation_pct": "100 * hospitals_reporting / total_hospitals"
+  },
+  "missing_value_audit": {
+    "missing_calendar_dates": 0,
+    "column_null_counts": {
+      "inpatient_beds_used": 0,
+      "inpatient_beds_total": 0,
+      "icu_beds_used": 0,
+      "covid_admissions_confirmed": 0,
+      "hospitals_reporting": 0,
+      "total_hospitals": 0
+    },
+    "silent_zero_fill_applied": false
+  },
+  "duplicate_audit": {
+    "duplicate_dates": 0
+  },
+  "target_summary": {
+    "min": 38491.0,
+    "mean": 47062.6,
+    "std": 2416.68,
+    "max": 54542.0
+  },
+  "reporting_participation_summary": {
+    "metric_name": "reporting_participation_pct",
+    "definition": "100 * hospitals_reporting / total_hospitals (hospitals reporting at least once during dataset period; not necessarily 100% of all hospitals in the state)",
+    "min_pct": 86.79,
+    "median_pct": 95.42,
+    "max_pct": 97.84,
+    "days_below_95_pct": 586,
+    "days_below_90_pct": 11,
+    "days_below_85_pct": 0,
+    "target_rescaled_by_participation": false
+  },
+  "preprocessing_steps": [
+    "Read raw CSV with thousands=',' to parse comma-formatted hospital and bed counts.",
+    "Filter jurisdiction == 'CA' and parse collection_date as calendar date.",
+    "Restrict to continuous window 2020-10-01 through 2024-04-26 (1,304 days), excluding pre-Oct 2020 ramp-up and the single 84.91% partial-reporting tail day 2024-04-27.",
+    "Sort chronologically and verify zero duplicate dates and zero missing calendar dates.",
+    "Validate zero missing values, zero negative values, and physical bounds (used <= total, reporting <= total_hospitals).",
+    "Compute reporting_participation_pct without rescaling inpatient_beds_used.",
+    "Export canonical 9-column CSV and SHA-256 provenance manifest."
+  ],
+  "feature_engineering_specification": {
+    "target_lag_only_features": [
+      "dow_sin",
+      "dow_cos",
+      "doy_sin",
+      "doy_cos",
+      "lag_1_beds_used",
+      "lag_7_beds_used",
+      "rolling_3_beds_used",
+      "rolling_7_beds_used",
+      "causal_vol_7"
+    ],
+    "optional_auxiliary_features": [
+      "lag_1_icu_beds_used",
+      "lag_1_beds_total",
+      "lag_1_covid_admissions",
+      "lag_1_reporting_participation_pct"
+    ],
+    "warmup_rows_dropped": 7,
+    "real_time_reporting_delay_disclosure": "Historical lagged auxiliary values (lag_1_icu_beds_used, lag_1_beds_total, lag_1_covid_admissions, lag_1_reporting_participation_pct) reflect retrospective CDC/HHS daily snapshots and may not have been finalized in real time due to hospital reporting delays and subsequent back-revision. Use target-lag-only features for strict real-time deployment baselines."
+  },
+  "output_file": "data/external_ca_hospital_occupancy_daily.csv",
+  "output_file_sha256": "8A90DED29CD7ACB82A6D9B88138246F58D175DA617665A3D9328B41029FF7D44"
+}
