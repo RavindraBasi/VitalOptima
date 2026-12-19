@@ -12,7 +12,7 @@ def get_custom_css(theme="Light Mode"):
     text_primary = "#F8FAFC" if is_dark else "#0F172A"
     text_secondary = "#94A3B8" if is_dark else "#64748B"
     card_sub_bg = "#13233D" if is_dark else "#F1F5F9"
-    
+
     css = """
     <style>
     /* Google Fonts */
@@ -1007,6 +1007,23 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
+    /* Enforce crisp white typography inside blue primary action buttons */
+    button[kind="primary"]:not(:disabled),
+    button[kind="primaryFormSubmit"]:not(:disabled),
+    button[data-testid="stBaseButton-primary"]:not(:disabled),
+    button[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled),
+    button[data-testid="baseButton-primary"]:not(:disabled),
+    button[data-testid="baseButton-primaryFormSubmit"]:not(:disabled),
+    button[kind="primary"]:not(:disabled) *,
+    button[kind="primaryFormSubmit"]:not(:disabled) *,
+    button[data-testid="stBaseButton-primary"]:not(:disabled) *,
+    button[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled) *,
+    button[data-testid="baseButton-primary"]:not(:disabled) *,
+    button[data-testid="baseButton-primaryFormSubmit"]:not(:disabled) * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }
+
     /* Unified Container Panels matching Dashboard Grid */
     div[class*="st-key-panel_"] > div {
         background: VAR_PANEL_BG !important;
@@ -1101,6 +1118,11 @@ def get_custom_css(theme="Light Mode"):
         cursor: pointer !important;
         z-index: 9990 !important;
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    }
+    div[class*="st-key-btn_floating_ai_trigger"] button *,
+    div[data-testid*="btn_floating_ai_trigger"] button * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     div[class*="st-key-btn_floating_ai_trigger"] button:hover {
         transform: scale(1.1) translateY(-3px) !important;

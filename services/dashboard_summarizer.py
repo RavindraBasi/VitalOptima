@@ -603,7 +603,7 @@ class DashboardSummarizerService:
             import google.generativeai as genai
             genai.configure(api_key=api_key)
             model = genai.GenerativeModel("gemini-1.5-flash")
-            
+
             # Request execution with short timeout
             response = model.generate_content(
                 prompt,
@@ -618,7 +618,7 @@ class DashboardSummarizerService:
                 parsed = json.loads(text_clean.strip())
                 if isinstance(parsed, dict) and "overallStatus" in parsed:
                     return parsed
-        except Exception as e:
+        except Exception:
             # Silently fallback without exposing stack traces
             pass
         return None
@@ -777,13 +777,16 @@ Return a JSON object conforming exactly to this schema:
 """
 
         # Try Gemini if key exists
+        from src.nlp_intent import get_nlp_logger
+        _logger = get_nlp_logger()
+
         if gemini_key:
             try:
                 res = self._call_gemini_api(prompt, gemini_key)
                 if res:
                     return res, "gemini"
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning(f"DashboardSummarizer Gemini API fallback ({type(exc).__name__})")
 
         # Try Anthropic if key exists
         if anthropic_key:
@@ -791,8 +794,8 @@ Return a JSON object conforming exactly to this schema:
                 res = self._call_anthropic_api(prompt, anthropic_key)
                 if res:
                     return res, "anthropic"
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning(f"DashboardSummarizer Anthropic API fallback ({type(exc).__name__})")
 
         # Try OpenAI if key exists
         if openai_key:
@@ -800,8 +803,8 @@ Return a JSON object conforming exactly to this schema:
                 res = self._call_openai_api(prompt, openai_key)
                 if res:
                     return res, "openai"
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning(f"DashboardSummarizer OpenAI API fallback ({type(exc).__name__})")
 
         return None, "none"
 
@@ -901,11 +904,22 @@ Return a JSON object conforming exactly to this schema:
         Answers contextual follow-up questions about hospital operational metrics.
         Strictly parameterized and grounded: no raw SQL or arbitrary execution.
         """
+        from src.nlp_intent import get_nlp_logger, new_request_id
+        req_id = new_request_id()
+        logger = get_nlp_logger()
+        t0 = time.monotonic()
+
         is_auth, reason = self.authenticate_and_authorize(auth_context)
         if not is_auth:
+            logger.warning(f"[req={req_id}] Dashboard QA unauthorized")
             return {"status": "error", "message": reason}
 
         q = (query or "").lower().strip()
+        if not q:
+            logger.warning(f"[req={req_id}] Dashboard QA rejected empty query")
+            return {"status": "error", "message": "Please enter a question before submitting."}
+
+        logger.info(f"[req={req_id}] Dashboard QA request received (length={len(q)})")
         metrics = self.gather_dashboard_metrics()
         gb = metrics["general_beds"]
         icu = metrics["icu_beds"]
@@ -914,100 +928,230 @@ Return a JSON object conforming exactly to this schema:
         fc = metrics["demand_forecast"]
         opt = metrics["optimization"]
 
+        # Hybrid Intent Routing: use ML intent classifier when keywords are ambiguous
+        from src.nlp_intent import classify_hospital_intent
+        ml_intent, ml_conf = classify_hospital_intent(query or "", min_confidence=0.35)
+
         # Scope constraint notice
         scope_notice = "Grounded in current dashboard metrics. No clinical diagnosis or patient-level advice."
 
-        # Intent 1: Which department needs the most attention / prioritize
-        if any(w in q for w in ["most attention", "prioritize", "concern", "priority", "worst", "collapse", "saturat"]):
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
-                    f"**The Intensive Care Unit (ICU)** and **Emergency Department (ED) Triage** require the highest priority right now.\n\n"
-                    f"• **ICU Capacity**: Utilization has reached **{icu['utilization_pct']}%** with only **{icu['available']} vacant beds** remaining across MICU/SICU.\n"
-                    f"• **ED Triage Acuity**: The intake desk is operating with **5 nurses against an 8-nurse minimum** (-3 RN gap) while arrivals are projected to peak at **{fc['peak_arrivals']} patients/hour** around **{fc['peak_hour']}**.\n\n"
-                    f"**Recommended immediate action**: Execute the optimizer proposal to float 4 surgical nurses to ED triage and audit ICU step-down candidates."
-                ),
-                "scope": scope_notice
-            }
+        # Intent 1A: Active / High / Critical System Alerts
+        if any(w in q for w in ["alert", "warning", "alarm", "incident", "acknowledged", "unacknowledged"]) or ml_intent == "alerts":
+            alert_rows = []
+            try:
+                from db.database import get_connection
+                with get_connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT title, category, severity, timestamp, acknowledged "
+                        "FROM system_alerts ORDER BY acknowledged ASC, id DESC LIMIT 8"
+                    )
+                    alert_rows = cur.fetchall()
+            except Exception:
+                alert_rows = []
+
+            if alert_rows:
+                high_only = [
+                    r for r in alert_rows
+                    if str(r[2] if not isinstance(r, dict) else r.get("severity", "")).lower() in ("critical", "high")
+                ]
+                display_rows = high_only if ("high" in q or "critical" in q) and high_only else alert_rows
+                lines = []
+                for r in display_rows[:6]:
+                    title = r["title"] if isinstance(r, dict) else r[0]
+                    cat = r["category"] if isinstance(r, dict) else r[1]
+                    sev = r["severity"] if isinstance(r, dict) else r[2]
+                    ack = r["acknowledged"] if isinstance(r, dict) else r[4]
+                    ack_lbl = "Acknowledged" if ack else "Active"
+                    lines.append(f"- **[{sev}] {title}** ({cat} • {ack_lbl})")
+                bullets = "\n".join(lines)
+                return {
+                    "status": "success",
+                    "query": query,
+                    "answer": (
+                        f"**Active Hospital Alerts ({len(display_rows)} matching)**\n\n"
+                        f"{bullets}\n\n"
+                        f"**Next Step:** Acknowledge resolved alerts or trigger float/restock workflows for unacknowledged Critical/High items."
+                    ),
+                    "scope": scope_notice
+                }
+
+            attn = current_summary.get("attentionItems", [])
+            if attn:
+                lines = [
+                    f"- **[{a.get('severity', 'High')}] {a.get('problem', 'Operational Alert')}** ({a.get('department', 'Hospital')}) — {a.get('suggestedAction', '')}"
+                    for a in attn[:5]
+                ]
+                return {
+                    "status": "success",
+                    "query": query,
+                    "answer": (
+                        f"**Current High-Priority Attention Alerts ({len(attn)})**\n\n"
+                        + "\n".join(lines)
+                    ),
+                    "scope": scope_notice
+                }
 
         # Intent 2: Why is ICU utilization high / ICU beds
-        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu"]):
+        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu"]) or ml_intent == "icu_capacity":
             return {
                 "status": "success",
                 "query": query,
                 "answer": (
-                    f"**ICU utilization is currently at {icu['utilization_pct']}%** ({icu['occupied']} of {icu['total']} beds occupied).\n\n"
-                    f"• **Available Reserve**: Only **{icu['available']} critical care beds** are currently unoccupied.\n"
-                    f"• **Sub-Unit Pressure**: Medical and Surgical ICU census is running at approximately 85% saturation due to longer average length of stay.\n"
-                    f"• **Turnaround**: 2 beds are currently cycling through terminal sanitation.\n\n"
-                    f"**Administrative step**: Identify 2–3 recovering patients eligible for transfer to intermediate step-down or general medical beds to restore buffer."
+                    f"**ICU Utilization: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} beds occupied)\n\n"
+                    f"- **Available Reserve:** **{icu['available']}** critical care beds open ({icu['unavailable']} offline/turnaround).\n"
+                    f"- **General Ward Buffer:** **{gb['available']}** vacant general beds ({gb['utilization_pct']}% utilized).\n"
+                    f"- **Next Step:** Transfer recovering ICU patients to step-down/general beds to restore safety buffer."
                 ),
                 "scope": scope_notice
             }
 
         # Intent 3: Predicted demand vs capacity / arrivals / forecast
-        elif any(w in q for w in ["predicted", "forecast", "demand", "arrival", "peak", "compare"]):
+        elif any(w in q for w in ["predicted", "forecast", "demand", "arrival", "peak", "compare"]) or ml_intent == "forecast":
             return {
                 "status": "success",
                 "query": query,
                 "answer": (
-                    f"**Demand vs. Capacity Assessment (Next 24 Hours)**:\n\n"
-                    f"• **Forecast Volume**: Total projected 24-hour emergency arrivals: **~{fc['total_projected_24h']} patients** (average: **{fc['avg_hourly_arrivals']}/hr**).\n"
-                    f"• **Peak Window**: Volume accelerates in the afternoon, peaking at **{fc['peak_arrivals']} patients/hour at {fc['peak_hour']}** (95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]).\n"
-                    f"• **Bed Buffer**: General inpatient beds have **{gb['available']} vacant spaces** (sufficient for admissions), but ICU buffer (**{icu['available']} beds**) will breach if admission conversion exceeds 15%.\n"
-                    f"• **Action**: Ensure ED staffing is reinforced before 14:00 IST to avoid triage boarding queues."
+                    f"**24-Hour Demand vs. Capacity**\n\n"
+                    f"- **Projected Arrivals:** **~{fc['total_projected_24h']} patients** (avg **{fc['avg_hourly_arrivals']}/hr**).\n"
+                    f"- **Peak Window:** **{fc['peak_arrivals']} patients/hr** at **{fc['peak_hour']}** (95% CI: [{fc['ci_lower']}–{fc['ci_upper']}]).\n"
+                    f"- **Available Beds:** **{gb['available']}** general beds | **{icu['available']}** ICU beds.\n"
+                    f"- **Next Step:** Reinforce ED triage staffing prior to **{fc['peak_hour']}**."
                 ),
                 "scope": scope_notice
             }
 
         # Intent 4: Staffing / nurses / shifts
-        elif any(w in q for w in ["staff", "nurse", "shift", "roster", "absent", "doctor"]):
+        elif any(w in q for w in ["staff", "nurse", "shift", "roster", "absent", "doctor"]) or ml_intent == "staffing":
             return {
                 "status": "success",
                 "query": query,
                 "answer": (
-                    f"**Hospital Staffing Status**:\n\n"
-                    f"• **Hospital-Wide Coverage**: **{stf['available']} of {stf['scheduled']} scheduled staff** are on duty (**{stf['availability_pct']}%** availability).\n"
-                    f"• **Active Shift**: **{stf['shift_name']}** ({stf['shift_hours']}) led by {metrics['shift'].get('lead', 'Clinical Lead')} with {stf['shift_active_count']} personnel.\n"
-                    f"• **Critical Pinch Point**: Emergency triage has a **3-nurse shortfall** (5 present vs 8 required).\n"
-                    f"• **Solution**: Reallocate 4 nurses from the surgical float pool as recommended by the optimizer."
+                    f"**Clinical Staffing Status**\n\n"
+                    f"- **Coverage:** **{stf['available']}/{stf['scheduled']}** on duty (**{stf['availability_pct']}%**, net shortfall: **{stf['shortage']}**).\n"
+                    f"- **Active Shift:** **{stf['shift_name']}** ({stf['shift_hours']}) — {stf['shift_active_count']} personnel (Lead: {metrics['shift'].get('lead', 'Clinical Lead')}).\n"
+                    f"- **Next Step:** Deploy float-pool nurses per the OR-Tools schedule."
                 ),
                 "scope": scope_notice
             }
 
-        # Intent 5: Supplies / inventory / N95 / stock
-        elif any(w in q for w in ["inventory", "suppl", "stock", "n95", "reorder", "ppe", "consumable"]):
-            crit_items = metrics["inventory"]["critical_items"]
-            crit_names = ", ".join([f"{i['item']} ({i['status']})" for i in crit_items]) or "None"
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
-                    "**Medical Inventory & Supply Status**:\n\n"
-                    "• **Critical Trigger**: **N95 Respirators (MSK-N95)** has reached **0 closing stock** against a 30-box reorder threshold.\n"
-                    "• **Lead Time**: Standard supplier replenishment is **7 days** (PO #9842 has been expedited).\n"
-                    "• **Other Consumables**: IV Saline and surgical gloves maintain adequate 14+ day buffers.\n"
-                    "• **Administrative step**: Request emergency mutual-aid transfer of 20 N95 boxes from regional hospital network."
-                ),
-                "scope": scope_notice
-            }
-
-        # Intent 5B: Blood bank / Blood backup / Transfusion reserves
-        elif any(w in q for w in ["blood", "transfusion", "blood bank", "blood group", "prbc", "plasma", "platelet", "o-", "o negative"]):
+        # Intent 5: Blood bank / Blood backup / Transfusion reserves (pinpoint group filtering + Markdown bullets)
+        elif any(w in q for w in ["blood", "transfusion", "blood bank", "blood group", "prbc", "plasma", "platelet", "o-", "o negative"]) or ml_intent == "blood_bank":
             from db.postgres import load_blood_bank_dataset
+            from db.nlp_query import _extract_blood_group
             b_df = load_blood_bank_dataset()
-            tot_units = int(b_df["units_available"].sum()) if not b_df.empty else 216
-            o_neg = int(b_df[b_df["blood_group"] == "O-"]["units_available"].sum()) if not b_df.empty else 7
+            target_bg = _extract_blood_group(q)
+
+            if not b_df.empty and target_bg:
+                sub = b_df[b_df["blood_group"].str.upper() == target_bg.upper()]
+                tot_bg = int(sub["units_available"].sum())
+                net_bg = int(sub["net_available_units"].sum())
+                lines = [
+                    f"- **{r['component_type']}:** **{int(r['units_available'])} units** ({int(r['net_available_units'])} unreserved, threshold: {int(r['critical_threshold'])}, {r['days_of_supply']}d supply) — {r['status']}"
+                    for _, r in sub.iterrows()
+                ]
+                bullets = "\n".join(lines) if lines else "- No records found."
+                bg_label = "O- Universal Donor" if target_bg == "O-" else f"Blood Group {target_bg}"
+                return {
+                    "status": "success",
+                    "query": query,
+                    "answer": (
+                        f"**Blood Bank — {bg_label} Reserves: {tot_bg} total units ({net_bg} unreserved)**\n\n"
+                        f"{bullets}\n\n"
+                        f"**Action:** Prioritize regional blood-center restock for any {target_bg} component below threshold."
+                    ),
+                    "scope": scope_notice
+                }
+
+            if not b_df.empty:
+                tot_units = int(b_df["units_available"].sum())
+                o_neg = int(b_df[b_df["blood_group"] == "O-"]["units_available"].sum())
+                o_neg_prbc = int(b_df[(b_df["blood_group"] == "O-") & (b_df["component_type"].str.contains("PRBC", case=False, na=False))]["units_available"].sum())
+                platelets = int(b_df[b_df["component_type"].str.contains("Platelet", case=False, na=False)]["units_available"].sum())
+            else:
+                tot_units, o_neg, o_neg_prbc, platelets = 0, 0, 0, 0
             return {
                 "status": "success",
                 "query": query,
                 "answer": (
-                    f"**Hospital Blood Bank & Transfusion Backup Reserves**:\n\n"
-                    f"• **Total Blood Inventory**: **{tot_units} units** physically available in cold-chain storage across components (PRBC, FFP, Platelets, Whole Blood, Cryo).\n"
-                    f"• **🚨 Critical Advisory**: **O- Universal Donor Blood** is at critical low reserve (**{o_neg} units total**, with only 4 PRBC units) against a minimum safety buffer of 10 units.\n"
-                    f"• **Platelet Supply**: 24 units available under agitated room temp storage (4.5 days shelf life buffer).\n"
-                    f"• **Immediate Action**: Expedite donor recall notification #BLD-8821 to regional blood center for emergency replenishment."
+                    f"**Blood Bank Reserves ({tot_units} total units)**\n\n"
+                    f"- **O- Universal Donor:** **{o_neg} units** total ({o_neg_prbc} PRBC units) — critical reserve watch.\n"
+                    f"- **Platelet Supply:** **{platelets} units** available across blood groups.\n"
+                    f"- **Action:** Trigger regional blood center replenishment for groups below safety buffer."
+                ),
+                "scope": scope_notice
+            }
+
+        # Intent 5B: Supplies / inventory / N95 / stock
+        elif any(w in q for w in ["inventory", "suppl", "stock", "n95", "reorder", "ppe", "consumable"]) or ml_intent == "inventory":
+            crit_items = metrics["inventory"]["critical_items"]
+            crit_lines = "\n".join([
+                f"- **{i.get('item', 'Item')}:** {i.get('status', 'Alert')}"
+                for i in crit_items[:5]
+            ]) or "- All tracked items above reorder thresholds."
+            return {
+                "status": "success",
+                "query": query,
+                "answer": (
+                    f"**Medical Inventory Alerts ({len(crit_items)} critical/low items)**\n\n"
+                    f"{crit_lines}\n\n"
+                    f"**Action:** Expedite replenishment POs for zero-stock consumables."
+                ),
+                "scope": scope_notice
+            }
+
+        # Intent 5C: Operating Rooms / Surgeries
+        elif any(w in q for w in ["surger", "operating room", "or room", "theater", "operation"]) or ml_intent == "surgeries":
+            return {
+                "status": "success",
+                "query": query,
+                "answer": (
+                    f"**Operating Room & Surgical Capacity**\n\n"
+                    f"- **OR Utilization:** **{or_m.get('utilization_pct', 0)}%** ({or_m.get('in_use', 0)}/{or_m.get('total', 0)} operating rooms active).\n"
+                    f"- **Available ORs:** **{or_m.get('available', 0)}** rooms ready for urgent/scheduled procedures.\n"
+                    f"- **Next Step:** Reserve at least 1 trauma OR ahead of the **{fc['peak_hour']}** arrival peak."
+                ),
+                "scope": scope_notice
+            }
+
+        # Intent 5D: Optimization & Recent Decisions
+        elif any(w in q for w in ["decision", "audit", "approval", "optimiz", "rebalance"]) or ml_intent == "decisions":
+            return {
+                "status": "success",
+                "query": query,
+                "answer": (
+                    f"**Optimization & Operational Decisions**\n\n"
+                    f"- **Optimizer Status:** **{opt.get('status', 'Active')}** (efficiency gain: **{opt.get('efficiency_gain_pct', 0)}%**).\n"
+                    f"- **Recommended Reallocation:** Rebalance **{opt.get('reallocated_nurses', 4)}** float nurses to high-pressure ED/ICU units.\n"
+                    f"- **Next Step:** Review and approve pending allocations in the Decision Log."
+                ),
+                "scope": scope_notice
+            }
+
+        # Intent 5E: General Beds / Ward Capacity
+        elif any(w in q for w in ["bed", "ward", "occupancy", "capacity", "shortage", "bottleneck"]):
+            return {
+                "status": "success",
+                "query": query,
+                "answer": (
+                    f"**Hospital Bed Capacity Overview**\n\n"
+                    f"- **General Beds:** **{gb['utilization_pct']}%** utilized (**{gb['available']}** of {gb['total']} vacant).\n"
+                    f"- **ICU Beds:** **{icu['utilization_pct']}%** utilized (**{icu['available']}** of {icu['total']} vacant).\n"
+                    f"- **Next Step:** Prioritize step-down transfers from ICU to open general beds."
+                ),
+                "scope": scope_notice
+            }
+
+        # Intent 1 (moved after specific intents): Priority / Overview
+        elif any(w in q for w in ["most attention", "prioritize", "concern", "priority", "worst", "collapse", "saturat"]) or ml_intent == "overview":
+            return {
+                "status": "success",
+                "query": query,
+                "answer": (
+                    f"**Priority Action Focus (ICU & ED Triage)**\n\n"
+                    f"- **ICU Capacity:** **{icu['utilization_pct']}%** utilized (**{icu['available']}** vacant beds remaining).\n"
+                    f"- **ED Peak Load:** Projected peak of **{fc['peak_arrivals']} patients/hr** at **{fc['peak_hour']}** (staffing coverage: **{stf['availability_pct']}%**, shortfall: **{stf['shortage']}**).\n"
+                    f"- **Next Step:** Execute optimizer float reallocation and audit ICU step-down candidates."
                 ),
                 "scope": scope_notice
             }

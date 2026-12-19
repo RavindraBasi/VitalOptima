@@ -110,8 +110,8 @@ def show_demand_forecast():
         reps = (h_hours // 24) + 1
         future_vals = (future_base * reps)[:len(future_timeline)]
         
-        # Uncertainty envelopes from holdout standard deviation
-        sigma = float(fc._test_residuals_std * 0.18)
+        # Uncertainty envelopes derived strictly from calibration-split residuals
+        sigma = float(fc._cal_residuals_std * 0.18)
         upper_envelope = [int(v + 1.645 * sigma * (1 + 0.1 * (i / len(future_timeline)))) for i, v in enumerate(future_vals)]
         lower_envelope = [max(0, int(v - 1.645 * sigma * (1 + 0.1 * (i / len(future_timeline))))) for i, v in enumerate(future_vals)]
 

@@ -8,6 +8,13 @@ import json
 import re
 import pandas as pd
 from db.postgres import run_custom_query
+from src.nlp_intent import (
+    validate_readonly_sql,
+    classify_hospital_intent,
+    get_nlp_logger,
+    new_request_id,
+    is_valid_llm_key,
+)
 
 SAMPLE_PROMPT_CHIPS = [
     "🩸 How much blood is available in our blood bank reserves?",
@@ -180,7 +187,7 @@ Only return the JSON.
     try:
         raw_text = ""
         engine_label = "xAI Grok"
-        
+
         # Determine effective API key
         k_str = (api_key or "").strip()
         if not k_str:
@@ -189,16 +196,16 @@ Only return the JSON.
             return None
 
         # Determine provider: Grok, OpenAI, or Gemini
-        is_grok = k_str.startswith("xai-") or bool(os.getenv("XAI_API_KEY"))
+        is_grok = k_str.startswith("xai-")
         is_openai = k_str.startswith("sk-") and not is_grok
-        
+
         if is_grok or is_openai:
             from openai import OpenAI
             base_url = "https://api.x.ai/v1" if is_grok else None
             model_name = os.getenv("XAI_MODEL", "grok-2-latest") if is_grok else "gpt-4o-mini"
             engine_label = "xAI Grok-2" if is_grok else "OpenAI GPT-4o"
 
-            
+
             client = OpenAI(api_key=k_str, base_url=base_url) if base_url else OpenAI(api_key=k_str)
             resp = client.chat.completions.create(
                 model=model_name,
@@ -243,6 +250,11 @@ Only return the JSON.
         if not sql:
             return None
 
+        is_safe, safety_reason = validate_readonly_sql(sql)
+        if not is_safe:
+            print(f"LLM NL2SQL blocked unsafe SQL ({safety_reason}). Falling back to deterministic engine.")
+            return None
+
         # Execute query via resilient runner
         df = run_custom_query(sql)
 
@@ -265,12 +277,20 @@ def process_natural_language_query(user_text: str, api_key: str = None):
     """
     Parses natural language English questions using domain-specific entity extraction,
     synthesizes optimized SQL, and generates conversational clinical insights.
-    Uses Google Gemini AI if API key is provided, with seamless fallback to deterministic physics model.
+    Uses Google Gemini AI / Grok / OpenAI if a valid API key is provided, with seamless
+    fallback to deterministic NL2SQL engine.
     """
-    raw_query = user_text.strip()
+    import time as _time
+    req_id = new_request_id()
+    logger = get_nlp_logger()
+    t0 = _time.monotonic()
+
+    raw_query = (user_text or "").strip()
     query_clean = raw_query.lower()
+    logger.info(f"[req={req_id}] NL2SQL request received (length={len(raw_query)})")
 
     if not query_clean:
+        logger.warning(f"[req={req_id}] NL2SQL rejected empty query")
         return {
             "success": False,
             "answer_summary": "Please enter a question to search hospital records.",
@@ -281,14 +301,19 @@ def process_natural_language_query(user_text: str, api_key: str = None):
             "error": "Empty query"
         }
 
-    # Step 0: Try xAI Grok, OpenAI, or Google Gemini AI if API key is present
+    # Step 0: Try xAI Grok, OpenAI, or Google Gemini AI ONLY if a valid provider key prefix is present
     effective_key = api_key or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY")
     k_clean = str(effective_key).strip() if effective_key else ""
-    is_valid_key = bool(k_clean and not k_clean.startswith("your_") and not k_clean.startswith("dummy_") and (k_clean.startswith("xai-") or k_clean.startswith("AIza") or k_clean.startswith("sk-") or api_key is not None))
-    if is_valid_key:
-        gemini_result = run_gemini_nl2sql(raw_query, str(effective_key).strip())
+    if is_valid_llm_key(k_clean):
+        logger.info(f"[req={req_id}] NL2SQL routing to external LLM provider")
+        gemini_result = run_gemini_nl2sql(raw_query, k_clean)
         if gemini_result and gemini_result.get("success"):
+            elapsed_ms = round((_time.monotonic() - t0) * 1000, 1)
+            logger.info(f"[req={req_id}] NL2SQL LLM completed in {elapsed_ms}ms (rows={len(gemini_result.get('df', []))})")
             return gemini_result
+        logger.info(f"[req={req_id}] NL2SQL LLM fallback activated -> deterministic NL2SQL")
+    else:
+        logger.info(f"[req={req_id}] NL2SQL provider=deterministic")
 
     # Normalize written number words (e.g. "twenty percent", "thirty percent", "eighty percent")
     num_words = {
@@ -577,7 +602,7 @@ LIMIT {limit};"""
             where_str = " AND ".join(where_clauses)
             if where_str:
                 where_str = "WHERE " + where_str
-            
+
             if has_grouped_dept or "by department" in query_clean:
                 sql = f"""SELECT 
     department, 
@@ -980,8 +1005,32 @@ ORDER BY emergency_arrivals ASC
 LIMIT {limit};"""
             summary = f"Lowest volume days recorded in census history (top {limit})."
 
-        # Standard census filter
+        # Standard census filter (only when query actually relates to census/hospital metrics)
         else:
+            has_census_domain_kw = any(
+                w in query_clean for w in [
+                    "census", "patient", "patients", "arrival", "arrivals",
+                    "admission", "admissions", "discharge", "discharges",
+                    "bed", "beds", "occupancy", "length of stay", "alos",
+                    "record", "records", "history", "historical", "daily",
+                    "weekend", "weekday", "hospital", "volume", "icu",
+                ]
+            )
+            pred_intent, pred_conf = classify_hospital_intent(raw_query, min_confidence=0.22)
+            if not has_census_domain_kw and not where_conds and pred_intent == "out_of_domain":
+                return {
+                    "success": False,
+                    "answer_summary": (
+                        "I couldn't map that question to a hospital operational dataset. "
+                        "Try asking about **bed occupancy**, **blood bank reserves**, **staff shortages**, "
+                        "**medical supplies**, **Monday arrivals**, or **active alerts**."
+                    ),
+                    "sql_query": "",
+                    "table_name": "",
+                    "df": pd.DataFrame(),
+                    "insights": [],
+                    "error": f"Unrecognized query intent (confidence={pred_conf})"
+                }
             where_str = f"WHERE {' AND '.join(where_conds)}" if where_conds else ""
             sql = f"""SELECT 
     date, 
@@ -997,6 +1046,19 @@ FROM hospital_census_daily
 ORDER BY date DESC
 LIMIT {limit};"""
             summary = f"Recent daily census records for {detected_day or ('weekend' if is_weekend else 'all days')} (showing {limit} records)."
+
+    # Validate generated SQL before execution
+    is_safe_sql, safety_err = validate_readonly_sql(sql)
+    if not is_safe_sql:
+        return {
+            "success": False,
+            "answer_summary": f"Query blocked by read-only SQL safety guard: {safety_err}",
+            "sql_query": "",
+            "table_name": table_name,
+            "df": pd.DataFrame(),
+            "insights": [],
+            "error": safety_err
+        }
 
     # Execute generated SQL query with safe SQLite fallback
     try:
@@ -1051,7 +1113,7 @@ LIMIT {limit};"""
                 "insights": insights,
                 "error": None
             }
-        except Exception as sq_err:
+        except Exception:
             return {
                 "success": False,
                 "answer_summary": f"Could not execute query: {e}",

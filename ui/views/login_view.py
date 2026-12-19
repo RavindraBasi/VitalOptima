@@ -933,7 +933,7 @@ def _render_login_card(is_demo_mode: bool):
                 placeholder="Enter password",
                 key="login_pass_input",
             )
-            submitted = st.form_submit_button("Sign In →", type="primary", use_container_width=True)
+            submitted = st.form_submit_button("Sign In →", type="primary", width="stretch")
 
         if submitted:
             clean_u = (username or "").strip().lower()
@@ -969,14 +969,14 @@ def _render_login_card(is_demo_mode: bool):
 
             demo_c1, demo_c2 = st.columns(2)
             with demo_c1:
-                if st.button("👑 Admin (Command Center)", type="secondary", use_container_width=True, key="quick_admin_btn"):
+                if st.button("👑 Admin (Command Center)", type="secondary", width="stretch", key="quick_admin_btn"):
                     u = authenticate_user("admin", "Admin@Vital2026!")
                     if u:
                         _complete_login(u)
                     else:
                         st.error("❌ Unable to sign in as Admin. Check account status.")
             with demo_c2:
-                if st.button("🏥 Admission Officer", type="secondary", use_container_width=True, key="quick_admit_btn"):
+                if st.button("🏥 Admission Officer", type="secondary", width="stretch", key="quick_admit_btn"):
                     u = authenticate_user("admit_officer", "Admit@Vital2026!")
                     if u:
                         _complete_login(u)

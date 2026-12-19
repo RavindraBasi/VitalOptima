@@ -299,6 +299,28 @@ def init_db():
         except Exception as e:
             print(f"[DB] Notice syncing default users to Postgres: {e}")
 
+    # --- Bed-level operational status registry (non-destructive migration) ---
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bed_status (
+            bed_number TEXT PRIMARY KEY,
+            department TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Available'
+                CHECK (status IN (
+                    'Available',
+                    'Occupied',
+                    'EVS Cleaning',
+                    'Maintenance'
+                )),
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT 'system'
+        )
+    """)
+
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_bed_status_department
+        ON bed_status(department)
+    """)
+
     # --- 2. Patient Admissions Table ---
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS patient_admissions (
@@ -469,7 +491,7 @@ def init_db():
 def log_decision(category, recommendation, decision, modified_details="", administrator="Admin (AD)", rationale=""):
     """Logs an administrator decision into Neon PostgreSQL, with fallback to SQLite."""
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
-    
+
     # Try PostgreSQL first
     pg_success = False
     if POSTGRES_AVAILABLE:
@@ -553,7 +575,7 @@ def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", r
     if not results_json and results_dict is not None:
         results_json = json.dumps(results_dict, default=str)
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
-    
+
     # Try PostgreSQL first
     if POSTGRES_AVAILABLE:
         try:

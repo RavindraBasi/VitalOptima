@@ -9,13 +9,20 @@
     "random_forest": {
       "n_estimators": 100,
       "max_depth": 6,
-      "min_samples_split": 4
+      "min_samples_split": 4,
+      "min_samples_leaf": 2
     },
     "ridge": {
-      "alpha": 1.0
+      "preprocessing": "StandardScaler",
+      "alpha": 10.0,
+      "previous_config": {
+        "preprocessing": "none",
+        "alpha": 1.0
+      }
     }
   },
   "conformal_alpha": 0.1,
+  "conformal_method": "finite_sample_order_statistic",
   "backtest_folds": 5,
   "backtest_horizon": 7
 }

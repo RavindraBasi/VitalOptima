@@ -1,0 +1,97 @@
+{
+  "evaluation_timestamp_utc": "2026-12-19 04:39:32 UTC",
+  "methodology": {
+    "prediction_procedure": "sequential_one_day_ahead",
+    "rolling_backtest_block_horizon_days": 7,
+    "horizon_explanation": "Preserves the existing P1-P4 methodology: each row's predictors use strictly prior shift(1) observations (lag_1, lag_7, rolling_3, rolling_7, causal_vol_7), so rolling-origin 7-day folds and held-out test splits evaluate sequential 1-day-ahead forecasts without using any contemporaneous or future target values.",
+    "split_strategy": "Chronological 70% Train / 15% Calibration / 15% Untouched Test (no shuffling)",
+    "target_definition": "inpatient_beds_used (all-cause daily occupied inpatient beds in CA; NOT ED arrivals)",
+    "evaluation_tracks": {
+      "main_chronological_heldout_test": "Primary held-out evaluation (70% train / 15% calibration / 15% untouched test: 2023-10-14 to 2024-04-26, n=196).",
+      "six_window_walk_forward_diagnostic": "Diagnostic multi-window conformal evaluation across 6 non-overlapping 120-day test windows (W1-W6, n=720) with strictly prior 90-day calibration pools and cumulative expanding training.",
+      "ten_fold_walk_forward_diagnostic": "Diagnostic expanding-window backtest over 10 7-day sequential 1-day-ahead blocks (2022-03-10 to 2024-04-19, n=70 total observations)."
+    },
+    "evaluation_overlap_and_scope_disclosure": "Both the 6-window walk-forward diagnostic and the 10-fold walk-forward diagnostic use cumulative expanding training histories (sharing overlapping prior training data across folds/windows) and cover 2022-2024 calendar ranges that overlap the main 70/15/15 calibration and held-out test periods (2023-04-03 to 2024-04-26). Treat them as parallel walk-forward diagnostics rather than mutually independent out-of-sample test sets.",
+    "individual_window_coverage_caveat": "Aggregate ~90% conformal coverage across W1-W6 averages opposing seasonal regimes (e.g., calm-calibrated undercoverage in winter-onset windows W2/W5 vs. winter-calibrated overcoverage in spring/summer W3/W4, with zero surge days in W1/W4) and must NOT be presented as evidence of uniform 90% coverage in every period."
+  },
+  "models": {
+    "ridge": {
+      "preprocessing": "StandardScaler",
+      "alpha": 10.0,
+      "previous_config": {
+        "preprocessing": "none",
+        "alpha": 1.0
+      }
+    },
+    "random_forest": {
+      "n_estimators": 100,
+      "max_depth": 6,
+      "min_samples_split": 4,
+      "min_samples_leaf": 2
+    }
+  },
+  "aci_configuration": {
+    "alpha": 0.1,
+    "gamma": 0.05,
+    "alpha_min": 0.01,
+    "alpha_max": 0.5,
+    "causal_vol_window": 7,
+    "alpha_bounds_note": "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median after prolonged calm stretches.",
+    "hybrid_note": "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+  },
+  "provenance": {
+    "dataset_csv": "data/external_ca_hospital_occupancy_daily.csv",
+    "dataset_csv_sha256": "8A90DED29CD7ACB82A6D9B88138246F58D175DA617665A3D9328B41029FF7D44",
+    "dataset_id": "9t9r-e5a3",
+    "official_url": "https://data.cdc.gov/d/9t9r-e5a3",
+    "jurisdiction": "CA",
+    "date_range": {
+      "start": "2020-10-01",
+      "end": "2024-04-26"
+    },
+    "number_of_records": 1304,
+    "target_column": "inpatient_beds_used"
+  },
+  "feature_configurations": {
+    "target_lag_only": {
+      "target_column": "inpatient_beds_used",
+      "include_auxiliary": false,
+      "warmup_rows_dropped": 7,
+      "effective_rows": 1297,
+      "feature_cols": [
+        "dow_sin",
+        "dow_cos",
+        "doy_sin",
+        "doy_cos",
+        "lag_1_beds_used",
+        "lag_7_beds_used",
+        "rolling_3_beds_used",
+        "rolling_7_beds_used",
+        "causal_vol_7"
+      ],
+      "auxiliary_delay_disclosure": null
+    },
+    "target_lag_plus_auxiliary_experimental": {
+      "target_column": "inpatient_beds_used",
+      "include_auxiliary": true,
+      "warmup_rows_dropped": 7,
+      "effective_rows": 1297,
+      "feature_cols": [
+        "dow_sin",
+        "dow_cos",
+        "doy_sin",
+        "doy_cos",
+        "lag_1_beds_used",
+        "lag_7_beds_used",
+        "rolling_3_beds_used",
+        "rolling_7_beds_used",
+        "causal_vol_7",
+        "lag_1_icu_beds_used",
+        "lag_1_beds_total",
+        "lag_1_covid_admissions",
+        "lag_1_reporting_participation_pct"
+      ],
+      "auxiliary_delay_disclosure": "Historical lagged auxiliary values (lag_1_icu_beds_used, lag_1_beds_total, lag_1_covid_admissions, lag_1_reporting_participation_pct) reflect retrospective CDC/HHS daily snapshots and may not have been finalized in real time due to hospital reporting delays and subsequent back-revision. Use target-lag-only features for strict real-time deployment baselines."
+    }
+  }
+}

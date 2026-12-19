@@ -1006,7 +1006,7 @@ def get_base64_image(image_path: Path) -> str:
 
 def main():
     print("=== Generating VitalOptima Professional Project Report PDF ===")
-    
+
     # 1. Read Template (Inlined or external)
     if TEMPLATE_HTML.exists():
         with open(TEMPLATE_HTML, "r", encoding="utf-8") as f:
@@ -1040,7 +1040,7 @@ def main():
     edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
     if not os.path.exists(edge_path):
         edge_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
-    
+
     if not os.path.exists(edge_path):
         # Fallback to Google Chrome
         edge_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"

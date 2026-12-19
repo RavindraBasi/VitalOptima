@@ -9,7 +9,8 @@ import os
 import json
 import re
 import pandas as pd
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any
+from src.nlp_intent import WhatIfParameters, get_nlp_logger, new_request_id, is_valid_llm_key
 
 # Baseline hospital capacities and occupancies (calibrated to VitalOptima command center)
 BASE_ED, CAP_ED = 45, 45
@@ -495,9 +496,16 @@ Only return valid JSON.
         table_rows = data.get("table_rows", [])
         primary_df = pd.DataFrame(table_rows) if table_rows else pd.DataFrame()
 
-        surge = float(data.get("parameters", {}).get("surge", 50))
-        icu = float(data.get("parameters", {}).get("icu_outage", 20))
-        staff = float(data.get("parameters", {}).get("staff_loss", 10))
+        raw_params = data.get("parameters", {})
+        validated_llm = WhatIfParameters.validate(
+            surge=raw_params.get("surge", 50),
+            icu_outage=raw_params.get("icu_outage", 20),
+            staff_loss=raw_params.get("staff_loss", 10),
+            matched_intent=str(data.get("matched_intent", "overview")),
+        )
+        surge = validated_llm.surge
+        icu = validated_llm.icu_outage
+        staff = validated_llm.staff_loss
 
         # Build standard lenses for lens switcher
         df_staff = _build_staffing_table(surge, staff)
@@ -561,12 +569,20 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
     Parses natural language English what-if questions, extracts stress parameters,
     identifies clinical inquiry intent, executes simulations, and returns tailored
     intent-specific analytical tables and executive takeaways.
-    Uses Google Gemini AI if API key is provided, with seamless fallback to deterministic physics model.
+    Uses Google Gemini / xAI Grok / OpenAI if a valid API key is provided, with
+    seamless fallback to deterministic physics model.
     """
-    q_raw = query.strip()
+    import time as _time
+    req_id = new_request_id()
+    logger = get_nlp_logger()
+    t0 = _time.monotonic()
+
+    q_raw = (query or "").strip()
     q = q_raw.lower()
+    logger.info(f"[req={req_id}] What-If NLP request received (length={len(q_raw)})")
 
     if not q:
+        logger.warning(f"[req={req_id}] What-If NLP rejected empty query")
         return {
             "success": False,
             "error": "Please enter a simulation query.",
@@ -577,11 +593,16 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
     # Step 0: Try xAI Grok, OpenAI, or Google Gemini API if valid key is present
     effective_key = api_key or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY")
     k_clean = str(effective_key).strip() if effective_key else ""
-    is_valid_key = bool(k_clean and not k_clean.startswith("your_") and not k_clean.startswith("dummy_") and (k_clean.startswith("xai-") or k_clean.startswith("AIza") or k_clean.startswith("sk-") or api_key is not None))
-    if is_valid_key:
-        gemini_result = run_gemini_what_if_simulation(q_raw, str(effective_key).strip())
+    if is_valid_llm_key(k_clean):
+        logger.info(f"[req={req_id}] What-If NLP routing to external LLM provider")
+        gemini_result = run_gemini_what_if_simulation(q_raw, k_clean)
         if gemini_result and gemini_result.get("success"):
+            elapsed_ms = round((_time.monotonic() - t0) * 1000, 1)
+            logger.info(f"[req={req_id}] What-If LLM completed in {elapsed_ms}ms")
             return gemini_result
+        logger.info(f"[req={req_id}] What-If LLM fallback activated -> deterministic physics")
+    else:
+        logger.info(f"[req={req_id}] What-If provider=deterministic")
 
     # Step 1: Deterministic Physics Model
     surge = 0.0
@@ -634,13 +655,15 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
         surge = 100.0
 
     # Step 3: Extract explicit ICU Outage percentage or absolute bed loss
-    m_icu = re.search(r'(\d+(?:\.\d+)?)\s*' + PCT + r'\s*(?:(?:critical\s+care|icu|hospital)\s+)*(?:icu|bed|critical care)\s*(?:outage|loss|reduction|closure|offline|shutdown|shut\s*down|lockdown)', q)
+    m_icu = re.search(r'(\d+(?:\.\d+)?)\s*' + PCT + r'\s*(?:of\s+)?(?:(?:critical\s+care|icu|hospital)\s+)*(?:icu|bed|critical care)\s*(?:are\s+|were\s+|become\s+|get\s+)?(?:outage|loss|reduction|closure|offline|shutdown|shut\s*down|lockdown|unavailable)', q)
     if not m_icu:
-        m_icu = re.search(r'(?:icu|intensive care|critical care)\s*(?:outage|loss|closure|reduction|offline|shutdown|closed|lockdown)\s*(?:of|by|to|\:|\=)?\s*(\d+(?:\.\d+)?)\s*' + PCT, q)
+        m_icu = re.search(r'(?:icu|intensive care|critical care)\s*(?:capacity\s+)?(?:outage|loss|closure|reduction|decreases?|drops?|offline|shutdown|closed|lockdown)\s*(?:of|by|to|\:|\=)?\s*(\d+(?:\.\d+)?)\s*' + PCT, q)
     if not m_icu:
         m_icu = re.search(r'(?:shuts?\s+down|closes?|loses?|outage\s+of)\s*(\d+(?:\.\d+)?)\s*' + PCT + r'\s*(?:of\s+)?(?:the\s+)?(?:icu|critical care|icu beds?)', q)
     if not m_icu:
-        m_icu_beds = re.search(r'(\d+)\s*(?:icu beds?|critical care beds?)\s*(?:out|lost|closed|contaminated|offline|damaged|quarantine|shut\s*down)', q)
+        m_icu_beds = re.search(r'(\d+)\s*(?:icu beds?|critical care beds?)\s*(?:are\s+|were\s+|become\s+|get\s+)?(?:out|lost|closed|contaminated|offline|damaged|quarantined?|shut\s*down|unavailable)', q)
+        if not m_icu_beds:
+            m_icu_beds = re.search(r'(?:icu|critical care)\s*(?:capacity\s+)?(?:decreases?|drops?|reduced?|loses?|cuts?)\s*(?:by\s+)?(\d+)\s*(?:beds?|icu beds?)', q)
         if m_icu_beds:
             beds_lost = float(m_icu_beds.group(1))
             icu_outage = min(100.0, round((beds_lost / CAP_ICU) * 100.0, 1))
@@ -650,11 +673,11 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
         icu_outage = 50.0
 
     # Step 4: Extract explicit Staff Absenteeism percentage or nurse count
-    m_staff = re.search(r'(\d+(?:\.\d+)?)\s*' + PCT + r'\s*(?:(?:clinical|nursing|hospital)\s+)*(?:staff|nurse|personnel|workforce)\s*(?:absenteeism|shortage|loss|illness|sick|deficit|dropout)', q)
+    m_staff = re.search(r'(\d+(?:\.\d+)?)\s*' + PCT + r'\s*(?:of\s+)?(?:(?:clinical|nursing|hospital)\s+)*(?:staff|nurses?|personnel|workforce)\s*(?:are\s+|were\s+|become\s+|get\s+|go\s+)?(?:absenteeism|absent|shortage|loss|illness|sick|deficit|dropout|unavailable|off\s*duty)', q)
     if not m_staff:
-        m_staff = re.search(r'(?:staff|nurse|personnel|workforce)\s*(?:absenteeism|shortage|loss|illness|sick|deficit|dropout)\s*(?:of|by|to|\:|\=)?\s*(\d+(?:\.\d+)?)\s*' + PCT, q)
+        m_staff = re.search(r'(?:staff|nurses?|personnel|workforce)\s*(?:absenteeism|shortage|loss|illness|sick|deficit|dropout|unavailability)\s*(?:of|by|to|\:|\=)?\s*(\d+(?:\.\d+)?)\s*' + PCT, q)
     if not m_staff:
-        m_nurses_absent = re.search(r'(\d+)\s*(?:nurses?|staff|personnel)\s*(?:absent|sick|calling in|missing|lost|strike|dropout|deficit)', q)
+        m_nurses_absent = re.search(r'(\d+)\s*(?:nurses?|staff|personnel)\s*(?:are\s+|were\s+|become\s+|get\s+|go\s+)?(?:absent|sick|calling in|missing|lost|strike|dropout|deficit|unavailable|off\s*duty)', q)
         if m_nurses_absent:
             count = float(m_nurses_absent.group(1))
             staff_loss = min(50.0, round((count / BASE_NURSES) * 100.0, 1))
@@ -681,6 +704,11 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
         else:
             surge, icu_outage, staff_loss = 50.0, 20.0, 10.0
             detected_preset_name = "Standard 50% Stress Simulation"
+
+    validated_det = WhatIfParameters.validate(surge=surge, icu_outage=icu_outage, staff_loss=staff_loss)
+    surge = validated_det.surge
+    icu_outage = validated_det.icu_outage
+    staff_loss = validated_det.staff_loss
 
     # Mathematical Simulation Calculations
     eff_ed = CAP_ED

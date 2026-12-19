@@ -12,8 +12,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime
 
-from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, render_metric_card, escape_html, get_user_display_context
+from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
+from ui.components import render_top_nav, render_footer, render_metric_card
 from src.ai_analytics import (
     load_daily_census,
     load_forecast_outputs,
@@ -22,6 +22,9 @@ from src.ai_analytics import (
 )
 from src.grok_client import (
     get_api_key,
+    get_gemini_api_key,
+    is_grok_available,
+    is_gemini_available,
     generate_grok_insights,
     generate_deterministic_insights,
     answer_agent_question,
@@ -49,12 +52,13 @@ def _init_ai_session_state():
 def show_ai_insights():
     """Main view renderer for Grok-Powered AI Insights & Improvement Agent."""
     _init_ai_session_state()
-    u_initials, u_name = get_user_display_context()
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
 
-    # Effective API key (env or runtime)
-    current_key = get_api_key(st.session_state["runtime_xai_key"])
-    has_grok = bool(current_key and len(current_key) > 10 and not current_key.startswith("your_"))
+    # Effective API key (env or runtime override)
+    override_key = st.session_state["runtime_xai_key"] or None
+    has_grok = is_grok_available(override_key)
+    has_gemini = is_gemini_available(override_key)
+    current_key = get_api_key(override_key) if has_grok else get_gemini_api_key(override_key)
 
     # Top Brand / Header Section
     st.html("""
@@ -92,6 +96,17 @@ def show_ai_insights():
                 </div>
             </div>
             """)
+        elif has_gemini:
+            st.html("""
+            <div style="background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 8px; padding: 0.55rem 0.9rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.85rem;">
+                <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: #166534; font-weight: 600;">
+                    <span>🟢</span> Google Gemini Connected (<code>gemini-2.5-flash</code>)
+                </div>
+                <div style="font-size: 0.74rem; color: #15803D;">
+                    Live Generative Reasoning & Evidence Synthesis Active
+                </div>
+            </div>
+            """)
         else:
             st.html("""
             <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.55rem 0.9rem; margin-bottom: 0.85rem; display: flex; align-items: center; justify-content: space-between;">
@@ -105,17 +120,17 @@ def show_ai_insights():
             """)
 
     with col_stat2:
-        with st.popover("⚙️ Engine Settings", help="Configure xAI API credentials and model parameters"):
-            st.markdown("##### xAI Grok Engine Configuration")
+        with st.popover("⚙️ Engine Settings", help="Configure Gemini or xAI API credentials and model parameters"):
+            st.markdown("##### AI Engine Configuration")
             key_input = st.text_input(
-                "xAI API Key (Session Override)",
+                "Gemini or xAI API Key (Session Override)",
                 value=st.session_state["runtime_xai_key"],
                 type="password",
-                help="Key is stored strictly in memory for this session and never saved or printed."
+                help="Paste a Google Gemini key (AIza...) or xAI Grok key (xai-...). Stored strictly in memory for this session."
             )
             model_input = st.selectbox(
                 "Model Identifier",
-                options=["grok-2-latest", "grok-beta", "grok-2-1212"],
+                options=["gemini-2.5-flash", "gemini-2.0-flash", "grok-2-latest", "grok-beta"],
                 index=0
             )
             if st.button("Apply Engine Settings", type="primary", width="stretch"):
@@ -153,17 +168,18 @@ def show_ai_insights():
             if st.button("🔄 Refresh Analysis", type="primary", width="stretch"):
                 with st.spinner("Synthesizing hospital telemetry..."):
                     ev = build_evidence_package()
-                    if has_grok:
+                    if has_grok or has_gemini:
                         new_data, err = generate_grok_insights(
                             evidence=ev,
                             api_key=current_key,
                             model_name=st.session_state["selected_xai_model"]
                         )
                         if err:
-                            st.warning(f"Grok note: {err}")
+                            st.warning(f"AI note: {err}")
                             st.session_state["ai_insights_source"] = "Deterministic Engine (Fallback)"
                         else:
-                            st.session_state["ai_insights_source"] = f"Grok ({st.session_state['selected_xai_model']})"
+                            provider_lbl = "Grok" if has_grok else "Gemini"
+                            st.session_state["ai_insights_source"] = f"{provider_lbl} ({st.session_state['selected_xai_model']})"
                         st.session_state["ai_insights_data"] = new_data
                     else:
                         st.session_state["ai_insights_data"] = generate_deterministic_insights(ev)
@@ -640,24 +656,25 @@ def show_ai_insights():
         </div>
         """)
 
-        # Quick Inquiries Chips
+        # Quick Inquiries Chips (execute immediately on click)
         st.html("<div style='font-size: 0.78rem; font-weight: 700; color: #475569; margin-bottom: 0.35rem;'>⚡ Quick Inquiry Chips:</div>")
+        clicked_chip_prompt = None
         col_q1, col_q2, col_q3 = st.columns(3)
         with col_q1:
-            if st.button("🚨 Most critical risks next 7 days?", width="stretch"):
-                st.session_state["user_query_input"] = "What are the most important risks over the next seven days?"
-            if st.button("🏥 Which unit has recurring pressure?", width="stretch"):
-                st.session_state["user_query_input"] = "Which department has the most recurring capacity pressure?"
+            if st.button("🚨 Most critical risks next 7 days?", key="ai_chip_1", width="stretch"):
+                clicked_chip_prompt = "What are the most important risks over the next seven days?"
+            if st.button("🏥 Which unit has recurring pressure?", key="ai_chip_2", width="stretch"):
+                clicked_chip_prompt = "Which department has the most recurring capacity pressure?"
         with col_q2:
-            if st.button("📉 Where does forecast make errors?", width="stretch"):
-                st.session_state["user_query_input"] = "Where does our forecasting model make the largest errors?"
-            if st.button("📦 Which supplies need monitoring?", width="stretch"):
-                st.session_state["user_query_input"] = "Which inventory items need closer monitoring?"
+            if st.button("📉 Where does forecast make errors?", key="ai_chip_3", width="stretch"):
+                clicked_chip_prompt = "Where does our forecasting model make the largest errors?"
+            if st.button("📦 Which supplies need monitoring?", key="ai_chip_4", width="stretch"):
+                clicked_chip_prompt = "Which inventory items need closer monitoring?"
         with col_q3:
-            if st.button("⚡ What if demand surges by 15%?", width="stretch"):
-                st.session_state["user_query_input"] = "What happens if demand increases by 15%?"
-            if st.button("🚑 How to reduce ED overload?", width="stretch"):
-                st.session_state["user_query_input"] = "What improvements could reduce the risk of ED overload?"
+            if st.button("⚡ What if demand surges by 15%?", key="ai_chip_5", width="stretch"):
+                clicked_chip_prompt = "What happens if demand increases by 15%?"
+            if st.button("🚑 How to reduce ED overload?", key="ai_chip_6", width="stretch"):
+                clicked_chip_prompt = "What improvements could reduce the risk of ED overload?"
 
         st.html("<div style='height: 0.65rem;'></div>")
 
@@ -717,41 +734,48 @@ def show_ai_insights():
 
         st.html("<div style='height: 0.45rem;'></div>")
 
-        # Question Input Box
-        default_val = st.session_state.get("user_query_input", "")
-        user_prompt = st.text_input(
-            "Enter your operational inquiry for VitalOptima AI:",
-            value=default_val,
-            placeholder="e.g., 'What happens if admissions increase by 20%?' or 'Compare forecast with historical trends.'"
-        )
+        # Question Input Form (atomic submission prevents first-click blur race condition)
+        with st.form("form_ai_insights_qa", clear_on_submit=True):
+            user_prompt = st.text_input(
+                "Enter your operational inquiry for VitalOptima AI:",
+                placeholder="e.g., 'What happens if admissions increase by 20%?' or 'Compare forecast with historical trends.'",
+                key="ai_insights_query_box"
+            )
+            col_sub1, col_sub2 = st.columns([1.4, 3.6])
+            with col_sub1:
+                send_btn = st.form_submit_button("Ask VitalOptima AI", type="primary", width="stretch")
+            with col_sub2:
+                clear_btn = st.form_submit_button("Clear Conversation")
 
-        col_sub1, col_sub2 = st.columns([1, 4])
-        with col_sub1:
-            send_btn = st.button("Ask Grok AI", type="primary", width="stretch")
-        with col_sub2:
-            if st.button("Clear Conversation"):
-                st.session_state["ai_chat_history"] = []
-                st.session_state["user_query_input"] = ""
-                st.rerun()
+        if clear_btn:
+            st.session_state["ai_chat_history"] = []
+            st.rerun()
 
-        if send_btn and user_prompt.strip():
+        clean_prompt = clicked_chip_prompt or ((user_prompt or "").strip() if send_btn else "")
+        if send_btn and not clean_prompt:
+            st.warning("Please enter an operational question before submitting.")
+        elif clean_prompt:
             with st.spinner("AI Agent analyzing hospital records and synthesizing response..."):
-                ans, tools_trace = answer_agent_question(
-                    question=user_prompt.strip(),
-                    conversation_history=st.session_state["ai_chat_history"],
-                    api_key=current_key,
-                    model_name=st.session_state["selected_xai_model"]
-                )
-                st.session_state["ai_chat_history"].append({
-                    "role": "user",
-                    "content": user_prompt.strip()
-                })
-                st.session_state["ai_chat_history"].append({
-                    "role": "assistant",
-                    "content": ans,
-                    "tools": tools_trace
-                })
-                st.session_state["user_query_input"] = ""
+                    try:
+                        ans, tools_trace = answer_agent_question(
+                            question=clean_prompt,
+                            conversation_history=st.session_state["ai_chat_history"],
+                            api_key=current_key,
+                            model_name=st.session_state["selected_xai_model"]
+                        )
+                    except Exception as exc:
+                        ans = f"⚠️ Unable to process inquiry: {str(exc)}"
+                        tools_trace = []
+                    st.session_state["ai_chat_history"].append({
+                        "role": "user",
+                        "content": clean_prompt
+                    })
+                    st.session_state["ai_chat_history"].append({
+                        "role": "assistant",
+                        "content": ans,
+                        "tools": tools_trace
+                    })
+                    st.rerun()
 
         # Display Chat History
         if st.session_state.get("ai_chat_history"):
@@ -760,25 +784,24 @@ def show_ai_insights():
                 if msg["role"] == "user":
                     st.html(f"""
                     <div style="background: #EEF2FF; border-radius: 8px; padding: 0.65rem 0.95rem; margin-bottom: 0.45rem; border-left: 4px solid #1E60F2;">
-                        <strong>User:</strong> {escape_html(msg['content'])}
+                        <strong>User:</strong> {msg['content']}
                     </div>
                     """)
                 else:
                     tools = msg.get("tools", [])
                     tools_html = ""
                     if tools:
-                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{escape_html(t.get('tool', 'tool'))}</code>" for t in tools])
+                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{t.get('tool', 'tool')}</code>" for t in tools])
                         tools_html = f"<div style='font-size:0.73rem; color:#64748B; margin-bottom:0.4rem;'><strong>Safe Tools Executed:</strong> {tool_badges}</div>"
 
-                    st.html(f"""
-                    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.9rem; margin-bottom: 0.85rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                    with st.container(border=True):
+                        st.html(f"""
                         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem;">
                             <span style="font-weight: 700; color: #1E60F2; font-size: 0.88rem;">🤖 VitalOptima AI:</span>
                             <span style="font-size: 0.7rem; color: #94A3B8;">Grounded Response</span>
                         </div>
                         {tools_html}
-                        <div style="font-size: 0.88rem; color: #1E293B; line-height: 1.5; white-space: pre-wrap;">{escape_html(msg['content'])}</div>
-                    </div>
-                    """)
+                        """)
+                        st.markdown(msg['content'])
 
     render_footer()

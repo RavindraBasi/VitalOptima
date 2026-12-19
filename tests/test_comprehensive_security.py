@@ -13,6 +13,7 @@ import time
 import uuid
 import secrets
 import sqlite3
+from unittest.mock import patch
 from config import DB_PATH
 from services.auth_service import (
     authenticate_user, hash_password, verify_password,
@@ -223,6 +224,32 @@ class TestComprehensiveSecuritySuite(unittest.TestCase):
         revoke_server_session(token)
 
         self.assertIsNone(validate_server_session(token))
+
+    def test_session_validation_store_error_does_not_log_out_user(self):
+        """A transient user-store error must not be treated as an invalid account."""
+        import streamlit as st
+
+        token = create_server_session("admin")
+        cached_user = {
+            "username": "admin",
+            "role": ROLE_ADMIN,
+            "session_token": token,
+        }
+        st.session_state["authenticated_user"] = cached_user.copy()
+        st.session_state["_last_token_validation_ts"] = 0
+
+        try:
+            with patch(
+                "services.auth_service.get_user_by_username",
+                side_effect=RuntimeError("temporary user-store failure")
+            ):
+                resolved_user = get_current_user()
+
+            self.assertIsNotNone(resolved_user)
+            self.assertEqual(resolved_user["session_token"], token)
+            self.assertIsNotNone(validate_server_session(token))
+        finally:
+            revoke_server_session(token)
 
     def test_13_deactivated_account_invalidates_all_active_sessions(self):
         """Scenario 13: Deactivating user immediately invalidates active sessions."""

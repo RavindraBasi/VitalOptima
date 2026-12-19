@@ -44,6 +44,9 @@ desktop.ini
 .coverage
 htmlcov/
 
+# Large external raw datasets (must not be committed to Git)
+data/raw/
+
 # Python packaging & distribution
 dist/
 build/

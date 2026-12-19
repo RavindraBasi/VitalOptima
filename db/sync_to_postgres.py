@@ -19,13 +19,13 @@ def main():
     print("=" * 60)
     print("VitalOptima - Neon PostgreSQL Migration & Data Sync")
     print("=" * 60)
-    
+
     print("\n[Step 1/3] Testing PostgreSQL Cloud Connectivity...")
     ok, info = test_connection()
     if not ok:
         print(f"FAILED Connection error: {info.get('error')}")
         sys.exit(1)
-        
+
     print("SUCCESS! Connected to Neon PostgreSQL:")
     print(f"   Database : {info.get('database')}")
     print(f"   User     : {info.get('user')}")

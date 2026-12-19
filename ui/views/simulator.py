@@ -68,9 +68,12 @@ def show_simulator():
         """, unsafe_allow_html=True)
 
         # LLM Engine Configuration Drawer (xAI Grok / Google Gemini / Local Engine)
-        active_gemini_key = st.session_state.get("gemini_api_key") or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
-        has_key = bool(active_gemini_key and str(active_gemini_key).strip())
-        is_grok = bool(os.environ.get("XAI_API_KEY") or (has_key and str(active_gemini_key).startswith("xai-")))
+        raw_key = st.session_state.get("gemini_api_key") or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+        raw_key_clean = str(raw_key).strip() if raw_key else ""
+        is_grok = raw_key_clean.startswith("xai-")
+        is_gemini_or_openai = raw_key_clean.startswith("AIza") or raw_key_clean.startswith("sk-")
+        has_key = is_grok or is_gemini_or_openai
+        active_gemini_key = raw_key_clean if has_key else None
 
         if is_grok:
             engine_status_badge = "🟢 xAI Grok-2 Active (Cloud LLM)"
@@ -105,7 +108,7 @@ def show_simulator():
 
         # Quick Example Inquiries Chips
         st.markdown("<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>💡 Recommended Stress Test Questions:</p>", unsafe_allow_html=True)
-        
+
         chip_cols = st.columns(4)
         clicked_sim_query = None
 
@@ -115,30 +118,36 @@ def show_simulator():
                 if st.button(label, key=f"sim_chip_{i}", width="stretch"):
                     clicked_sim_query = q_text
 
-        # Search bar input
-        input_col, btn_col, clr_col = st.columns([4, 1.4, 0.9])
-        with input_col:
-            query_input = st.text_input(
-                "Enter your hypothetical emergency inquiry:",
-                value="",
-                placeholder="e.g. What happens if there is an 80% patient surge from a mass casualty incident?",
-                label_visibility="collapsed",
-                key="sim_nlp_text_input"
-            )
-        with btn_col:
-            run_nlp = st.button("🚀 Run Scenario", type="primary", width="stretch", key="sim_run_btn")
-        with clr_col:
-            if st.button("🧹 Clear", width="stretch", key="sim_clear_btn"):
-                st.session_state["sim_nlp_history"] = []
-                st.session_state["sim_active_query"] = None
-                st.rerun()
+        # Search bar form (atomic submission eliminates first-click blur race condition)
+        with st.form("form_sim_nlp", clear_on_submit=True):
+            input_col, btn_col, clr_col = st.columns([4, 1.4, 0.9])
+            with input_col:
+                query_input = st.text_input(
+                    "Enter your hypothetical emergency inquiry:",
+                    value="",
+                    placeholder="e.g. What happens if there is an 80% patient surge from a mass casualty incident?",
+                    label_visibility="collapsed",
+                    key="sim_nlp_text_input"
+                )
+            with btn_col:
+                run_nlp = st.form_submit_button("🚀 Run Scenario", type="primary", width="stretch")
+            with clr_col:
+                clear_nlp = st.form_submit_button("🧹 Clear", width="stretch")
+
+        if clear_nlp:
+            st.session_state["sim_nlp_history"] = []
+            st.session_state["sim_active_query"] = None
+            st.rerun()
 
         # Handle Execution (Prioritize clicked pre-built prompt chips immediately)
         target_query = None
         if clicked_sim_query:
             target_query = clicked_sim_query
-        elif run_nlp and query_input.strip():
-            target_query = query_input.strip()
+        elif run_nlp:
+            if (query_input or "").strip():
+                target_query = query_input.strip()
+            else:
+                st.warning("Please enter a hypothetical scenario before running.")
         elif st.session_state.get("sim_active_query"):
             target_query = st.session_state.pop("sim_active_query")
 
@@ -155,6 +164,7 @@ def show_simulator():
                     res = parse_what_if_query(target_query, api_key=active_gemini_key)
                 except Exception as ex:
                     res = {
+                        "success": True,
                         "scenario_name": "Emergency Stress Simulation",
                         "answer_summary": f"Simulation executed via fallback: {str(ex)}",
                         "engine": "VitalOptima Hospital Physics Engine",
@@ -378,7 +388,7 @@ def show_simulator():
 
                     # Dynamic Query-Intent Table Section with Dimension Switcher
                     st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
-                    
+
                     t_hdr_col, t_lens_col = st.columns([3, 2])
                     with t_hdr_col:
                         tbl_title = r.get("table_title", "📊 Simulation Stress Impact Breakdown")

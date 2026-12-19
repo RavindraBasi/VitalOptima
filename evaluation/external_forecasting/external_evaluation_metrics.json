@@ -1,0 +1,1246 @@
+{
+  "provenance": {
+    "dataset_csv": "data/external_ca_hospital_occupancy_daily.csv",
+    "dataset_csv_sha256": "8A90DED29CD7ACB82A6D9B88138246F58D175DA617665A3D9328B41029FF7D44",
+    "dataset_id": "9t9r-e5a3",
+    "official_url": "https://data.cdc.gov/d/9t9r-e5a3",
+    "jurisdiction": "CA",
+    "date_range": {
+      "start": "2020-10-01",
+      "end": "2024-04-26"
+    },
+    "number_of_records": 1304,
+    "target_column": "inpatient_beds_used"
+  },
+  "methodology": {
+    "prediction_procedure": "sequential_one_day_ahead",
+    "rolling_backtest_block_horizon_days": 7,
+    "horizon_explanation": "Preserves the existing P1-P4 methodology: each row's predictors use strictly prior shift(1) observations (lag_1, lag_7, rolling_3, rolling_7, causal_vol_7), so rolling-origin 7-day folds and held-out test splits evaluate sequential 1-day-ahead forecasts without using any contemporaneous or future target values.",
+    "split_strategy": "Chronological 70% Train / 15% Calibration / 15% Untouched Test (no shuffling)",
+    "target_definition": "inpatient_beds_used (all-cause daily occupied inpatient beds in CA; NOT ED arrivals)",
+    "evaluation_tracks": {
+      "main_chronological_heldout_test": "Primary held-out evaluation (70% train / 15% calibration / 15% untouched test: 2023-10-14 to 2024-04-26, n=196).",
+      "six_window_walk_forward_diagnostic": "Diagnostic multi-window conformal evaluation across 6 non-overlapping 120-day test windows (W1-W6, n=720) with strictly prior 90-day calibration pools and cumulative expanding training.",
+      "ten_fold_walk_forward_diagnostic": "Diagnostic expanding-window backtest over 10 7-day sequential 1-day-ahead blocks (2022-03-10 to 2024-04-19, n=70 total observations)."
+    },
+    "evaluation_overlap_and_scope_disclosure": "Both the 6-window walk-forward diagnostic and the 10-fold walk-forward diagnostic use cumulative expanding training histories (sharing overlapping prior training data across folds/windows) and cover 2022-2024 calendar ranges that overlap the main 70/15/15 calibration and held-out test periods (2023-04-03 to 2024-04-26). Treat them as parallel walk-forward diagnostics rather than mutually independent out-of-sample test sets.",
+    "individual_window_coverage_caveat": "Aggregate ~90% conformal coverage across W1-W6 averages opposing seasonal regimes (e.g., calm-calibrated undercoverage in winter-onset windows W2/W5 vs. winter-calibrated overcoverage in spring/summer W3/W4, with zero surge days in W1/W4) and must NOT be presented as evidence of uniform 90% coverage in every period."
+  },
+  "scale_comparison_caveat": "Raw MAE/RMSE/MAPE metrics on California statewide inpatient occupancy (~47,063 beds/day) must NOT be compared directly against single-hospital synthetic ED arrivals (~174 patients/day) as if they shared identical scale or operational definitions.",
+  "target_lag_only": {
+    "feature_config": "target_lag_only",
+    "experimental_auxiliary_warning": null,
+    "feature_metadata": {
+      "target_column": "inpatient_beds_used",
+      "include_auxiliary": false,
+      "warmup_rows_dropped": 7,
+      "effective_rows": 1297,
+      "feature_cols": [
+        "dow_sin",
+        "dow_cos",
+        "doy_sin",
+        "doy_cos",
+        "lag_1_beds_used",
+        "lag_7_beds_used",
+        "rolling_3_beds_used",
+        "rolling_7_beds_used",
+        "causal_vol_7"
+      ],
+      "auxiliary_delay_disclosure": null
+    },
+    "partitions": {
+      "evaluation_track_role": "main_chronological_heldout_test",
+      "raw_rows": 1304,
+      "effective_rows": 1297,
+      "warmup_rows_dropped": 7,
+      "train": {
+        "n": 907,
+        "start_date": "2020-10-08",
+        "end_date": "2023-04-02"
+      },
+      "calibration": {
+        "n": 194,
+        "start_date": "2023-04-03",
+        "end_date": "2023-10-13"
+      },
+      "test": {
+        "n": 196,
+        "start_date": "2023-10-14",
+        "end_date": "2024-04-26"
+      }
+    },
+    "main_split_point_metrics": {
+      "ridge": {
+        "mae": 472.3,
+        "rmse": 648.03,
+        "mape": 0.99,
+        "wape": 0.98,
+        "bias": -53.37,
+        "r2": 0.833,
+        "mape_eligible_observations": 196
+      },
+      "random_forest": {
+        "mae": 453.13,
+        "rmse": 606.56,
+        "mape": 0.95,
+        "wape": 0.94,
+        "bias": -18.4,
+        "r2": 0.854,
+        "mape_eligible_observations": 196
+      },
+      "persistence": {
+        "mae": 801.09,
+        "rmse": 988.48,
+        "mape": 1.68,
+        "wape": 1.67,
+        "bias": 10.6,
+        "r2": 0.612,
+        "mape_eligible_observations": 196
+      },
+      "seasonal_naive": {
+        "mae": 911.22,
+        "rmse": 1302.12,
+        "mape": 1.92,
+        "wape": 1.9,
+        "bias": 35.21,
+        "r2": 0.327,
+        "mape_eligible_observations": 196
+      }
+    },
+    "residual_diagnostics": {
+      "ridge_durbin_watson": 1.272,
+      "rf_durbin_watson": 1.728
+    },
+    "rolling_10fold_diagnostic": {
+      "evaluation_track_role": "ten_fold_walk_forward_diagnostic",
+      "overlap_note": "Both the 6-window walk-forward diagnostic and the 10-fold walk-forward diagnostic use cumulative expanding training histories (sharing overlapping prior training data across folds/windows) and cover 2022-2024 calendar ranges that overlap the main 70/15/15 calibration and held-out test periods (2023-04-03 to 2024-04-26). Treat them as parallel walk-forward diagnostics rather than mutually independent out-of-sample test sets.",
+      "date_range": "2022-03-10 to 2024-04-19",
+      "summary": {
+        "Persistence": {
+          "mae_mean": 888.31,
+          "mae_std": 232.68,
+          "rmse_mean": 1088.2,
+          "rmse_std": 291.67,
+          "mape_fold_mean": 1.89,
+          "mape_fold_std": 0.47,
+          "mape_pooled": 1.89,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.88,
+          "bias_mean": 76.97
+        },
+        "Seasonal_Naive": {
+          "mae_mean": 653.6,
+          "mae_std": 270.95,
+          "rmse_mean": 807.54,
+          "rmse_std": 381.17,
+          "mape_fold_mean": 1.39,
+          "mape_fold_std": 0.58,
+          "mape_pooled": 1.39,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.38,
+          "bias_mean": 274.26
+        },
+        "Ridge": {
+          "mae_mean": 455.84,
+          "mae_std": 222.44,
+          "rmse_mean": 566.29,
+          "rmse_std": 313.84,
+          "mape_fold_mean": 0.96,
+          "mape_fold_std": 0.45,
+          "mape_pooled": 0.96,
+          "mape_eligible_observations": 70,
+          "wape_mean": 0.96,
+          "bias_mean": 77.96
+        },
+        "Random_Forest": {
+          "mae_mean": 493.98,
+          "mae_std": 232.39,
+          "rmse_mean": 620.52,
+          "rmse_std": 316.52,
+          "mape_fold_mean": 1.05,
+          "mape_fold_std": 0.48,
+          "mape_pooled": 1.05,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.04,
+          "bias_mean": 49.92
+        }
+      }
+    },
+    "rolling_10fold_summary": {
+      "Persistence": {
+        "mae_mean": 888.31,
+        "mae_std": 232.68,
+        "rmse_mean": 1088.2,
+        "rmse_std": 291.67,
+        "mape_fold_mean": 1.89,
+        "mape_fold_std": 0.47,
+        "mape_pooled": 1.89,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.88,
+        "bias_mean": 76.97
+      },
+      "Seasonal_Naive": {
+        "mae_mean": 653.6,
+        "mae_std": 270.95,
+        "rmse_mean": 807.54,
+        "rmse_std": 381.17,
+        "mape_fold_mean": 1.39,
+        "mape_fold_std": 0.58,
+        "mape_pooled": 1.39,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.38,
+        "bias_mean": 274.26
+      },
+      "Ridge": {
+        "mae_mean": 455.84,
+        "mae_std": 222.44,
+        "rmse_mean": 566.29,
+        "rmse_std": 313.84,
+        "mape_fold_mean": 0.96,
+        "mape_fold_std": 0.45,
+        "mape_pooled": 0.96,
+        "mape_eligible_observations": 70,
+        "wape_mean": 0.96,
+        "bias_mean": 77.96
+      },
+      "Random_Forest": {
+        "mae_mean": 493.98,
+        "mae_std": 232.39,
+        "rmse_mean": 620.52,
+        "rmse_std": 316.52,
+        "mape_fold_mean": 1.05,
+        "mape_fold_std": 0.48,
+        "mape_pooled": 1.05,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.04,
+        "bias_mean": 49.92
+      }
+    },
+    "statistical_significance_tests": {
+      "unit_of_analysis": "paired_fold_maes",
+      "n_paired_folds": 10,
+      "Ridge_vs_Random_Forest": {
+        "mean_error_difference": -38.145,
+        "paired_t_test": {
+          "statistic": -1.2148,
+          "p_value": 0.2554
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 18.0,
+          "p_value": 0.375
+        },
+        "statistically_significant_at_05": false,
+        "conclusion": "No statistically significant difference between Ridge and Random Forest at alpha = 0.05 across n = 10 paired folds (Wilcoxon p = 0.3750, paired t-test p = 0.2554). Although Ridge showed lower average fold MAE (mean difference = -38.145), operational preference for Ridge rests on lower parameter variance, near-zero bias, and simplicity. Because fold-level testing uses a small sample (n = 10 paired folds), statistical power is limited and results should be interpreted cautiously."
+      },
+      "Ridge_vs_Persistence": {
+        "mae_reduction_pct": 48.69,
+        "paired_t_test": {
+          "statistic": -7.6648,
+          "p_value": 3.1e-05
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 0.0,
+          "p_value": 0.001953
+        },
+        "statistically_significant_at_05": true
+      },
+      "Ridge_vs_Seasonal_Naive": {
+        "mae_reduction_pct": 30.26,
+        "paired_t_test": {
+          "statistic": -3.2003,
+          "p_value": 0.010827
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 4.0,
+          "p_value": 0.013672
+        },
+        "statistically_significant_at_05": true
+      }
+    },
+    "main_split_conformal": {
+      "historical_surge_threshold": 49489.0,
+      "static_calibration_order_stats": {
+        "calibration_size": 194,
+        "ridge": {
+          "halfwidth": 803.57,
+          "order_statistic_index_1based": 176
+        },
+        "random_forest": {
+          "halfwidth": 763.61,
+          "order_statistic_index_1based": 176
+        }
+      },
+      "ridge": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 83.16,
+          "normal_demand_coverage_pct": 82.8,
+          "peak_surge_coverage_pct": 84.62,
+          "mean_interval_width": 1607.15,
+          "max_interval_width": 1607.15,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 85.71,
+          "normal_demand_coverage_pct": 86.62,
+          "peak_surge_coverage_pct": 82.05,
+          "mean_interval_width": 1804.48,
+          "max_interval_width": 3971.7,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 87.76,
+          "normal_demand_coverage_pct": 87.26,
+          "peak_surge_coverage_pct": 89.74,
+          "mean_interval_width": 1833.74,
+          "max_interval_width": 1992.04,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.78,
+          "normal_demand_coverage_pct": 87.9,
+          "peak_surge_coverage_pct": 92.31,
+          "mean_interval_width": 1905.72,
+          "max_interval_width": 4296.07,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.035
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 90.31,
+          "normal_demand_coverage_pct": 89.81,
+          "peak_surge_coverage_pct": 92.31,
+          "mean_interval_width": 2031.1,
+          "max_interval_width": 5278.25,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.135
+        }
+      },
+      "random_forest": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 83.67,
+          "normal_demand_coverage_pct": 83.44,
+          "peak_surge_coverage_pct": 84.62,
+          "mean_interval_width": 1527.22,
+          "max_interval_width": 1527.22,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 85.2,
+          "normal_demand_coverage_pct": 85.99,
+          "peak_surge_coverage_pct": 82.05,
+          "mean_interval_width": 1769.89,
+          "max_interval_width": 3895.56,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.8,
+          "normal_demand_coverage_pct": 89.17,
+          "peak_surge_coverage_pct": 92.31,
+          "mean_interval_width": 1897.72,
+          "max_interval_width": 2175.01,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.78,
+          "normal_demand_coverage_pct": 89.17,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1961.04,
+          "max_interval_width": 4178.04,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.08
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 90.31,
+          "normal_demand_coverage_pct": 89.17,
+          "peak_surge_coverage_pct": 94.87,
+          "mean_interval_width": 2065.22,
+          "max_interval_width": 5569.94,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.18
+        }
+      }
+    },
+    "multiwindow_diagnostic_summary": {
+      "evaluation_track_role": "six_window_walk_forward_diagnostic",
+      "evaluation_design": {
+        "evaluation_track_role": "walk_forward_diagnostic",
+        "n_windows": 6,
+        "calibration_size_per_window": 90,
+        "test_size_per_window": 120,
+        "surge_threshold_definition": "85th percentile of strictly prior (train + calibration) occupancy per window",
+        "overlap_and_independence_note": "Each window W_k trains and calibrates strictly prior to its own test window, but cumulative expanding training histories overlap across W1-W6 and later windows (W3-W6) overlap the main 70/15/15 calibration and held-out test dates.",
+        "regime_heterogeneity_note": "Aggregate coverage across all 720 days averages calm-calibrated undercoverage in winter-onset windows (W2, W5) with winter-calibrated overcoverage in spring/summer windows (W3, W4), and W1/W4 have n_surge = 0. Inspect per-window results alongside the aggregate.",
+        "aci_config": {
+          "alpha": 0.1,
+          "gamma": 0.05,
+          "alpha_min": 0.01,
+          "alpha_max": 0.5,
+          "causal_vol_window": 7,
+          "alpha_bounds_note": "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median after prolonged calm stretches.",
+          "hybrid_note": "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+        }
+      },
+      "aggregated_across_windows": {
+        "ridge": {
+          "static_split": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 90.0,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 92.79,
+            "mean_interval_width": 2002.5,
+            "max_interval_width": 3079.14,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "normalized_conformal": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.44,
+            "normal_coverage_pct": 89.16,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 1959.62,
+            "max_interval_width": 4749.66,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "rolling_recalibration": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 90.0,
+            "normal_coverage_pct": 89.66,
+            "surge_coverage_pct": 91.89,
+            "mean_interval_width": 1962.01,
+            "max_interval_width": 3351.02,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.72,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 1881.79,
+            "max_interval_width": 4840.81,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci_rolling_hybrid": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.58,
+            "normal_coverage_pct": 89.33,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 1997.09,
+            "max_interval_width": 5645.25,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          }
+        },
+        "random_forest": {
+          "static_split": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 90.97,
+            "normal_coverage_pct": 90.64,
+            "surge_coverage_pct": 92.79,
+            "mean_interval_width": 2101.37,
+            "max_interval_width": 2994.58,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "normalized_conformal": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 88.89,
+            "normal_coverage_pct": 89.16,
+            "surge_coverage_pct": 87.39,
+            "mean_interval_width": 1943.83,
+            "max_interval_width": 5073.16,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "rolling_recalibration": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.86,
+            "normal_coverage_pct": 89.66,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 2002.13,
+            "max_interval_width": 3311.47,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.72,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 2018.82,
+            "max_interval_width": 4917.88,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci_rolling_hybrid": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.58,
+            "normal_coverage_pct": 89.82,
+            "surge_coverage_pct": 88.29,
+            "mean_interval_width": 1999.14,
+            "max_interval_width": 5297.14,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          }
+        }
+      },
+      "per_window_overview": [
+        {
+          "window_id": "W1",
+          "test_date_range": "2022-05-08 to 2022-09-04",
+          "n_test": 120,
+          "n_surge": 0,
+          "ridge_static_overall_pct": 85.0,
+          "ridge_static_surge_pct": null,
+          "ridge_aci_overall_pct": 90.0,
+          "ridge_aci_surge_pct": null,
+          "rf_static_overall_pct": 85.83,
+          "rf_static_surge_pct": null,
+          "rf_aci_overall_pct": 90.0,
+          "rf_aci_surge_pct": null
+        },
+        {
+          "window_id": "W2",
+          "test_date_range": "2022-09-05 to 2023-01-02",
+          "n_test": 120,
+          "n_surge": 23,
+          "ridge_static_overall_pct": 85.83,
+          "ridge_static_surge_pct": 86.96,
+          "ridge_aci_overall_pct": 85.83,
+          "ridge_aci_surge_pct": 91.3,
+          "rf_static_overall_pct": 85.83,
+          "rf_static_surge_pct": 82.61,
+          "rf_aci_overall_pct": 87.5,
+          "rf_aci_surge_pct": 91.3
+        },
+        {
+          "window_id": "W3",
+          "test_date_range": "2023-01-03 to 2023-05-02",
+          "n_test": 120,
+          "n_surge": 49,
+          "ridge_static_overall_pct": 97.5,
+          "ridge_static_surge_pct": 95.92,
+          "ridge_aci_overall_pct": 91.67,
+          "ridge_aci_surge_pct": 89.8,
+          "rf_static_overall_pct": 97.5,
+          "rf_static_surge_pct": 95.92,
+          "rf_aci_overall_pct": 91.67,
+          "rf_aci_surge_pct": 89.8
+        },
+        {
+          "window_id": "W4",
+          "test_date_range": "2023-05-03 to 2023-08-30",
+          "n_test": 120,
+          "n_surge": 0,
+          "ridge_static_overall_pct": 94.17,
+          "ridge_static_surge_pct": null,
+          "ridge_aci_overall_pct": 91.67,
+          "ridge_aci_surge_pct": null,
+          "rf_static_overall_pct": 94.17,
+          "rf_static_surge_pct": null,
+          "rf_aci_overall_pct": 90.83,
+          "rf_aci_surge_pct": null
+        },
+        {
+          "window_id": "W5",
+          "test_date_range": "2023-08-31 to 2023-12-28",
+          "n_test": 120,
+          "n_surge": 10,
+          "ridge_static_overall_pct": 82.5,
+          "ridge_static_surge_pct": 100.0,
+          "ridge_aci_overall_pct": 88.33,
+          "ridge_aci_surge_pct": 100.0,
+          "rf_static_overall_pct": 85.0,
+          "rf_static_surge_pct": 90.0,
+          "rf_aci_overall_pct": 88.33,
+          "rf_aci_surge_pct": 90.0
+        },
+        {
+          "window_id": "W6",
+          "test_date_range": "2023-12-29 to 2024-04-26",
+          "n_test": 120,
+          "n_surge": 29,
+          "ridge_static_overall_pct": 95.0,
+          "ridge_static_surge_pct": 89.66,
+          "ridge_aci_overall_pct": 90.83,
+          "ridge_aci_surge_pct": 89.66,
+          "rf_static_overall_pct": 97.5,
+          "rf_static_surge_pct": 96.55,
+          "rf_aci_overall_pct": 90.0,
+          "rf_aci_surge_pct": 93.1
+        }
+      ]
+    }
+  },
+  "target_lag_plus_auxiliary_experimental": {
+    "feature_config": "target_lag_plus_auxiliary_experimental",
+    "experimental_auxiliary_warning": "Historical lagged auxiliary values (lag_1_icu_beds_used, lag_1_beds_total, lag_1_covid_admissions, lag_1_reporting_participation_pct) reflect retrospective CDC/HHS daily snapshots and may not have been finalized in real time due to hospital reporting delays and subsequent back-revision. Use target-lag-only features for strict real-time deployment baselines.",
+    "feature_metadata": {
+      "target_column": "inpatient_beds_used",
+      "include_auxiliary": true,
+      "warmup_rows_dropped": 7,
+      "effective_rows": 1297,
+      "feature_cols": [
+        "dow_sin",
+        "dow_cos",
+        "doy_sin",
+        "doy_cos",
+        "lag_1_beds_used",
+        "lag_7_beds_used",
+        "rolling_3_beds_used",
+        "rolling_7_beds_used",
+        "causal_vol_7",
+        "lag_1_icu_beds_used",
+        "lag_1_beds_total",
+        "lag_1_covid_admissions",
+        "lag_1_reporting_participation_pct"
+      ],
+      "auxiliary_delay_disclosure": "Historical lagged auxiliary values (lag_1_icu_beds_used, lag_1_beds_total, lag_1_covid_admissions, lag_1_reporting_participation_pct) reflect retrospective CDC/HHS daily snapshots and may not have been finalized in real time due to hospital reporting delays and subsequent back-revision. Use target-lag-only features for strict real-time deployment baselines."
+    },
+    "partitions": {
+      "evaluation_track_role": "main_chronological_heldout_test",
+      "raw_rows": 1304,
+      "effective_rows": 1297,
+      "warmup_rows_dropped": 7,
+      "train": {
+        "n": 907,
+        "start_date": "2020-10-08",
+        "end_date": "2023-04-02"
+      },
+      "calibration": {
+        "n": 194,
+        "start_date": "2023-04-03",
+        "end_date": "2023-10-13"
+      },
+      "test": {
+        "n": 196,
+        "start_date": "2023-10-14",
+        "end_date": "2024-04-26"
+      }
+    },
+    "main_split_point_metrics": {
+      "ridge": {
+        "mae": 477.92,
+        "rmse": 650.47,
+        "mape": 1.0,
+        "wape": 1.0,
+        "bias": -65.13,
+        "r2": 0.832,
+        "mape_eligible_observations": 196
+      },
+      "random_forest": {
+        "mae": 464.62,
+        "rmse": 635.62,
+        "mape": 0.98,
+        "wape": 0.97,
+        "bias": -8.29,
+        "r2": 0.84,
+        "mape_eligible_observations": 196
+      },
+      "persistence": {
+        "mae": 801.09,
+        "rmse": 988.48,
+        "mape": 1.68,
+        "wape": 1.67,
+        "bias": 10.6,
+        "r2": 0.612,
+        "mape_eligible_observations": 196
+      },
+      "seasonal_naive": {
+        "mae": 911.22,
+        "rmse": 1302.12,
+        "mape": 1.92,
+        "wape": 1.9,
+        "bias": 35.21,
+        "r2": 0.327,
+        "mape_eligible_observations": 196
+      }
+    },
+    "residual_diagnostics": {
+      "ridge_durbin_watson": 1.214,
+      "rf_durbin_watson": 1.763
+    },
+    "rolling_10fold_diagnostic": {
+      "evaluation_track_role": "ten_fold_walk_forward_diagnostic",
+      "overlap_note": "Both the 6-window walk-forward diagnostic and the 10-fold walk-forward diagnostic use cumulative expanding training histories (sharing overlapping prior training data across folds/windows) and cover 2022-2024 calendar ranges that overlap the main 70/15/15 calibration and held-out test periods (2023-04-03 to 2024-04-26). Treat them as parallel walk-forward diagnostics rather than mutually independent out-of-sample test sets.",
+      "date_range": "2022-03-10 to 2024-04-19",
+      "summary": {
+        "Persistence": {
+          "mae_mean": 888.31,
+          "mae_std": 232.68,
+          "rmse_mean": 1088.2,
+          "rmse_std": 291.67,
+          "mape_fold_mean": 1.89,
+          "mape_fold_std": 0.47,
+          "mape_pooled": 1.89,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.88,
+          "bias_mean": 76.97
+        },
+        "Seasonal_Naive": {
+          "mae_mean": 653.6,
+          "mae_std": 270.95,
+          "rmse_mean": 807.54,
+          "rmse_std": 381.17,
+          "mape_fold_mean": 1.39,
+          "mape_fold_std": 0.58,
+          "mape_pooled": 1.39,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.38,
+          "bias_mean": 274.26
+        },
+        "Ridge": {
+          "mae_mean": 460.73,
+          "mae_std": 202.15,
+          "rmse_mean": 573.79,
+          "rmse_std": 284.31,
+          "mape_fold_mean": 0.97,
+          "mape_fold_std": 0.41,
+          "mape_pooled": 0.97,
+          "mape_eligible_observations": 70,
+          "wape_mean": 0.97,
+          "bias_mean": 44.18
+        },
+        "Random_Forest": {
+          "mae_mean": 504.71,
+          "mae_std": 237.9,
+          "rmse_mean": 631.28,
+          "rmse_std": 344.06,
+          "mape_fold_mean": 1.07,
+          "mape_fold_std": 0.49,
+          "mape_pooled": 1.07,
+          "mape_eligible_observations": 70,
+          "wape_mean": 1.07,
+          "bias_mean": 47.92
+        }
+      }
+    },
+    "rolling_10fold_summary": {
+      "Persistence": {
+        "mae_mean": 888.31,
+        "mae_std": 232.68,
+        "rmse_mean": 1088.2,
+        "rmse_std": 291.67,
+        "mape_fold_mean": 1.89,
+        "mape_fold_std": 0.47,
+        "mape_pooled": 1.89,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.88,
+        "bias_mean": 76.97
+      },
+      "Seasonal_Naive": {
+        "mae_mean": 653.6,
+        "mae_std": 270.95,
+        "rmse_mean": 807.54,
+        "rmse_std": 381.17,
+        "mape_fold_mean": 1.39,
+        "mape_fold_std": 0.58,
+        "mape_pooled": 1.39,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.38,
+        "bias_mean": 274.26
+      },
+      "Ridge": {
+        "mae_mean": 460.73,
+        "mae_std": 202.15,
+        "rmse_mean": 573.79,
+        "rmse_std": 284.31,
+        "mape_fold_mean": 0.97,
+        "mape_fold_std": 0.41,
+        "mape_pooled": 0.97,
+        "mape_eligible_observations": 70,
+        "wape_mean": 0.97,
+        "bias_mean": 44.18
+      },
+      "Random_Forest": {
+        "mae_mean": 504.71,
+        "mae_std": 237.9,
+        "rmse_mean": 631.28,
+        "rmse_std": 344.06,
+        "mape_fold_mean": 1.07,
+        "mape_fold_std": 0.49,
+        "mape_pooled": 1.07,
+        "mape_eligible_observations": 70,
+        "wape_mean": 1.07,
+        "bias_mean": 47.92
+      }
+    },
+    "statistical_significance_tests": {
+      "unit_of_analysis": "paired_fold_maes",
+      "n_paired_folds": 10,
+      "Ridge_vs_Random_Forest": {
+        "mean_error_difference": -43.98,
+        "paired_t_test": {
+          "statistic": -1.1667,
+          "p_value": 0.2733
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 18.0,
+          "p_value": 0.375
+        },
+        "statistically_significant_at_05": false,
+        "conclusion": "No statistically significant difference between Ridge and Random Forest at alpha = 0.05 across n = 10 paired folds (Wilcoxon p = 0.3750, paired t-test p = 0.2733). Although Ridge showed lower average fold MAE (mean difference = -43.980), operational preference for Ridge rests on lower parameter variance, near-zero bias, and simplicity. Because fold-level testing uses a small sample (n = 10 paired folds), statistical power is limited and results should be interpreted cautiously."
+      },
+      "Ridge_vs_Persistence": {
+        "mae_reduction_pct": 48.13,
+        "paired_t_test": {
+          "statistic": -8.8037,
+          "p_value": 1e-05
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 0.0,
+          "p_value": 0.001953
+        },
+        "statistically_significant_at_05": true
+      },
+      "Ridge_vs_Seasonal_Naive": {
+        "mae_reduction_pct": 29.51,
+        "paired_t_test": {
+          "statistic": -3.1342,
+          "p_value": 0.012039
+        },
+        "wilcoxon_signed_rank": {
+          "statistic": 5.0,
+          "p_value": 0.019531
+        },
+        "statistically_significant_at_05": true
+      }
+    },
+    "main_split_conformal": {
+      "historical_surge_threshold": 49489.0,
+      "static_calibration_order_stats": {
+        "calibration_size": 194,
+        "ridge": {
+          "halfwidth": 780.26,
+          "order_statistic_index_1based": 176
+        },
+        "random_forest": {
+          "halfwidth": 820.17,
+          "order_statistic_index_1based": 176
+        }
+      },
+      "ridge": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 83.16,
+          "normal_demand_coverage_pct": 83.44,
+          "peak_surge_coverage_pct": 82.05,
+          "mean_interval_width": 1560.53,
+          "max_interval_width": 1560.53,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.27,
+          "normal_demand_coverage_pct": 88.54,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1836.69,
+          "max_interval_width": 4042.6,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 87.24,
+          "normal_demand_coverage_pct": 87.26,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1792.48,
+          "max_interval_width": 2025.97,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.27,
+          "normal_demand_coverage_pct": 88.54,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1917.35,
+          "max_interval_width": 4235.65,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.035
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.29,
+          "normal_demand_coverage_pct": 88.54,
+          "peak_surge_coverage_pct": 92.31,
+          "mean_interval_width": 2119.39,
+          "max_interval_width": 5326.22,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.085
+        }
+      },
+      "random_forest": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 84.69,
+          "normal_demand_coverage_pct": 84.08,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1640.34,
+          "max_interval_width": 1640.34,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 86.73,
+          "normal_demand_coverage_pct": 86.62,
+          "peak_surge_coverage_pct": 87.18,
+          "mean_interval_width": 1869.09,
+          "max_interval_width": 4113.92,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.78,
+          "normal_demand_coverage_pct": 88.54,
+          "peak_surge_coverage_pct": 89.74,
+          "mean_interval_width": 1933.11,
+          "max_interval_width": 2225.16,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 88.78,
+          "normal_demand_coverage_pct": 88.54,
+          "peak_surge_coverage_pct": 89.74,
+          "mean_interval_width": 2059.46,
+          "max_interval_width": 4129.68,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.075
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 90.31,
+          "normal_demand_coverage_pct": 89.81,
+          "peak_surge_coverage_pct": 92.31,
+          "mean_interval_width": 2105.03,
+          "max_interval_width": 4129.68,
+          "surge_threshold": 49489.0,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 196,
+          "n_normal": 157,
+          "n_surge": 39,
+          "final_alpha": 0.16
+        }
+      }
+    },
+    "multiwindow_diagnostic_summary": {
+      "evaluation_track_role": "six_window_walk_forward_diagnostic",
+      "evaluation_design": {
+        "evaluation_track_role": "walk_forward_diagnostic",
+        "n_windows": 6,
+        "calibration_size_per_window": 90,
+        "test_size_per_window": 120,
+        "surge_threshold_definition": "85th percentile of strictly prior (train + calibration) occupancy per window",
+        "overlap_and_independence_note": "Each window W_k trains and calibrates strictly prior to its own test window, but cumulative expanding training histories overlap across W1-W6 and later windows (W3-W6) overlap the main 70/15/15 calibration and held-out test dates.",
+        "regime_heterogeneity_note": "Aggregate coverage across all 720 days averages calm-calibrated undercoverage in winter-onset windows (W2, W5) with winter-calibrated overcoverage in spring/summer windows (W3, W4), and W1/W4 have n_surge = 0. Inspect per-window results alongside the aggregate.",
+        "aci_config": {
+          "alpha": 0.1,
+          "gamma": 0.05,
+          "alpha_min": 0.01,
+          "alpha_max": 0.5,
+          "causal_vol_window": 7,
+          "alpha_bounds_note": "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median after prolonged calm stretches.",
+          "hybrid_note": "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+        }
+      },
+      "aggregated_across_windows": {
+        "ridge": {
+          "static_split": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 90.42,
+            "normal_coverage_pct": 90.48,
+            "surge_coverage_pct": 90.09,
+            "mean_interval_width": 2069.88,
+            "max_interval_width": 2966.6,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "normalized_conformal": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 88.47,
+            "normal_coverage_pct": 89.16,
+            "surge_coverage_pct": 84.68,
+            "mean_interval_width": 2005.34,
+            "max_interval_width": 4425.98,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "rolling_recalibration": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.72,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 90.99,
+            "mean_interval_width": 2050.75,
+            "max_interval_width": 3406.13,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.72,
+            "normal_coverage_pct": 89.82,
+            "surge_coverage_pct": 89.19,
+            "mean_interval_width": 2060.56,
+            "max_interval_width": 4383.21,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci_rolling_hybrid": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.44,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 89.19,
+            "mean_interval_width": 2097.02,
+            "max_interval_width": 5786.88,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          }
+        },
+        "random_forest": {
+          "static_split": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 90.97,
+            "normal_coverage_pct": 91.13,
+            "surge_coverage_pct": 90.09,
+            "mean_interval_width": 2117.15,
+            "max_interval_width": 3166.88,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "normalized_conformal": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.72,
+            "normal_coverage_pct": 90.31,
+            "surge_coverage_pct": 86.49,
+            "mean_interval_width": 2081.88,
+            "max_interval_width": 5410.15,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "rolling_recalibration": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.58,
+            "normal_coverage_pct": 90.48,
+            "surge_coverage_pct": 84.68,
+            "mean_interval_width": 2067.36,
+            "max_interval_width": 3246.17,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.58,
+            "normal_coverage_pct": 89.66,
+            "surge_coverage_pct": 89.19,
+            "mean_interval_width": 2111.88,
+            "max_interval_width": 4919.08,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          },
+          "aci_rolling_hybrid": {
+            "nominal_coverage_pct": 90.0,
+            "overall_coverage_pct": 89.31,
+            "normal_coverage_pct": 89.49,
+            "surge_coverage_pct": 88.29,
+            "mean_interval_width": 2089.59,
+            "max_interval_width": 6281.13,
+            "n_test": 720,
+            "n_normal": 609,
+            "n_surge": 111
+          }
+        }
+      },
+      "per_window_overview": [
+        {
+          "window_id": "W1",
+          "test_date_range": "2022-05-08 to 2022-09-04",
+          "n_test": 120,
+          "n_surge": 0,
+          "ridge_static_overall_pct": 92.5,
+          "ridge_static_surge_pct": null,
+          "ridge_aci_overall_pct": 91.67,
+          "ridge_aci_surge_pct": null,
+          "rf_static_overall_pct": 86.67,
+          "rf_static_surge_pct": null,
+          "rf_aci_overall_pct": 90.0,
+          "rf_aci_surge_pct": null
+        },
+        {
+          "window_id": "W2",
+          "test_date_range": "2022-09-05 to 2023-01-02",
+          "n_test": 120,
+          "n_surge": 23,
+          "ridge_static_overall_pct": 83.33,
+          "ridge_static_surge_pct": 82.61,
+          "ridge_aci_overall_pct": 85.83,
+          "ridge_aci_surge_pct": 95.65,
+          "rf_static_overall_pct": 87.5,
+          "rf_static_surge_pct": 82.61,
+          "rf_aci_overall_pct": 87.5,
+          "rf_aci_surge_pct": 86.96
+        },
+        {
+          "window_id": "W3",
+          "test_date_range": "2023-01-03 to 2023-05-02",
+          "n_test": 120,
+          "n_surge": 49,
+          "ridge_static_overall_pct": 96.67,
+          "ridge_static_surge_pct": 91.84,
+          "ridge_aci_overall_pct": 90.83,
+          "ridge_aci_surge_pct": 85.71,
+          "rf_static_overall_pct": 95.83,
+          "rf_static_surge_pct": 91.84,
+          "rf_aci_overall_pct": 91.67,
+          "rf_aci_surge_pct": 89.8
+        },
+        {
+          "window_id": "W4",
+          "test_date_range": "2023-05-03 to 2023-08-30",
+          "n_test": 120,
+          "n_surge": 0,
+          "ridge_static_overall_pct": 95.0,
+          "ridge_static_surge_pct": null,
+          "ridge_aci_overall_pct": 92.5,
+          "ridge_aci_surge_pct": null,
+          "rf_static_overall_pct": 94.17,
+          "rf_static_surge_pct": null,
+          "rf_aci_overall_pct": 90.83,
+          "rf_aci_surge_pct": null
+        },
+        {
+          "window_id": "W5",
+          "test_date_range": "2023-08-31 to 2023-12-28",
+          "n_test": 120,
+          "n_surge": 10,
+          "ridge_static_overall_pct": 79.17,
+          "ridge_static_surge_pct": 100.0,
+          "ridge_aci_overall_pct": 87.5,
+          "ridge_aci_surge_pct": 100.0,
+          "rf_static_overall_pct": 85.0,
+          "rf_static_surge_pct": 90.0,
+          "rf_aci_overall_pct": 87.5,
+          "rf_aci_surge_pct": 90.0
+        },
+        {
+          "window_id": "W6",
+          "test_date_range": "2023-12-29 to 2024-04-26",
+          "n_test": 120,
+          "n_surge": 29,
+          "ridge_static_overall_pct": 95.83,
+          "ridge_static_surge_pct": 89.66,
+          "ridge_aci_overall_pct": 90.0,
+          "ridge_aci_surge_pct": 86.21,
+          "rf_static_overall_pct": 96.67,
+          "rf_static_surge_pct": 93.1,
+          "rf_aci_overall_pct": 90.0,
+          "rf_aci_surge_pct": 89.66
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "evaluation_timestamp": "2026-12-18 17:41:00 UTC",
+  "evaluation_timestamp": "2026-12-19 04:42:40 UTC",
   "methodology": {
     "split": "Chronological 3-way split (Train 70%, Calibration 15%, Untouched Test 15%)",
     "leakage_controls": "Lag-1/7 on shift(1), rolling statistics on shift(1), 7 warmup rows dropped",
@@ -18,12 +18,216 @@
     "mae": 16.75,
     "r2": 0.241,
     "rmse": 22.73,
+    "mape_pct": 8.73,
     "wape_pct": 9.01,
     "forecast_bias": -2.63,
     "nominal_coverage_pct": 90.0,
     "observed_test_coverage_pct": 70.9,
     "conformal_test_coverage_pct": 78.2,
-    "conformal_interval_halfwidth": 25.22,
+    "conformal_interval_halfwidth": 24.97,
+    "conformal_by_model": {
+      "random_forest": {
+        "nominal_coverage_pct": 90.0,
+        "conformal_interval_halfwidth": 24.97,
+        "overall_test_coverage_pct": 78.18,
+        "normal_demand_coverage_pct": 88.89,
+        "peak_surge_coverage_pct": 30.0,
+        "surge_threshold": 203.0,
+        "n_test": 55,
+        "n_normal": 45,
+        "n_surge": 10,
+        "calibration_size": 53,
+        "order_statistic_index_1based": 49
+      },
+      "ridge": {
+        "nominal_coverage_pct": 90.0,
+        "conformal_interval_halfwidth": 30.15,
+        "overall_test_coverage_pct": 90.91,
+        "normal_demand_coverage_pct": 95.56,
+        "peak_surge_coverage_pct": 70.0,
+        "surge_threshold": 203.0,
+        "n_test": 55,
+        "n_normal": 45,
+        "n_surge": 10,
+        "calibration_size": 53,
+        "order_statistic_index_1based": 49
+      }
+    },
+    "model_configurations": {
+      "ridge": {
+        "preprocessing": "StandardScaler",
+        "alpha": 10.0,
+        "previous_config": {
+          "preprocessing": "none",
+          "alpha": 1.0
+        }
+      },
+      "random_forest": {
+        "n_estimators": 100,
+        "max_depth": 6,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2
+      },
+      "aci": {
+        "alpha": 0.1,
+        "gamma": 0.05,
+        "alpha_min": 0.01,
+        "alpha_max": 0.5,
+        "causal_vol_window": 7,
+        "alpha_bounds_note": "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median after prolonged calm stretches.",
+        "hybrid_note": "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+      }
+    },
+    "adaptive_conformal_comparison": {
+      "historical_surge_threshold": 190.7,
+      "aci_config": {
+        "alpha": 0.1,
+        "gamma": 0.05,
+        "alpha_min": 0.01,
+        "alpha_max": 0.5,
+        "causal_vol_window": 7,
+        "alpha_bounds_note": "alpha_min=0.01 prevents alpha_t <= 0 (which would cause infinite/max-clamped widths during sustained surges); alpha_max=0.50 prevents interval collapse below the calibration median after prolonged calm stretches.",
+        "hybrid_note": "aci_rolling_hybrid combines ACI alpha_t updates with a sliding residual buffer; it is a heuristic hybrid and standard fixed-distribution ACI theoretical guarantees do not automatically apply."
+      },
+      "random_forest": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 78.18,
+          "normal_demand_coverage_pct": 86.49,
+          "peak_surge_coverage_pct": 61.11,
+          "mean_interval_width": 49.94,
+          "max_interval_width": 49.94,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 87.27,
+          "normal_demand_coverage_pct": 89.19,
+          "peak_surge_coverage_pct": 83.33,
+          "mean_interval_width": 74.48,
+          "max_interval_width": 192.49,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 85.45,
+          "normal_demand_coverage_pct": 89.19,
+          "peak_surge_coverage_pct": 77.78,
+          "mean_interval_width": 58.66,
+          "max_interval_width": 75.85,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 81.82,
+          "normal_demand_coverage_pct": 86.49,
+          "peak_surge_coverage_pct": 72.22,
+          "mean_interval_width": 60.18,
+          "max_interval_width": 71.52,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18,
+          "final_alpha": 0.015
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.09,
+          "normal_demand_coverage_pct": 89.19,
+          "peak_surge_coverage_pct": 88.89,
+          "mean_interval_width": 74.85,
+          "max_interval_width": 145.99,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18,
+          "final_alpha": 0.075
+        }
+      },
+      "ridge": {
+        "static_split": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 90.91,
+          "normal_demand_coverage_pct": 94.59,
+          "peak_surge_coverage_pct": 83.33,
+          "mean_interval_width": 60.3,
+          "max_interval_width": 60.3,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "normalized_conformal": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 92.73,
+          "normal_demand_coverage_pct": 94.59,
+          "peak_surge_coverage_pct": 88.89,
+          "mean_interval_width": 92.18,
+          "max_interval_width": 238.24,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "rolling_recalibration": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.09,
+          "normal_demand_coverage_pct": 91.89,
+          "peak_surge_coverage_pct": 83.33,
+          "mean_interval_width": 59.9,
+          "max_interval_width": 62.43,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18
+        },
+        "aci": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.09,
+          "normal_demand_coverage_pct": 91.89,
+          "peak_surge_coverage_pct": 83.33,
+          "mean_interval_width": 61.29,
+          "max_interval_width": 74.77,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18,
+          "final_alpha": 0.075
+        },
+        "aci_rolling_hybrid": {
+          "nominal_coverage_pct": 90.0,
+          "overall_test_coverage_pct": 89.09,
+          "normal_demand_coverage_pct": 91.89,
+          "peak_surge_coverage_pct": 83.33,
+          "mean_interval_width": 82.8,
+          "max_interval_width": 179.87,
+          "surge_threshold": 190.7,
+          "surge_threshold_source": "historical_train_cal_p85",
+          "n_test": 55,
+          "n_normal": 37,
+          "n_surge": 18,
+          "final_alpha": 0.11
+        }
+      }
+    },
     "cal_q05": -22.38,
     "cal_q95": 20.14,
     "cal_interval_width": 42.52,
@@ -46,25 +250,29 @@
     ],
     "architectures_compared": {
       "ridge": {
-        "mae": 16.43,
-        "rmse": 22.6,
-        "wape": 8.83,
-        "bias": -0.4
+        "mae": 16.36,
+        "rmse": 22.74,
+        "mape": 8.6,
+        "wape": 8.8,
+        "bias": -0.64
       },
       "random_forest": {
         "mae": 16.75,
         "rmse": 22.73,
+        "mape": 8.73,
         "wape": 9.01,
         "bias": -2.63
       },
       "persistence": {
         "mae": 21.38,
         "rmse": 26.64,
+        "mape": 11.41,
         "wape": 11.5
       },
       "seasonal_naive": {
         "mae": 27.13,
         "rmse": 38.85,
+        "mape": 14.13,
         "wape": 14.58
       }
     }
@@ -74,6 +282,7 @@
       "Model": "Persistence (t-1)",
       "MAE": 21.38,
       "RMSE": 26.64,
+      "MAPE (%)": 11.41,
       "WAPE (%)": 11.5,
       "Type": "Baseline"
     },
@@ -81,20 +290,23 @@
       "Model": "Seasonal Naive (t-7)",
       "MAE": 27.13,
       "RMSE": 38.85,
+      "MAPE (%)": 14.13,
       "WAPE (%)": 14.58,
       "Type": "Baseline"
     },
     {
       "Model": "Ridge Regression",
-      "MAE": 16.43,
-      "RMSE": 22.6,
-      "WAPE (%)": 8.83,
+      "MAE": 16.36,
+      "RMSE": 22.74,
+      "MAPE (%)": 8.6,
+      "WAPE (%)": 8.8,
       "Type": "Linear Baseline"
     },
     {
       "Model": "Random Forest (VitalOptima)",
       "MAE": 16.75,
       "RMSE": 22.73,
+      "MAPE (%)": 8.73,
       "WAPE (%)": 9.01,
       "Type": "Selected ML Model"
     }
@@ -107,25 +319,37 @@
       "rmse_std": 4.79,
       "wape_mean": 11.46,
       "wape_std": 2.79,
-      "bias_mean": -2.29
+      "bias_mean": -2.29,
+      "mape_fold_mean": 11.53,
+      "mape_fold_std": 2.67,
+      "mape_pooled": 11.52,
+      "mape_eligible_observations": 35
     },
     "Random_Forest": {
-      "mae_mean": 13.4,
-      "mae_std": 3.95,
-      "rmse_mean": 16.06,
-      "rmse_std": 4.81,
-      "wape_mean": 7.84,
-      "wape_std": 2.32,
-      "bias_mean": 1.78
+      "mae_mean": 12.79,
+      "mae_std": 3.15,
+      "rmse_mean": 15.43,
+      "rmse_std": 4.23,
+      "wape_mean": 7.48,
+      "wape_std": 1.77,
+      "bias_mean": 1.06,
+      "mape_fold_mean": 7.58,
+      "mape_fold_std": 1.97,
+      "mape_pooled": 7.58,
+      "mape_eligible_observations": 35
     },
     "Ridge": {
-      "mae_mean": 13.35,
-      "mae_std": 3.27,
-      "rmse_mean": 15.56,
-      "rmse_std": 3.45,
-      "wape_mean": 7.84,
-      "wape_std": 1.99,
-      "bias_mean": 0.66
+      "mae_mean": 13.19,
+      "mae_std": 2.98,
+      "rmse_mean": 15.34,
+      "rmse_std": 3.32,
+      "wape_mean": 7.75,
+      "wape_std": 1.88,
+      "bias_mean": 0.75,
+      "mape_fold_mean": 7.85,
+      "mape_fold_std": 1.89,
+      "mape_pooled": 7.85,
+      "mape_eligible_observations": 35
     },
     "Seasonal_Naive": {
       "mae_mean": 17.14,
@@ -134,7 +358,11 @@
       "rmse_std": 7.35,
       "wape_mean": 9.92,
       "wape_std": 3.25,
-      "bias_mean": -6.57
+      "bias_mean": -6.57,
+      "mape_fold_mean": 9.72,
+      "mape_fold_std": 3.12,
+      "mape_pooled": 9.72,
+      "mape_eligible_observations": 35
     }
   }
 }

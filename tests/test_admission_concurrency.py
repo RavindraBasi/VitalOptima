@@ -112,7 +112,7 @@ class TestAdmissionConcurrencyAndSecurity(unittest.TestCase):
         """
         test_uname = "temp_legacy_user"
         test_pwd = "Legacy@Password2026!"
-        
+
         # Create user with legacy 100,000 iterations
         legacy_hash, legacy_salt = hash_password(test_pwd, iterations=LEGACY_PBKDF2_ITERATIONS)
         cur = self.conn.cursor()

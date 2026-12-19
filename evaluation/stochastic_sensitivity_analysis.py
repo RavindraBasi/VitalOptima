@@ -20,7 +20,7 @@ from models.scenario_optimizer import ScenarioGenerator, StochasticResourceOptim
 
 def run_stochastic_sensitivity():
     print("=== Executing Phase 11: Stochastic Optimization Research Validation ===")
-    
+
     # Baseline Capacities
     dept_capacities = {
         "Internal Medicine": 45,
@@ -194,7 +194,7 @@ def run_stochastic_sensitivity():
         stressed_demands = {k: int(round(v * sc_stress["surge_factor"])) for k, v in base_demands.items()}
         scs = ScenarioGenerator.generate_scenarios_from_forecast(stressed_demands, conformal_halfwidth=25.22)
         damaged = {"ICU": sc_stress["damaged_icu"]} if sc_stress["damaged_icu"] > 0 else {}
-        
+
         t0 = time.time()
         res = stoch_optimizer.optimize_stochastic(
             scenarios=scs,
@@ -203,7 +203,7 @@ def run_stochastic_sensitivity():
             damaged_beds=damaged
         )
         is_valid, violations = validate_stochastic_allocation(res, dept_capacities, damaged_beds=damaged)
-        
+
         stress_results.append({
             "scenario": sc_stress["name"],
             "status": res["status"],

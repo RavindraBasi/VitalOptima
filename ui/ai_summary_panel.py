@@ -57,6 +57,11 @@ def render_floating_ai_assistant():
     # Inject dedicated styling for the floating trigger and panel
     st.html("""
     <style>
+    /* Hide Streamlit's 'Press Enter to submit form' hint overlapping text inputs */
+    [data-testid="InputInstructions"] {
+        display: none !important;
+    }
+
     /* =========================================================================
        FLOATING TRIGGER BUTTON (Fixed Bottom-Right)
        ========================================================================= */
@@ -82,6 +87,11 @@ def render_floating_ai_assistant():
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
         padding: 0 !important;
         margin: 0 !important;
+    }
+    div[class*="st-key-btn_floating_ai_trigger"] button *,
+    div[data-testid*="btn_floating_ai_trigger"] button * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     div[class*="st-key-btn_floating_ai_trigger"] button:hover,
     div[data-testid*="btn_floating_ai_trigger"] button:hover {
@@ -478,7 +488,7 @@ def render_floating_ai_assistant():
         with st.form("form_ai_summary_qa", clear_on_submit=True):
             user_q = st.text_input(
                 "Follow-up Question",
-                placeholder="Ask about hospital resources (Press Enter or Send)...",
+                placeholder="Ask about hospital resources...",
                 label_visibility="collapsed",
                 key="ai_qa_text_input_box"
             )
@@ -501,24 +511,33 @@ def render_floating_ai_assistant():
 
         if target_query:
             with st.spinner("Analyzing verified metrics..."):
-                qa_res = handle_dashboard_qa_request(
-                    auth_context=auth_context,
-                    query=target_query,
-                    current_summary=summary
-                )
-                ts_str = get_ist_now().strftime("%I:%M %p")
-                if "ai_qa_history" not in st.session_state:
-                    st.session_state["ai_qa_history"] = []
-                st.session_state["ai_qa_history"].insert(0, {
-                    "id": f"qa_{int(time.time() * 1000)}",
-                    "question": target_query,
-                    "answer": qa_res.get("answer", "No answer found."),
-                    "timestamp": ts_str
-                })
-                # Retain conversation history up to 25 items
-                if len(st.session_state["ai_qa_history"]) > 25:
-                    st.session_state["ai_qa_history"].pop()
-                st.rerun()
+                try:
+                    qa_res = handle_dashboard_qa_request(
+                        auth_context=auth_context,
+                        query=target_query,
+                        current_summary=summary
+                    )
+                except Exception as exc:
+                    qa_res = {"status": "error", "message": f"Query processing failed: {str(exc)}"}
+
+                if qa_res.get("status") == "error":
+                    st.error(qa_res.get("message", "Unable to process your question."))
+                else:
+                    ts_str = get_ist_now().strftime("%I:%M %p")
+                    if "ai_qa_history" not in st.session_state:
+                        st.session_state["ai_qa_history"] = []
+                    st.session_state["ai_qa_history"].insert(0, {
+                        "id": f"qa_{int(time.time() * 1000)}",
+                        "question": target_query,
+                        "answer": qa_res.get("answer") or "No answer found.",
+                        "timestamp": ts_str
+                    })
+                    # Retain conversation history up to 25 items
+                    if len(st.session_state["ai_qa_history"]) > 25:
+                        st.session_state["ai_qa_history"].pop()
+                    st.rerun()
+        elif submit_qa and not (user_q and user_q.strip()):
+            st.warning("Please enter a question before clicking Send Query.")
 
         # Render Full Interactive Q&A History with Individual Deletion
         qa_history = st.session_state.get("ai_qa_history", [])

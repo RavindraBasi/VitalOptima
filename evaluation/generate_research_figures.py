@@ -35,7 +35,7 @@ def generate_fig1_forecast_vs_actual(df_preds: pd.DataFrame):
     ax.plot(dates, df_preds["actual_arrivals"], label="Actual Arrivals", color="#1f77b4", linewidth=2.2, marker="o", markersize=4)
     ax.plot(dates, df_preds["pred_ridge"], label="Ridge Model (Selected)", color="#2ca02c", linestyle="--", linewidth=2.0)
     ax.plot(dates, df_preds["pred_random_forest"], label="Random Forest", color="#ff7f0e", linestyle=":", linewidth=1.8)
-    
+
     ax.set_title("Figure 1: Out-of-Sample Daily Emergency Demand Forecast vs Actuals")
     ax.set_xlabel("Date (November - December 2025 Test Split)")
     ax.set_ylabel("Daily Patient Arrivals")
@@ -115,9 +115,9 @@ def generate_fig4_residual_distribution(df_preds: pd.DataFrame):
     """Figure 4: Residual Error Distribution & Normality Diagnostics."""
     residuals = df_preds["actual_arrivals"] - df_preds["pred_ridge"]
     fig, ax = plt.subplots(figsize=(8, 5))
-    
+
     n, bins, patches = ax.hist(residuals, bins=15, density=True, alpha=0.65, color="#3182bd", edgecolor="black")
-    
+
     # Gaussian overlay
     mu, std = residuals.mean(), residuals.std()
     xmin, xmax = ax.get_xlim()
@@ -142,11 +142,11 @@ def generate_fig4_residual_distribution(df_preds: pd.DataFrame):
 def generate_fig5_deterministic_vs_stochastic(stoch_json: dict):
     """Figure 5: Policy Performance Comparison: Deterministic vs Two-Stage Stochastic MILP."""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 5))
-    
+
     seeds = stoch_json["multi_seed_stability"]["seed_breakdown"]
     det_costs = [s["det_mean_cost"] for s in seeds]
     stoch_costs = [s["stoch_mean_cost"] for s in seeds]
-    
+
     det_surge = [s["det_surge_unmet"] for s in seeds]
     stoch_surge = [s["stoch_surge_unmet"] for s in seeds]
 
@@ -178,7 +178,7 @@ def generate_fig6_resource_utilization():
     """Figure 6: Unit-Level Bed Occupancy & Staffed Capacity."""
     df_res = pd.read_csv(PROJECT_ROOT / "data" / "hospital_resources.csv")
     fig, ax = plt.subplots(figsize=(10, 5.5))
-    
+
     depts = df_res["resource_id"]
     occupied = df_res["occupied_capacity"]
     staffed = df_res["staffed_capacity"]
@@ -210,7 +210,7 @@ def generate_fig7_surge_unmet_demand(stoch_json: dict):
     seeds_data = stoch_json["multi_seed_stability"]["seed_breakdown"]
     seed_labels = [f"Seed {s['seed']}" for s in seeds_data]
     unmet_red = [s["surge_unmet_reduction_pct"] for s in seeds_data]
-    
+
     colors = ["#2ca02c" if r > 10 else "#ff7f0e" for r in unmet_red]
     bars = ax.bar(seed_labels, unmet_red, color=colors, edgecolor="black", alpha=0.85)
 
@@ -242,7 +242,7 @@ def generate_fig8_optimization_cost_comparison(stoch_json: dict):
         halfwidths = [s["conformal_halfwidth"] for s in sens]
         costs = [s["expected_cost"] for s in sens]
         ax.plot(halfwidths, costs, marker="s", markersize=7, linewidth=2.2, color="#756bb1")
-        
+
         ax.set_title(r"Figure 8: Expected Optimization Penalty Cost vs Conformal Margin ($\hat{q}$)")
         ax.set_xlabel(r"Conformal Halfwidth Margin ($\hat{q}$ Patients)")
         ax.set_ylabel("Two-Stage Expected Cost")
@@ -263,7 +263,7 @@ def generate_fig9_scenario_sensitivity(stoch_json: dict):
     fig, ax = plt.subplots(figsize=(8, 5))
     seeds_data = stoch_json["multi_seed_stability"]["seed_breakdown"]
     cost_reductions = [s["cost_reduction_pct"] for s in seeds_data]
-    
+
     ax.hist(cost_reductions, bins=6, color="#41b6c4", edgecolor="black", alpha=0.75)
     mean_val = np.mean(cost_reductions)
     std_val = np.std(cost_reductions)
