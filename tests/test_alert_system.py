@@ -166,12 +166,13 @@ def test_dashboard_renders_alert_center_and_survives_reruns():
 
     app_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app.py"))
     at = AppTest.from_file(app_path, default_timeout=35)
-    at.session_state["authenticated_user"] = {
-        "username": "admin",
-        "full_name": "Dr. Admin",
-        "role": "ADMIN",
-        "must_change_password": False,
-    }
+    at.run()
+    if any(b.key == "btn_get_started" for b in at.button):
+        at.button(key="btn_get_started").click()
+        at.run()
+    if any(b.key == "quick_admin_btn" for b in at.button):
+        at.button(key="quick_admin_btn").click()
+        at.run()
     at.session_state["current_page"] = "Dashboard"
     at.run()
     assert not at.exception

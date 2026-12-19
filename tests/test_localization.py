@@ -249,12 +249,13 @@ def test_header_and_login_selectors_removed_and_settings_selector_works():
 
     # 3. Settings screen renders Language & Regional Preferences and switches en -> te -> hi
     at_set = AppTest.from_file(app_path, default_timeout=30)
-    at_set.session_state["authenticated_user"] = {
-        "username": "admin",
-        "full_name": "Dr. Admin",
-        "role": "ADMIN",
-        "must_change_password": False,
-    }
+    at_set.run()
+    if any(b.key == "btn_get_started" for b in at_set.button):
+        at_set.button(key="btn_get_started").click()
+        at_set.run()
+    if any(b.key == "quick_admin_btn" for b in at_set.button):
+        at_set.button(key="quick_admin_btn").click()
+        at_set.run()
     at_set.session_state["current_page"] = "Settings"
     at_set.session_state["language"] = "en"
     at_set.session_state["_lang_loaded_from_db"] = True
