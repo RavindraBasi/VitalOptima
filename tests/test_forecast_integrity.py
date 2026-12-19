@@ -9,7 +9,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import numpy as np
 import pandas as pd
 
-from models.forecaster import DemandForecaster, DIURNAL_WEIGHTS_24H
+from models.forecaster import DemandForecaster
 from config import DATA_DIR
 
 

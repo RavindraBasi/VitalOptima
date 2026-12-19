@@ -292,7 +292,7 @@ def show_simulator():
 
                     elif intent == "vulnerability":
                         with k2:
-                            st.markdown(f"""
+                            st.markdown("""
                             <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; min-height: 88px; padding: 0.65rem 0.9rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
                                 <div style="font-size: 0.75rem; font-weight: 600; color: #64748B;">First Failure Point</div>
                                 <div style="font-size: 1.45rem; font-weight: 800; color: #DC2626; margin: 0.1rem 0;">
@@ -305,7 +305,7 @@ def show_simulator():
                             """, unsafe_allow_html=True)
 
                         with k3:
-                            st.markdown(f"""
+                            st.markdown("""
                             <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; min-height: 88px; padding: 0.65rem 0.9rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
                                 <div style="font-size: 0.75rem; font-weight: 600; color: #64748B;">Ward Breached At</div>
                                 <div style="font-size: 1.65rem; font-weight: 800; color: #D97706; margin: 0.1rem 0;">

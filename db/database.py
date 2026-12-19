@@ -19,9 +19,8 @@ from config import DB_PATH, get_ist_now
 # Try importing PostgreSQL engine
 try:
     from db.postgres import (
-        get_engine, test_connection, log_decision_pg,
-        fetch_table_df, get_table_summary,
-        save_scenario_pg, get_scenarios_pg
+        log_decision_pg,
+        fetch_table_df, save_scenario_pg, get_scenarios_pg
     )
     POSTGRES_AVAILABLE = True
 except Exception:

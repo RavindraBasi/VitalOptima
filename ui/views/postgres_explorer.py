@@ -5,17 +5,14 @@ and inspect hospital records using plain English language without writing any SQ
 """
 import os
 import time
-import json
-from datetime import datetime
 import streamlit as st
-import pandas as pd
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
 from ui.components import render_top_nav, render_footer
 from db.postgres import (
     test_connection, get_table_summary, fetch_table_df,
-    run_custom_query, sync_csvs_to_postgres
+    sync_csvs_to_postgres
 )
-from db.nlp_query import process_natural_language_query, SAMPLE_PROMPT_CHIPS
+from db.nlp_query import process_natural_language_query
 
 def show_postgres_explorer():
     """Alias for backwards compatibility."""

@@ -6,13 +6,12 @@ and Safe Patient Discharge with Automatic Synchronization Telemetry.
 import streamlit as st
 import pandas as pd
 from datetime import datetime
-from config import HOSPITAL_NAME, COLORS, get_system_timestamp, get_current_shift
-from services.auth_service import get_current_user, has_permission, require_permission
+from config import HOSPITAL_NAME, get_system_timestamp
+from services.auth_service import get_current_user, has_permission
 from services.admission_service import (
     get_all_departments, get_available_beds_for_department,
     create_patient_admission, discharge_patient,
-    get_active_admissions, get_all_admission_history,
-    get_live_bed_metrics, get_sync_status
+    get_active_admissions, get_live_bed_metrics, get_sync_status
 )
 
 
@@ -45,7 +44,7 @@ def render_admission_kpi_cards(metrics: dict, active_count: int):
         st.metric(
             label="Data Synchronization",
             value=f"v{sync_v} Live",
-            delta=f"Active DB Sync",
+            delta="Active DB Sync",
             delta_color="normal"
         )
 
@@ -287,7 +286,7 @@ def render_live_admission_workspace(user: dict):
                                 actor_user=user
                             )
                             st.success(f"✅ Patient **{dis_res['patient_name']}** successfully discharged! Bed **{dis_res['released_bed'] or 'N/A'}** has been released back into hospital inventory.")
-                            st.toast(f"Discharge recorded. Operational metrics synchronized.")
+                            st.toast("Discharge recorded. Operational metrics synchronized.")
                             st.rerun()
                         except Exception as ex:
                             st.error(f"❌ Discharge Failed: {str(ex)}")

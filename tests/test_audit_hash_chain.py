@@ -13,7 +13,6 @@ Validates:
 """
 import unittest
 import threading
-import sqlite3
 import time
 import sys
 from pathlib import Path
