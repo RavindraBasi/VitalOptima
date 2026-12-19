@@ -1,5 +1,5 @@
 date,item_id,item_name,item_category,opening_stock,daily_consumption,incoming_stock,closing_stock,reorder_threshold,supplier_lead_time_days
-2025-12-02,IV-NS500,Normal saline 0.9% 500 mL (bag),IV Fluids,1842,244,0,1598,975,3
+2025-12-02,IV-NS500,Normal saline 0.9% 500 mL (bag),IV Fluids,1892,244,0,1598,975,3
 2025-12-03,IV-NS500,Normal saline 0.9% 500 mL (bag),IV Fluids,1598,263,0,1335,975,3
 2025-12-04,IV-NS500,Normal saline 0.9% 500 mL (bag),IV Fluids,1335,220,0,1115,975,3
 2025-12-05,IV-NS500,Normal saline 0.9% 500 mL (bag),IV Fluids,1115,232,0,883,975,3
