@@ -67,6 +67,15 @@ def render_audio_bridge(
         include_read=include_read,
     )
     st.session_state["_audio_seen_alert_ids"] = updated_seen
+
+    replay_snapshot, _ = detect_new_audio_alerts(
+        active_alerts=combined_alerts,
+        seen_ids=set(),
+        initialize_baseline=False,
+        lang=lang,
+        prefs=prefs,
+        include_read=True,
+    )
     test_phrase = t("audio_test_voice_phrase", lang=lang)
     missing_voice_msg = t("audio_voice_missing", lang=lang, locale=locale)
     chrome_te_missing_msg = t("audio_chrome_te_missing", lang=lang)
@@ -92,6 +101,7 @@ def render_audio_bridge(
             "localProvider": tts_status,
         },
         "alerts": new_alerts,
+        "replaySnapshot": replay_snapshot,
         "action": pending_action,
         "testPhrase": test_phrase,
         "testAudioDataUri": test_audio_data_uri,
@@ -141,6 +151,39 @@ def render_audio_bridge(
 
             var data = {payload_json};
             ctrl.setConfig(data.config);
+            targetWin.__voLatestConfig = data.config;
+            targetWin.__voLatestActiveAlerts = Array.isArray(data.replaySnapshot) ? data.replaySnapshot : [];
+
+            if (targetWin.document && !targetWin.__voDirectClickBound) {{
+                targetWin.__voDirectClickBound = true;
+                targetWin.document.addEventListener("click", function (ev) {{
+                    try {{
+                        var tgt = ev && ev.target ? ev.target : null;
+                        if (!tgt || typeof tgt.closest !== "function") return;
+                        var replayBtn = tgt.closest("div[class*='st-key-btn_replay_active_strip'] button");
+                        var enableBtn = tgt.closest("div[class*='st-key-btn_enable_audio_strip'] button");
+                        var activeCtrl = targetWin.__voAudioCtrl;
+                        if (!activeCtrl) return;
+                        if (enableBtn || replayBtn) {{
+                            activeCtrl.unlockAudio();
+                            if (typeof activeCtrl.primeSpeech === "function") {{
+                                activeCtrl.primeSpeech();
+                            }}
+                        }}
+                        if (replayBtn) {{
+                            var snap = targetWin.__voLatestActiveAlerts || [];
+                            var cfg = targetWin.__voLatestConfig || data.config;
+                            if (snap.length > 0 && cfg && !cfg.muted && (cfg.soundEnabled || cfg.voiceEnabled)) {{
+                                targetWin.__voDirectReplayTs = Date.now();
+                                if (typeof activeCtrl.clearLedger === "function") {{
+                                    activeCtrl.clearLedger();
+                                }}
+                                activeCtrl.enqueueAlerts(snap, cfg);
+                            }}
+                        }}
+                    }} catch (_e) {{}}
+                }}, true);
+            }}
 
             function updateVoiceBanner(diag) {{
                 try {{
@@ -208,13 +251,22 @@ def render_audio_bridge(
                 ctrl.setStatusListener(updateVoiceBanner);
             }}
 
+            var skipDuplicateReplayAlerts = false;
             if (data.action === "unlock_audio") {{
                 ctrl.unlockAudio();
+                if (typeof ctrl.primeSpeech === "function") {{ ctrl.primeSpeech(); }}
             }} else if (data.action === "replay_active_alerts") {{
-                if (typeof ctrl.clearLedger === "function") {{
-                    ctrl.clearLedger();
+                var directRecent = targetWin.__voDirectReplayTs && (Date.now() - targetWin.__voDirectReplayTs) < 5000;
+                if (directRecent) {{
+                    skipDuplicateReplayAlerts = true;
+                    targetWin.__voDirectReplayTs = 0;
+                }} else {{
+                    if (typeof ctrl.clearLedger === "function") {{
+                        ctrl.clearLedger();
+                    }}
+                    ctrl.unlockAudio();
+                    if (typeof ctrl.primeSpeech === "function") {{ ctrl.primeSpeech(); }}
                 }}
-                ctrl.unlockAudio();
             }} else if (data.action === "test_sound_critical") {{
                 ctrl.unlockAudio();
                 ctrl.playBuzzer("critical_buzzer", data.config.volume, {{ force: true }});
@@ -238,7 +290,7 @@ def render_audio_bridge(
                 updateVoiceBanner(ctrl.getVoiceDiagnostics(data.config.locale));
             }}
 
-            if (Array.isArray(data.alerts) && data.alerts.length > 0) {{
+            if (!skipDuplicateReplayAlerts && Array.isArray(data.alerts) && data.alerts.length > 0) {{
                 ctrl.enqueueAlerts(data.alerts, data.config);
                 try {{
                     var tpEl = targetWin.document && targetWin.document.getElementById("vo-test-pipeline-status");

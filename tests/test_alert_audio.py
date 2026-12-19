@@ -1066,3 +1066,43 @@ def test_js_controller_retry_onstart_and_emergency_preemption():
         check=True,
     )
     assert "NODE_RETRY_PREEMPT_OK" in proc.stdout
+
+
+def test_dashboard_direct_click_replay_bridge_and_prime_speech():
+    panel_src = (ROOT_DIR / "ui" / "alert_audio_panel.py").read_text(encoding="utf-8")
+    comp_src = (ROOT_DIR / "ui" / "components.py").read_text(encoding="utf-8")
+    js_path = ROOT_DIR / "static" / "js" / "alert_audio_controller.js"
+
+    # Dashboard bridge must use AlertManager().get_active_alerts(), NOT summary alerts without alert_id
+    assert "AlertManager().get_active_alerts" in comp_src
+    assert "AlertManager().get_active_alerts" in panel_src
+    # Direct browser-gesture replay listener & snapshot must be wired for btn_replay_active_strip
+    assert "replaySnapshot" in panel_src
+    assert "st-key-btn_replay_active_strip" in panel_src
+    assert "__voDirectReplayTs" in panel_src
+    assert "primeSpeech" in panel_src
+
+    node_script = r"""
+    const assert = require("assert");
+    const ctrlMod = require(process.argv[1]);
+    let resumed = false;
+    const ctrl = ctrlMod.createController({
+        speechSynthesis: {
+            paused: true,
+            getVoices: () => [{ name: "Microsoft David", lang: "en-US" }],
+            resume: () => { resumed = true; },
+            speak: () => {},
+            cancel: () => {},
+        },
+        SpeechSynthesisUtterance: function (t) { this.text = t; },
+    });
+    assert.strictEqual(ctrl.primeSpeech(), true);
+    assert.strictEqual(resumed, true);
+    """
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(js_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.returncode == 0

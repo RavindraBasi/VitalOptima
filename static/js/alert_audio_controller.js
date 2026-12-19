@@ -297,6 +297,19 @@
             };
         }
 
+        function primeSpeech() {
+            if (!speech) return false;
+            try {
+                if (speech.paused && typeof speech.resume === "function") {
+                    speech.resume();
+                }
+                refreshVoices();
+                return true;
+            } catch (_e) {
+                return false;
+            }
+        }
+
         function unlockAudio() {
             if (!AudioCtxCtor) {
                 state.audioStatus = "unavailable";
@@ -551,7 +564,9 @@
                 var didCancel = false;
                 if (opts.cancelExisting) {
                     stopActiveHtmlAudio();
-                    didCancel = cancelActiveSpeech();
+                    didCancel = cancelActiveSpeech(true);
+                    state.isProcessing = false;
+                    state.currentVoiceSeverity = null;
                 }
                 if (speech.paused && typeof speech.resume === "function") {
                     try { speech.resume(); } catch (_e) {}
@@ -603,11 +618,7 @@
                     speech.speak(utt);
                     notifyStatus(locale);
                 }
-                if (didCancel && win && typeof win.setTimeout === "function") {
-                    state.speakTimer = win.setTimeout(issueSpeak, 40);
-                } else {
-                    issueSpeak();
-                }
+                issueSpeak();
                 return true;
             } catch (err) {
                 clearTimers();
@@ -807,6 +818,7 @@
             getState: function () { return state; },
             setConfig: setConfig,
             unlockAudio: unlockAudio,
+            primeSpeech: primeSpeech,
             refreshVoices: refreshVoices,
             selectVoiceForLocale: selectVoiceForLocale,
             getVoiceDiagnostics: getVoiceDiagnostics,
