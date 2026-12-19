@@ -58,7 +58,8 @@ class TestLoginViewRedesign(unittest.TestCase):
 
         hero = _build_hero_html()
         self.assertIn("vo-heart-2d", hero)
-        self.assertIn("🫀", hero)
+        self.assertIn("VitalOptima heart emblem", hero)
+        self.assertIn("data:image/png;base64,", hero)
         self.assertIn("Vital<span class=\"vo-brand-accent\">Optima</span>", hero)
 
     def test_02_initial_state_hides_login_and_shows_get_started(self):

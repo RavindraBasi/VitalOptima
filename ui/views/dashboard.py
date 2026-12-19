@@ -8,7 +8,7 @@ import streamlit as st
 
 from config import (
     HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER,
-    ASSETS_DIR, get_system_timestamp, get_greeting,
+    get_system_timestamp, get_greeting,
     GENERAL_BEDS_TOTAL, GENERAL_BEDS_OCCUPIED,
     GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
     ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED,
@@ -493,7 +493,7 @@ def show_dashboard():
     greeting_title, greeting_subtitle = get_greeting(user_name)
 
     render_welcome_header(
-        ASSETS_DIR / "hospital_building.jpg",
+        None,
         title=greeting_title,
         subtitle=greeting_subtitle
     )
@@ -567,11 +567,11 @@ def show_dashboard():
                 show_expand=True
             )
 
+    # RIGHT COLUMN:
+    # AI Recommendation -> What-if Simulator -> Quick Actions
     with col_main_right:
-        # Card 1: Active Alerts
-        render_interactive_active_alerts()
 
-        # Card 2: AI Recommendation
+        # Card 1: AI Recommendation
         render_interactive_ai_recommendation()
 
         # Card 3: What-if Simulator

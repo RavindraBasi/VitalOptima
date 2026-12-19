@@ -9,7 +9,7 @@ from config import HOSPITAL_NAME, ADMIN_USER, ADMIN_INITIALS, get_system_timesta
 from services.auth_service import (
     get_current_user, require_permission, get_all_users, create_new_user, toggle_user_status, delete_user,
     update_user_password, update_user_profile, validate_password_complexity,
-    get_recent_audit_logs, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
+    get_recent_audit_logs, logout_user, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
 )
 from ui.components import render_top_nav, render_footer, escape_html
 from localization import SUPPORTED_LANGUAGES, get_current_language, set_current_language, t
@@ -33,16 +33,25 @@ def show_settings_view():
     user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), user_initials, user_name)
 
-    st.markdown(f"""
-    <div style="margin-bottom: 1.25rem;">
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <h2 style="font-weight: 800; color: #0F172A; margin: 0; font-size: 1.75rem;">⚙️ {t("settings_title")}</h2>
+    hdr_col, signout_col = st.columns([5.2, 1.1], vertical_alignment="center")
+    with hdr_col:
+        st.markdown(f"""
+        <div style="margin-bottom: 1.25rem;">
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <h2 style="font-weight: 800; color: #0F172A; margin: 0; font-size: 1.75rem;">⚙️ {t("settings_title")}</h2>
+                <span style="background: #EFF6FF; color: #1E60F2; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid #BFDBFE;">
+                    Administrator Console
+                </span>
+            </div>
+            <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
+                {t("settings_subtitle")}
+            </p>
         </div>
-        <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
-            {t("settings_subtitle")}
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
+        """, unsafe_allow_html=True)
+    with signout_col:
+        if st.button("🚪 Sign Out", key="btn_settings_signout", width="stretch", type="secondary"):
+            logout_user()
+            st.rerun()
 
     # Dedicated Language & Regional Preferences Card
     _SETTINGS_LANG_LABELS = {

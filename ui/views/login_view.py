@@ -349,19 +349,22 @@ def _get_login_static_css() -> str:
     }
 
     .vo-heart-2d {
-        font-size: clamp(3.9rem, 8.2vh, 5.1rem);
-        line-height: 1;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        width: clamp(68px, 11vh, 92px);
+        height: clamp(68px, 11vh, 92px);
+        object-fit: contain;
+        border-radius: 50%;
+        mix-blend-mode: multiply;
+        display: inline-block;
         transform: translateY(-4px);
         user-select: none;
         filter: drop-shadow(0 8px 18px rgba(16, 185, 129, 0.22));
-        transition: font-size 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+        transition: width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
+                    height 0.55s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     [data-testid="stAppViewContainer"]:has(.vo-login-revealed-marker) .vo-heart-2d {
-        font-size: clamp(3.1rem, 6.2vh, 3.8rem);
+        width: clamp(54px, 8vh, 68px);
+        height: clamp(54px, 8vh, 68px);
         transform: translateY(5px);
     }
 
@@ -859,7 +862,16 @@ def _build_hero_html() -> str:
     indentation or blank lines so rehype-raw preserves inline <svg> gradients
     and animated <path> elements, while keeping the markup constant across reruns.
     """
-    heart_media = '<span class="vo-heart-2d" role="img" aria-label="VitalOptima heart emblem">🫀</span>'
+    from ui.components import get_brand_logo_base64
+
+    b64_logo = get_brand_logo_base64()
+    if b64_logo:
+        heart_media = (
+            f'<img src="data:image/png;base64,{b64_logo}" '
+            'class="vo-heart-2d" alt="VitalOptima heart emblem" />'
+        )
+    else:
+        heart_media = '<span class="vo-heart-2d" role="img" aria-label="VitalOptima heart emblem">🫀</span>'
 
     left_d = (
         "M 0 126 L 190 126 "

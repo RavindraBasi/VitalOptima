@@ -7,7 +7,7 @@ import pandas as pd
 from config import DATA_DIR, HOSPITAL_NAME, get_system_timestamp
 from ui.components import render_top_nav, render_footer, get_user_display_context
 from db.postgres import load_department_resources_dataset, load_staffing_roster_dataset
-from localization import t, translate_value
+from localization import t
 
 def show_resource_mgmt():
     u_initials, u_name = get_user_display_context()

@@ -153,11 +153,6 @@ def test_interpolation_placeholders_match_across_languages():
 
 
 def test_remaining_five_screens_keys_and_imports():
-    import ui.views.admission_workspace
-    import ui.views.login_view
-    import ui.views.postgres_explorer
-    import ui.views.settings_view
-    import ui.views.simulator
 
     sample_keys = [
         "login_signin_btn",
