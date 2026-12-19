@@ -309,16 +309,94 @@ def init_db():
                     'Available',
                     'Occupied',
                     'EVS Cleaning',
-                    'Maintenance'
+                    'Maintenance',
+                    'Blocked',
+                    'Unavailable'
                 )),
             updated_at TEXT NOT NULL,
             updated_by TEXT NOT NULL DEFAULT 'system'
         )
     """)
 
+    cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bed_status'"
+    )
+    bed_status_schema = cursor.fetchone()
+    if bed_status_schema and (
+        "'Blocked'" not in bed_status_schema["sql"]
+        or "'Unavailable'" not in bed_status_schema["sql"]
+    ):
+        cursor.execute("""
+            CREATE TABLE bed_status_r1_migration (
+                bed_number TEXT PRIMARY KEY,
+                department TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Available'
+                    CHECK (status IN (
+                        'Available',
+                        'Occupied',
+                        'EVS Cleaning',
+                        'Maintenance',
+                        'Blocked',
+                        'Unavailable'
+                    )),
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT 'system'
+            )
+        """)
+        cursor.execute("""
+            INSERT INTO bed_status_r1_migration (
+                bed_number, department, status, updated_at, updated_by
+            )
+            SELECT bed_number, department, status, updated_at, updated_by
+            FROM bed_status
+        """)
+        cursor.execute("DROP TABLE bed_status")
+        cursor.execute(
+            "ALTER TABLE bed_status_r1_migration RENAME TO bed_status"
+        )
+
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_bed_status_department
         ON bed_status(department)
+    """)
+
+    # Operational surge state is separate from hypothetical scenarios.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS surge_current_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            is_active INTEGER NOT NULL DEFAULT 0,
+            surge_type TEXT NOT NULL DEFAULT '',
+            surge_level_pct INTEGER NOT NULL DEFAULT 0,
+            affected_departments_json TEXT NOT NULL DEFAULT '[]',
+            capacity_reductions_json TEXT NOT NULL DEFAULT '{}',
+            reason TEXT NOT NULL DEFAULT '',
+            playbook_action TEXT NOT NULL DEFAULT '',
+            activated_at TEXT,
+            deactivated_at TEXT,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT 'system'
+        )
+    """)
+    cursor.execute("""
+        INSERT OR IGNORE INTO surge_current_state (id, updated_at)
+        VALUES (1, ?)
+    """, (datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),))
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS surge_events (
+            event_id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            previous_state_json TEXT NOT NULL,
+            new_state_json TEXT NOT NULL,
+            affected_departments_json TEXT NOT NULL DEFAULT '[]',
+            capacity_changes_json TEXT NOT NULL DEFAULT '{}',
+            occurred_at TEXT NOT NULL,
+            actor_username TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_surge_events_occurred_at
+        ON surge_events(occurred_at)
     """)
 
     # --- 2. Patient Admissions Table ---
@@ -745,6 +823,80 @@ def sync_pending_outbox():
                         "avail": int(payload.get("available_capacity", 0)),
                         "now_ts": now_ts,
                         "dept": payload.get("department", "")
+                    })
+                elif ent_type == "surge" and op == "UPSERT":
+                    surge = payload["current"]
+                    event = payload["event"]
+                    pg_conn.execute(text("""
+                        INSERT INTO surge_current_state (
+                            id, is_active, surge_type, surge_level_pct,
+                            affected_departments_json, capacity_reductions_json,
+                            reason, playbook_action, activated_at, deactivated_at,
+                            updated_at, updated_by
+                        ) VALUES (
+                            1, :is_active, :surge_type, :surge_level_pct,
+                            :affected_departments, :capacity_reductions,
+                            :reason, :playbook_action, :activated_at, :deactivated_at,
+                            :updated_at, :updated_by
+                        )
+                        ON CONFLICT (id) DO UPDATE SET
+                            is_active = EXCLUDED.is_active,
+                            surge_type = EXCLUDED.surge_type,
+                            surge_level_pct = EXCLUDED.surge_level_pct,
+                            affected_departments_json = EXCLUDED.affected_departments_json,
+                            capacity_reductions_json = EXCLUDED.capacity_reductions_json,
+                            reason = EXCLUDED.reason,
+                            playbook_action = EXCLUDED.playbook_action,
+                            activated_at = EXCLUDED.activated_at,
+                            deactivated_at = EXCLUDED.deactivated_at,
+                            updated_at = EXCLUDED.updated_at,
+                            updated_by = EXCLUDED.updated_by
+                    """), {
+                        "is_active": surge["is_active"],
+                        "surge_type": surge["surge_type"],
+                        "surge_level_pct": surge["surge_level_pct"],
+                        "affected_departments": json.dumps(
+                            surge["affected_departments"], sort_keys=True
+                        ),
+                        "capacity_reductions": json.dumps(
+                            surge["capacity_reductions"], sort_keys=True
+                        ),
+                        "reason": surge["reason"],
+                        "playbook_action": surge["playbook_action"],
+                        "activated_at": surge["activated_at"],
+                        "deactivated_at": surge["deactivated_at"],
+                        "updated_at": surge["updated_at"],
+                        "updated_by": surge["updated_by"],
+                    })
+                    pg_conn.execute(text("""
+                        INSERT INTO surge_events (
+                            event_id, event_type, previous_state_json, new_state_json,
+                            affected_departments_json, capacity_changes_json,
+                            occurred_at, actor_username, reason
+                        ) VALUES (
+                            :event_id, :event_type, :previous_state, :new_state,
+                            :affected_departments, :capacity_changes,
+                            :occurred_at, :actor_username, :reason
+                        )
+                        ON CONFLICT (event_id) DO NOTHING
+                    """), {
+                        "event_id": event["event_id"],
+                        "event_type": event["event_type"],
+                        "previous_state": json.dumps(
+                            event["previous_state"], sort_keys=True
+                        ),
+                        "new_state": json.dumps(
+                            event["new_state"], sort_keys=True
+                        ),
+                        "affected_departments": json.dumps(
+                            event["affected_departments"], sort_keys=True
+                        ),
+                        "capacity_changes": json.dumps(
+                            event["capacity_changes"], sort_keys=True
+                        ),
+                        "occurred_at": event["occurred_at"],
+                        "actor_username": event["actor_username"],
+                        "reason": event["reason"],
                     })
 
             c_sql.execute("UPDATE sync_outbox SET status = 'SYNCED', synced_at = ? WHERE id = ?", (now_ts, evt["id"]))

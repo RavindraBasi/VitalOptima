@@ -489,44 +489,18 @@ class ResourceOptimizer:
             "Surgery": 12,
             "Pediatrics": 10
         }
-        capacities = dict(default_capacities)
-        if use_live_db:
-            try:
-                from db.database import get_sqlite_connection
-                conn = get_sqlite_connection()
-                cur = conn.cursor()
-                cur.execute("SELECT department, resource_type, available_capacity FROM department_resources")
-                rows = cur.fetchall()
-                conn.close()
-                if rows:
-                    live_caps = {
-                        "Internal Medicine": 0,
-                        "Emergency": 0,
-                        "ICU": 0,
-                        "Surgery": 0,
-                        "Pediatrics": 0,
-                    }
-                    for r in rows:
-                        rtype = (r["resource_type"] or "").strip()
-                        if "Operating Room" in rtype:
-                            continue
-                        dept = (r["department"] or "").strip()
-                        avail = max(0, int(r["available_capacity"] or 0))
-                        if "ICU" in dept:
-                            live_caps["ICU"] += avail
-                        elif dept.startswith("ED ") or "Emergency" in dept:
-                            live_caps["Emergency"] += avail
-                        elif "Medicine" in dept or "Obstetrics" in dept or "Orthopedics" in dept:
-                            live_caps["Internal Medicine"] += avail
-                        elif "Surgery" in dept:
-                            live_caps["Surgery"] += avail
-                        elif "Pediatrics" in dept:
-                            live_caps["Pediatrics"] += avail
-                    if sum(live_caps.values()) > 0:
-                        capacities = live_caps
-            except Exception:
-                pass
-        res = self.optimize_bed_allocation(default_demands, capacities)
+        from services.surge_service import get_optimizer_operational_context
+
+        context = get_optimizer_operational_context()
+        default_capacities = context["available_capacities"]
+        surge = context["surge"]
+        if surge["is_active"] and surge["surge_level_pct"] > 0:
+            multiplier = 1 + surge["surge_level_pct"] / 100
+            default_demands = {
+                group: int(round(demand * multiplier))
+                for group, demand in default_demands.items()
+            }
+        res = self.optimize_bed_allocation(default_demands, default_capacities)
         return res.get("recommendations", []), res
 
     def _solve_priority_fallback(

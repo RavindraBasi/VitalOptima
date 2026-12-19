@@ -10,6 +10,7 @@ The bed_status table provides individual bed status overrides.
 """
 
 import sqlite3
+import json
 from datetime import datetime
 
 from config import DB_PATH
@@ -114,6 +115,18 @@ def get_bed_board_data():
             dict(row)
             for row in cursor.fetchall()
         ]
+
+        cursor.execute("""
+            SELECT is_active, capacity_reductions_json
+            FROM surge_current_state
+            WHERE id = 1
+        """)
+        surge_row = cursor.fetchone()
+        surge_reductions = {}
+        if surge_row and surge_row["is_active"]:
+            surge_reductions = json.loads(
+                surge_row["capacity_reductions_json"] or "{}"
+            )
 
         # ---------------------------------------------------------
         # Current admissions
@@ -335,7 +348,17 @@ def get_bed_board_data():
             # Do not allow individual free beds to exceed the
             # aggregate availability recorded in department_resources.
             allowed_available = min(
-                available_capacity,
+                max(
+                    0,
+                    available_capacity - next(
+                        (
+                            int(value)
+                            for name, value in surge_reductions.items()
+                            if name.strip().lower() == department_key
+                        ),
+                        0,
+                    ),
+                ),
                 len(operational_available_beds)
             )
 
