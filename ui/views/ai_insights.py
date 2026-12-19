@@ -6,6 +6,7 @@ Redesigned for visual excellence, concise key points, and zero KeyError resilien
 """
 from __future__ import annotations
 
+import html
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -911,16 +912,17 @@ def show_ai_insights():
             st.markdown(t("ai_chat_history_hdr"))
             for msg in reversed(st.session_state["ai_chat_history"]):
                 if msg["role"] == "user":
+                    safe_msg = html.escape(str(msg.get("content", "")), quote=True)
                     st.html(f"""
                     <div style="background: #EEF2FF; border-radius: 8px; padding: 0.65rem 0.95rem; margin-bottom: 0.45rem; border-left: 4px solid #1E60F2;">
-                        <strong>{t('ai_user_lbl')}:</strong> {msg['content']}
+                        <strong>{t('ai_user_lbl')}:</strong> {safe_msg}
                     </div>
                     """)
                 else:
                     tools = msg.get("tools", [])
                     tools_html = ""
                     if tools:
-                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{tool_item.get('tool', 'tool')}</code>" for tool_item in tools])
+                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{html.escape(str(tool_item.get('tool', 'tool')), quote=True)}</code>" for tool_item in tools])
                         tools_html = f"<div style='font-size:0.73rem; color:#64748B; margin-bottom:0.4rem;'><strong>{t('ai_tools_exec_lbl')}:</strong> {tool_badges}</div>"
 
                     with st.container(border=True):

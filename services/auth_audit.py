@@ -6,16 +6,32 @@ checkpoint export/verification for tamper detection.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config import DB_DIR, get_logger, utc_now_naive, utc_now_str
+from config import DB_DIR, get_logger, is_postgres_primary, utc_now_naive, utc_now_str
 from db.database import get_sqlite_connection
 
 logger = get_logger(__name__)
 _AUDIT_LOG_LOCK = threading.RLock()
+_DEFAULT_DEV_HMAC = "vitaloptima-local-audit-hmac-key"
+
+
+def _get_audit_hmac_secret() -> bytes:
+    """Resolve server HMAC secret for signing audit chain checkpoints."""
+    secret = (os.getenv("AUDIT_HMAC_SECRET") or os.getenv("APP_SECRET_KEY") or "").strip()
+    if not secret:
+        return _DEFAULT_DEV_HMAC.encode("utf-8")
+    return secret.encode("utf-8")
+
+
+def _compute_checkpoint_hmac(total_records: int, latest_id: int, curr_hash: str) -> str:
+    msg = f"{total_records}|{latest_id}|{curr_hash}".encode("utf-8")
+    return hmac.new(_get_audit_hmac_secret(), msg, hashlib.sha256).hexdigest()
 
 
 def _dispatch_pg_audit(fn) -> None:
@@ -235,6 +251,27 @@ def verify_audit_log_chain() -> Dict[str, Any]:
 
             expected_prev_hash = actual_hash
 
+        if is_postgres_primary():
+            try:
+                from db.postgres import get_engine
+                from sqlalchemy import text
+                engine = get_engine()
+                if engine is not None:
+                    with engine.connect() as pg_conn:
+                        pg_head = pg_conn.execute(
+                            text("SELECT record_hash FROM audit_logs WHERE record_hash IS NOT NULL ORDER BY id DESC LIMIT 1")
+                        ).fetchone()
+                        if pg_head and rows and pg_head[0] != expected_prev_hash:
+                            return {
+                                "valid": False,
+                                "total_records": len(rows),
+                                "chained_records": chained_count,
+                                "tampered_at_id": None,
+                                "details": "PostgreSQL audit tail differs from verified SQLite hash chain.",
+                            }
+            except Exception as pg_exc:
+                logger.warning("PostgreSQL audit cross-verification skipped: %s", pg_exc)
+
         return {
             "valid": True,
             "total_records": len(rows),
@@ -288,13 +325,15 @@ def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
     conn.close()
 
     curr_hash = latest["record_hash"] if latest else "GENESIS"
+    latest_id = int(latest["id"]) if latest else 0
     checkpoint_data = {
         "checkpoint_timestamp": f"{utc_now_str()} UTC",
         "total_records": total_count,
-        "latest_record_id": latest["id"] if latest else 0,
+        "latest_record_id": latest_id,
         "latest_record_hash": curr_hash,
         "latest_action": latest["action"] if latest else "NONE",
-        "signature_digest": hashlib.sha256(f"{total_count}|{curr_hash}".encode("utf-8")).hexdigest(),
+        "signature_alg": "HMAC-SHA256",
+        "signature_digest": _compute_checkpoint_hmac(total_count, latest_id, curr_hash),
     }
 
     with open(checkpoint_path, "w", encoding="utf-8") as f:
@@ -304,13 +343,25 @@ def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
 
 
 def verify_audit_checkpoint(checkpoint_file: Path) -> Dict[str, Any]:
-    """Verifies the current audit log table against an exported chain checkpoint."""
+    """Verifies the current audit log table against an exported HMAC-signed chain checkpoint."""
     p = Path(checkpoint_file)
     if not p.exists():
         return {"valid": False, "error": f"Checkpoint file not found: {checkpoint_file}"}
 
     with open(p, "r", encoding="utf-8") as f:
         cp = json.load(f)
+
+    if cp.get("signature_alg") == "HMAC-SHA256":
+        expected_sig = _compute_checkpoint_hmac(
+            int(cp.get("total_records", 0)),
+            int(cp.get("latest_record_id", 0)),
+            str(cp.get("latest_record_hash", "")),
+        )
+        if not hmac.compare_digest(expected_sig, str(cp.get("signature_digest", ""))):
+            return {
+                "valid": False,
+                "error": "Checkpoint HMAC signature invalid — checkpoint metadata may have been forged.",
+            }
 
     conn = get_sqlite_connection()
     cursor = conn.cursor()

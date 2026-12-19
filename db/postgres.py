@@ -296,9 +296,6 @@ ALLOWED_TABLES = {
     "recent_activity",
     "scenarios",
     "blood_bank_inventory",
-    "users",
-    "login_attempts",
-    "active_sessions",
     "patient_admissions",
     "audit_logs",
     "hospital_data_sync",
@@ -308,6 +305,12 @@ ALLOWED_TABLES = {
 _PROHIBITED_SQL_KEYWORDS = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|"
     r"ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|EXECUTE|CALL|MERGE|UPSERT|COPY)\b",
+    re.IGNORECASE,
+)
+
+_RESTRICTED_AUTH_TABLES = re.compile(
+    r"\b(users|active_sessions|login_attempts|sqlite_master|sqlite_temp_master|"
+    r"pg_catalog|information_schema|pg_shadow|pg_authid)\b",
     re.IGNORECASE,
 )
 
@@ -350,6 +353,12 @@ def validate_read_only_sql(sql_str: str) -> str:
             f"Execution of '{match.group(1).upper()}' statement is restricted in the interactive console."
         )
 
+    restricted = _RESTRICTED_AUTH_TABLES.search(stripped)
+    if restricted:
+        raise ValueError(
+            f"Access to restricted authentication/system table '{restricted.group(1)}' is prohibited."
+        )
+
     return cleaned
 
 
@@ -375,7 +384,7 @@ def get_table_summary():
                     }
             return summary
         except Exception as e:
-            print(f"[PostgreSQL] Error inspecting tables: {e}")
+            logger.warning("[PostgreSQL] Error inspecting tables: %s", e)
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
@@ -443,7 +452,7 @@ def run_custom_query(sql_str: str):
                 df = pd.read_sql(text(cleaned), conn)
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error in query, attempting SQLite fallback: {e}")
+            logger.warning("[PostgreSQL] Error in query, attempting SQLite fallback: %s", e)
 
     # Fallback to local SQLite embedded database opened in read-only mode when available
     from config import DB_PATH

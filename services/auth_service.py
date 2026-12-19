@@ -62,6 +62,7 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "optimization.manage",
         "simulator.view",
         "inventory.view",
+        "resources.manage",
         "decisions.manage",
         "audit.view",
         "users.manage",
@@ -342,7 +343,9 @@ def create_server_session(username: str, ip_address: Optional[str] = None, user_
 def validate_server_session(
     session_token: str,
     max_age_seconds: int = SESSION_ABSOLUTE_LIFETIME_SECONDS,
-    max_idle_seconds: int = SESSION_IDLE_TIMEOUT_SECONDS
+    max_idle_seconds: int = SESSION_IDLE_TIMEOUT_SECONDS,
+    client_ip: Optional[str] = None,
+    user_agent: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Authoritatively validates a server-side session token.
@@ -378,6 +381,30 @@ def validate_server_session(
         return None
 
     if bool(session_row["is_revoked"]):
+        return None
+
+    # Enforce bound IP / User-Agent context when supplied by caller
+    bound_ip = (session_row["ip_address"] or "").strip() if "ip_address" in session_row.keys() else ""
+    bound_ua = (session_row["user_agent"] or "").strip() if "user_agent" in session_row.keys() else ""
+    if client_ip and bound_ip and client_ip.strip() != bound_ip:
+        revoke_server_session(session_token)
+        log_audit_event(
+            actor_username=session_row["username"],
+            actor_role="SESSION",
+            action="auth.session_context_mismatch",
+            status="DENIED",
+            details="Session revoked due to client IP drift.",
+        )
+        return None
+    if user_agent and bound_ua and user_agent.strip() != bound_ua:
+        revoke_server_session(session_token)
+        log_audit_event(
+            actor_username=session_row["username"],
+            actor_role="SESSION",
+            action="auth.session_context_mismatch",
+            status="DENIED",
+            details="Session revoked due to user-agent mismatch.",
+        )
         return None
 
     # Check absolute lifetime
@@ -714,6 +741,24 @@ def require_permission(permission: str, user: Optional[Dict[str, Any]] = None):
         )
         raise PermissionError(
             f"Access Denied: Role '{user.get('role')}' is not authorized to perform '{permission}'"
+        )
+
+    if bool(user.get("must_change_password", False)) and permission in {
+        "users.manage",
+        "resources.manage",
+        "decisions.manage",
+        "settings.view",
+        "optimization.manage",
+    }:
+        log_audit_event(
+            actor_username=user.get("username", "unknown"),
+            actor_role=user.get("role", "unknown"),
+            action=permission,
+            status="DENIED",
+            details="Blocked privileged action until forced password change completes",
+        )
+        raise PermissionError(
+            "Password rotation required before performing privileged administrative actions."
         )
 
 

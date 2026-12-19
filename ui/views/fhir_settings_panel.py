@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from localization import t
+from services.auth_service import require_permission
 from services.fhir_client import FhirClient
 from services.fhir_sync_service import (
     get_fhir_mappings,
@@ -21,6 +22,11 @@ from services.fhir_sync_service import (
 
 def render_fhir_settings_tab(user: dict) -> None:
     """Render the HL7 FHIR R4 Exchange & Sync Queue tab inside Settings."""
+    try:
+        require_permission("settings.view", user)
+    except PermissionError as exc:
+        st.error(str(exc))
+        return
     st.markdown(f"""
     <div style="margin-bottom: 0.75rem;">
         <h4 style="margin: 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">{t("fhir_header_title")}</h4>
