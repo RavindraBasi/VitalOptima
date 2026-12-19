@@ -1118,6 +1118,23 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
+    /* Enforce crisp white typography inside blue primary action buttons */
+    button[kind="primary"]:not(:disabled),
+    button[kind="primaryFormSubmit"]:not(:disabled),
+    button[data-testid="stBaseButton-primary"]:not(:disabled),
+    button[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled),
+    button[data-testid="baseButton-primary"]:not(:disabled),
+    button[data-testid="baseButton-primaryFormSubmit"]:not(:disabled),
+    button[kind="primary"]:not(:disabled) *,
+    button[kind="primaryFormSubmit"]:not(:disabled) *,
+    button[data-testid="stBaseButton-primary"]:not(:disabled) *,
+    button[data-testid="stBaseButton-primaryFormSubmit"]:not(:disabled) *,
+    button[data-testid="baseButton-primary"]:not(:disabled) *,
+    button[data-testid="baseButton-primaryFormSubmit"]:not(:disabled) * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }
+
     /* Tightly adjacent container panels with dynamic responsive sizing */
     div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
         background: VAR_PANEL_BG !important;
@@ -1233,6 +1250,11 @@ def get_custom_css(theme="Light Mode"):
         cursor: pointer !important;
         z-index: 9990 !important;
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    }
+    div[class*="st-key-btn_floating_ai_trigger"] button *,
+    div[data-testid*="btn_floating_ai_trigger"] button * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     div[class*="st-key-btn_floating_ai_trigger"] button:hover {
         transform: scale(1.1) translateY(-3px) !important;

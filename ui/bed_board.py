@@ -6,10 +6,7 @@ from services.bed_board_service import (
     get_bed_board_data,
     get_bed_board_last_updated
 )
-from services.admission_service import (
-    get_sync_status,
-    get_six_hour_discharge_predictions
-)
+from services.admission_service import get_six_hour_discharge_predictions
 
 
 # ============================================================
@@ -301,10 +298,14 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
 # STATUS LEGEND
 # ============================================================
 
-def _render_bed_legend():
+def _render_bed_legend(last_read=None):
     legend_items = []
 
     for status, style in STATUS_STYLES.items():
+        if status == "Blocked":
+            continue
+
+        label = "Maintenance / Blocked" if status == "Maintenance" else status
 
         legend_items.append(f"""
             <div style="
@@ -325,9 +326,22 @@ def _render_bed_legend():
                     flex-shrink:0;
                 "></span>
 
-                {html.escape(status)}
+                {html.escape(label)}
             </div>
         """)
+
+    last_read_html = ""
+    if last_read:
+        last_read_html = f"""
+            <div style="
+                margin-left:auto;
+                font-size:11px;
+                color:#64748B;
+                white-space:nowrap;
+            ">
+                Last data read: {html.escape(str(last_read))}
+            </div>
+        """
 
     st.html(f"""
         <div style="
@@ -338,6 +352,7 @@ def _render_bed_legend():
             margin:10px 0 5px 0;
         ">
             {''.join(legend_items)}
+            {last_read_html}
         </div>
     """)
 
@@ -365,21 +380,23 @@ def _render_compact_bed_board(beds):
 
     occupancy_rate = _get_occupancy_rate(beds)
 
-    sync_status = get_sync_status("global")
-    st.caption(
-        "Real-time hospital bed occupancy and availability "
-        f"| Sync cycle #{sync_status.get('version', 1)} "
-        f"at {sync_status.get('last_updated_at', 'unknown')}"
-    )
     discharge_forecast = get_six_hour_discharge_predictions()
     freeing_list = discharge_forecast.get("predicted_freeing_beds", [])
     freeing_bed_ids = {b["bed_number"] for b in freeing_list}
     freeing_summary = ", ".join(b["bed_number"] for b in freeing_list[:6]) or "None"
-    st.caption(
-        f"Forecast-only: {discharge_forecast['predicted_discharges']} "
-        f"discharges predicted in the next 6 hours "
-        f"(Beds freeing soon: {freeing_summary}; does not change occupancy)"
-    )
+    st.html(f"""
+        <div style="
+            color:#0F172A;
+            font-size:0.84rem;
+            line-height:1.45;
+            font-weight:500;
+            margin:0 0 6px 0;
+        ">
+            Forecast-only: {html.escape(str(discharge_forecast['predicted_discharges']))}
+            discharges predicted in the next 6 hours
+            (Beds freeing soon: {html.escape(freeing_summary)}; does not change occupancy)
+        </div>
+    """)
 
     c1, c2, c3 = st.columns(3)
 
@@ -463,7 +480,6 @@ def _render_compact_bed_board(beds):
     """)
 
     st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
-
     # Show a limited number of beds in the dashboard.
     preview_limit = 18
 
@@ -510,11 +526,7 @@ def _render_compact_bed_board(beds):
             "Expand to view the complete hospital bed board."
         )
 
-    _render_bed_legend()
-
-    st.caption(
-        f"Last data read: {get_bed_board_last_updated()}"
-    )
+    _render_bed_legend(last_read=get_bed_board_last_updated())
 
 
 # ============================================================
@@ -631,21 +643,91 @@ def _render_full_bed_board(
         </div>
     """)
 
-    # Status metrics
-    metric_cols = st.columns(5)
+    # Status metrics with matching colored circles
+    status_badge_cards = []
+    for status, count in counts.items():
+        style = STATUS_STYLES.get(status, STATUS_STYLES["Unavailable"])
+        status_badge_cards.append(f"""
+            <div style="
+                display:flex;
+                flex-direction:column;
+                align-items:center;
+                justify-content:center;
+                gap:7px;
+                padding:4px 6px;
+                min-width:86px;
+                flex:1 1 86px;
+            ">
+                <div style="
+                    width:52px;
+                    height:52px;
+                    border-radius:50%;
+                    background:{style['background']};
+                    border:2.5px solid {style['border']};
+                    color:{style['text']};
+                    font-size:17px;
+                    font-weight:800;
+                    display:flex;
+                    align-items:center;
+                    justify-content:center;
+                    line-height:1;
+                ">{html.escape(str(count))}</div>
+                <div style="
+                    font-size:11px;
+                    font-weight:700;
+                    color:{style['text']};
+                    text-align:center;
+                    white-space:nowrap;
+                ">{html.escape(status)}</div>
+            </div>
+        """)
 
-    for col, (status, count) in zip(
-        metric_cols,
-        counts.items()
-    ):
+    status_badge_cards.append(f"""
+        <div style="
+            display:flex;
+            flex-direction:column;
+            align-items:center;
+            justify-content:center;
+            gap:7px;
+            padding:4px 6px;
+            min-width:86px;
+            flex:1 1 86px;
+        ">
+            <div style="
+                width:52px;
+                height:52px;
+                border-radius:50%;
+                background:#EFF6FF;
+                border:2.5px solid #3B82F6;
+                color:#1E40AF;
+                font-size:15px;
+                font-weight:800;
+                display:flex;
+                align-items:center;
+                justify-content:center;
+                line-height:1;
+            ">{html.escape(str(occupancy_rate))}%</div>
+            <div style="
+                font-size:11px;
+                font-weight:700;
+                color:#1E40AF;
+                text-align:center;
+                white-space:nowrap;
+            ">Occupancy Rate</div>
+        </div>
+    """)
 
-        with col:
-            st.metric(status, count)
-
-    st.metric(
-        "Occupancy Rate",
-        f"{occupancy_rate}%"
-    )
+    st.html(f"""
+        <div style="
+            display:flex;
+            flex-wrap:wrap;
+            gap:10px;
+            margin:4px 0 12px 0;
+            align-items:stretch;
+        ">
+            {''.join(status_badge_cards)}
+        </div>
+    """)
 
     st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
@@ -672,11 +754,8 @@ def _render_full_bed_board(
 
     st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
-    _render_bed_legend()
-
-    st.caption(
-        f"Last data read: {get_bed_board_last_updated()} "
-        "| Use Refresh to retrieve updated records."
+    _render_bed_legend(
+        last_read=f"{get_bed_board_last_updated()} | Use Refresh to retrieve updated records."
     )
 
 
