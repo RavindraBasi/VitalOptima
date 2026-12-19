@@ -9,8 +9,8 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, get_ist_now
+from ui.components import render_top_nav, render_footer, escape_html, get_user_display_context
+from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
 from models.simulator_nlp import parse_what_if_query, SIMULATOR_PROMPT_CHIPS
@@ -23,7 +23,8 @@ from models.scenario_optimizer import (
 
 
 def show_simulator():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Top Subtitle matching Light Mode
     st.markdown("""
@@ -197,7 +198,8 @@ def show_simulator():
                 exec_ms = entry["elapsed_ms"]
                 r = entry["result"]
 
-                engine_badge = r.get("engine", "VitalOptima Physics Engine")
+                engine_badge = escape_html(r.get("engine", "VitalOptima Physics Engine"))
+                safe_q_text = escape_html(q_text)
                 # User Prompt Banner
                 st.markdown(f"""
                 <div style="background: #EFF6FF; border-left: 4px solid #1E60F2; padding: 0.85rem 1.15rem; border-radius: 8px; margin-top: 1.25rem; margin-bottom: 0.75rem;">
@@ -209,19 +211,19 @@ def show_simulator():
                         <span style="font-size: 0.75rem; color: #64748B;">{q_time} ({exec_ms} ms)</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: 600; color: #0F172A; margin-top: 0.25rem;">
-                        "{q_text}"
+                        "{safe_q_text}"
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
 
                 if r.get("success", False):
                     # Answer Card
-                    scen_name = r.get("scenario_name", "AI Crisis Scenario")
+                    scen_name = escape_html(r.get("scenario_name", "AI Crisis Scenario"))
                     params = r.get("parameters", {})
                     p_surge = params.get("surge", 0)
                     p_icu = params.get("icu_outage", 0)
                     p_staff = params.get("staff_loss", 0)
-                    ans_summary = r.get("answer_summary", "")
+                    ans_summary = escape_html(r.get("answer_summary", ""))
 
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1.1rem 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
@@ -793,12 +795,14 @@ def show_simulator():
             st.markdown("<div style='height: 0.6rem;'></div>", unsafe_allow_html=True)
             r_cols = st.columns(min(len(recs), 3))
             for r_idx, rec_item in enumerate(recs[:3]):
+                rec_title = rec_item.get("title") or rec_item.get("action") or "Operational Recommendation"
+                rec_impact = rec_item.get("impact") or rec_item.get("rationale") or ""
                 with r_cols[r_idx]:
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-top: 3px solid #1E60F2; border-radius: 8px; padding: 0.75rem 0.85rem; height: 100%;">
-                        <div style="font-size: 0.72rem; font-weight: 700; color: #1E60F2; text-transform: uppercase;">{rec_item.get('category')}</div>
-                        <div style="font-size: 0.86rem; font-weight: 700; color: #0F172A; margin: 0.2rem 0;">{rec_item.get('action')}</div>
-                        <div style="font-size: 0.78rem; color: #64748B;">{rec_item.get('rationale')}</div>
+                        <div style="font-size: 0.72rem; font-weight: 700; color: #1E60F2; text-transform: uppercase;">{rec_item.get('category', 'Resource Allocation')}</div>
+                        <div style="font-size: 0.86rem; font-weight: 700; color: #0F172A; margin: 0.2rem 0;">{rec_title}</div>
+                        <div style="font-size: 0.78rem; color: #64748B;">{rec_impact}</div>
                     </div>
                     """, unsafe_allow_html=True)
 
@@ -861,14 +865,22 @@ def show_simulator():
             with st.expander(f"📜 View Saved Scenarios in PostgreSQL ({len(saved_scenarios)} recorded)", expanded=False):
                 sc_data = []
                 for s in saved_scenarios:
+                    raw_res = s.get("results_json", "") or ""
+                    icu_disp = f"{s.get('icu_reduction')}%"
+                    try:
+                        parsed_res = json.loads(raw_res) if raw_res.strip().startswith("{") else {}
+                        if isinstance(parsed_res, dict) and "icu_loss_beds" in parsed_res.get("parameters", {}):
+                            icu_disp = f"{parsed_res['parameters']['icu_loss_beds']} beds"
+                    except Exception:
+                        pass
                     sc_data.append({
                         "ID": s.get("id"),
                         "Timestamp": s.get("timestamp"),
                         "Scenario Name": s.get("name"),
                         "Surge %": f"+{s.get('surge_pct')}%",
-                        "ICU Outage %": f"{s.get('icu_reduction')}%",
+                        "ICU Reduction": icu_disp,
                         "Staff Loss %": f"{s.get('staff_loss')}%",
-                        "Results Telemetry": s.get("results_json", "")[:60] + "..."
+                        "Results Telemetry": raw_res[:60] + ("..." if len(raw_res) > 60 else "")
                     })
                 st.dataframe(pd.DataFrame(sc_data), width="stretch", hide_index=True)
 

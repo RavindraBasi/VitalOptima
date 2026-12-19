@@ -3,6 +3,8 @@ VitalOptima Neon PostgreSQL Database Connector & Synchronization Engine
 Provides connection pooling, schema initialization, CSV synchronization, and table query utilities.
 """
 import os
+import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -273,6 +275,81 @@ def sync_csvs_to_postgres():
 
     return results
 
+ALLOWED_TABLES = {
+    "department_resources",
+    "hospital_resources",
+    "hospital_census_daily",
+    "hospital_daily_data",
+    "staffing_roster",
+    "staff_availability",
+    "inventory_supplies",
+    "medical_inventory",
+    "demand_forecast_hourly",
+    "demand_forecast",
+    "departments",
+    "decision_log",
+    "system_alerts",
+    "alerts",
+    "recent_activity",
+    "scenarios",
+    "blood_bank_inventory",
+    "users",
+    "login_attempts",
+    "active_sessions",
+    "patient_admissions",
+    "audit_logs",
+    "hospital_data_sync",
+    "sync_outbox",
+}
+
+_PROHIBITED_SQL_KEYWORDS = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|"
+    r"ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|EXECUTE|CALL|MERGE|UPSERT|COPY)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_table_identifier(table_name: str, allow_any_existing: bool = False) -> str:
+    """Validate SQL table identifier against strict alphanumeric pattern and allowlist."""
+    if not isinstance(table_name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
+        raise ValueError(f"Invalid SQL table identifier: {table_name!r}")
+    if not allow_any_existing and table_name not in ALLOWED_TABLES:
+        raise ValueError(f"Access to table '{table_name}' is not permitted.")
+    return table_name
+
+
+def _strip_sql_literals(sql_text: str) -> str:
+    """Replace single-quoted SQL string literals so structural checks inspect syntax only."""
+    return re.sub(r"'(?:''|[^'])*'", "''", sql_text)
+
+
+def validate_read_only_sql(sql_str: str) -> str:
+    """Enforce single-statement read-only SELECT/WITH SQL queries."""
+    if not isinstance(sql_str, str) or not sql_str.strip():
+        raise ValueError("SQL query cannot be empty.")
+
+    cleaned = sql_str.strip().rstrip(";").strip()
+    if not cleaned:
+        raise ValueError("SQL query cannot be empty.")
+
+    stripped = _strip_sql_literals(cleaned)
+    if ";" in stripped:
+        raise ValueError("Multiple SQL statements are prohibited in the interactive console.")
+    if "--" in stripped or "/*" in stripped or "*/" in stripped:
+        raise ValueError("SQL comments are prohibited in the interactive console.")
+
+    if not re.match(r"^(SELECT|WITH)\b", stripped, flags=re.IGNORECASE):
+        raise ValueError("Only read-only SELECT or WITH queries are permitted.")
+
+    match = _PROHIBITED_SQL_KEYWORDS.search(stripped)
+    if match:
+        raise ValueError(
+            f"Execution of '{match.group(1).upper()}' statement is restricted in the interactive console."
+        )
+
+    return cleaned
+
+
 def get_table_summary():
     """Returns metadata and row counts for all tables in PostgreSQL or local SQLite."""
     engine = get_engine()
@@ -283,10 +360,11 @@ def get_table_summary():
             table_names = inspector.get_table_names()
             with engine.connect() as conn:
                 for tbl in table_names:
-                    count = conn.execute(text(f'SELECT COUNT(*) FROM "{tbl}";')).scalar()
-                    columns = [c["name"] for c in inspector.get_columns(tbl)]
-                    pk = inspector.get_pk_constraint(tbl).get("constrained_columns", [])
-                    summary[tbl] = {
+                    safe_tbl = _validate_table_identifier(tbl, allow_any_existing=True)
+                    count = conn.execute(text(f'SELECT COUNT(*) FROM "{safe_tbl}";')).scalar()
+                    columns = [c["name"] for c in inspector.get_columns(safe_tbl)]
+                    pk = inspector.get_pk_constraint(safe_tbl).get("constrained_columns", [])
+                    summary[safe_tbl] = {
                         "row_count": count,
                         "column_count": len(columns),
                         "columns": columns,
@@ -306,13 +384,14 @@ def get_table_summary():
         tables = [r[0] for r in cur.fetchall()]
         for tbl in tables:
             try:
-                cur.execute(f"SELECT COUNT(*) FROM '{tbl}';")
+                safe_tbl = _validate_table_identifier(tbl, allow_any_existing=True)
+                cur.execute(f'SELECT COUNT(*) FROM "{safe_tbl}";')
                 count = cur.fetchone()[0]
-                cur.execute(f"PRAGMA table_info('{tbl}');")
+                cur.execute(f'PRAGMA table_info("{safe_tbl}");')
                 col_info = cur.fetchall()
                 columns = [c[1] for c in col_info]
                 pk = [c[1] for c in col_info if c[5] == 1]
-                summary[tbl] = {
+                summary[safe_tbl] = {
                     "row_count": count,
                     "column_count": len(columns),
                     "columns": columns,
@@ -327,37 +406,33 @@ def get_table_summary():
 
 def fetch_table_df(table_name: str, limit: int = 1000):
     """Fetch table content as pandas DataFrame."""
+    safe_tbl = _validate_table_identifier(table_name)
+    safe_limit = max(1, min(int(limit), 10000))
     engine = get_engine()
     if engine is not None:
-        query = text(f'SELECT * FROM "{table_name}" LIMIT :limit;')
+        query = text(f'SELECT * FROM "{safe_tbl}" LIMIT :limit;')
         try:
             with engine.connect() as conn:
-                df = pd.read_sql(query, conn, params={"limit": limit})
+                df = pd.read_sql(query, conn, params={"limit": safe_limit})
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error fetching table {table_name}: {e}")
+            print(f"[PostgreSQL] Error fetching table {safe_tbl}: {e}")
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
     try:
         conn = get_sqlite_connection()
-        df = pd.read_sql_query(f'SELECT * FROM "{table_name}" LIMIT {int(limit)};', conn)
+        df = pd.read_sql_query(f'SELECT * FROM "{safe_tbl}" LIMIT {safe_limit};', conn)
         conn.close()
         return df
     except Exception as sq_e:
-        print(f"[SQLite] Error fetching table {table_name}: {sq_e}")
+        print(f"[SQLite] Error fetching table {safe_tbl}: {sq_e}")
         return pd.DataFrame()
 
 def run_custom_query(sql_str: str):
-    """Executes a custom SELECT query safely."""
+    """Executes a custom read-only SELECT/WITH query safely."""
+    cleaned = validate_read_only_sql(sql_str)
     engine = get_engine()
-    cleaned = sql_str.strip().rstrip(";")
-    # Basic safeguard against destructive execution in exploratory UI
-    prohibited = ["DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE "]
-    upper_sql = cleaned.upper()
-    for p in prohibited:
-        if p in upper_sql:
-            raise ValueError(f"Execution of '{p.strip()}' statement is restricted in the interactive console.")
 
     if engine is not None:
         try:
@@ -367,10 +442,13 @@ def run_custom_query(sql_str: str):
         except Exception as e:
             print(f"[PostgreSQL] Error in query, attempting SQLite fallback: {e}")
 
-    # Fallback to local SQLite embedded database
-    from db.database import get_sqlite_connection
-    import re
-    conn = get_sqlite_connection()
+    # Fallback to local SQLite embedded database opened in read-only mode when available
+    from config import DB_PATH
+    if DB_PATH.exists():
+        conn = sqlite3.connect(f"file:{DB_PATH.resolve()}?mode=ro", uri=True)
+    else:
+        from db.database import get_sqlite_connection
+        conn = get_sqlite_connection()
     # Normalize PostgreSQL-specific syntax for SQLite
     sqlite_clean = re.sub(r'\bILIKE\b', 'LIKE', cleaned, flags=re.IGNORECASE)
     sqlite_clean = re.sub(r'::NUMERIC\(\d+,\d+\)', '', sqlite_clean)

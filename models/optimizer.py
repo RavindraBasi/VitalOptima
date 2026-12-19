@@ -216,7 +216,8 @@ class ResourceOptimizer:
 
         # Sanitize inputs
         clean_demands = {k: max(0, int(v)) for k, v in pending_demands.items()}
-        clean_capacities = {k: max(0, int(v) - damaged.get(k, 0)) for k, v in available_capacities.items()}
+        gross_capacities = {k: max(0, int(v)) for k, v in available_capacities.items()}
+        clean_capacities = {k: max(0, cap - damaged.get(k, 0)) for k, cap in gross_capacities.items()}
 
         total_demand = sum(clean_demands.values())
         if total_demand == 0:
@@ -240,7 +241,7 @@ class ResourceOptimizer:
 
         # Check OR-Tools availability
         if not ORTOOLS_AVAILABLE or pywraplp is None:
-            return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+            return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
         try:
             solver = pywraplp.Solver.CreateSolver(self.preferred_solver)
@@ -251,7 +252,7 @@ class ResourceOptimizer:
                 solver = pywraplp.Solver.CreateSolver("SCIP")
                 self.solver_name = "SCIP"
             if not solver:
-                return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+                return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
             # -------------------------------------------------------------
             # Decision Variables
@@ -325,7 +326,7 @@ class ResourceOptimizer:
 
             # Cost per supplemental float nurse
             if staffing_availability:
-                for dept, var in supp_nurses.items():
+                for _dept, var in supp_nurses.items():
                     objective.SetCoefficient(var, 50)  # Float pool mobilization cost
 
             objective.SetMinimization()
@@ -334,7 +335,7 @@ class ResourceOptimizer:
             status_code = solver.Solve()
 
         except (OSError, Exception):
-            return self._solve_priority_fallback(clean_demands, clean_capacities, allow_float_pool, start_time, damaged)
+            return self._solve_priority_fallback(clean_demands, gross_capacities, allow_float_pool, start_time, damaged)
 
         exec_ms = round((time.time() - start_time) * 1000, 2)
 
@@ -468,9 +469,10 @@ class ResourceOptimizer:
             "execution_time_ms": round((time.time() - start_time) * 1000, 2)
         }
 
-    def generate_recommendations(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    def generate_recommendations(self, use_live_db: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """
-        Backward-compatible helper executing bed allocation for baseline hospital demands,
+        Executes bed allocation for hospital demands against live department capacities
+        (falling back to baseline capacities if the database is unavailable),
         returning (recommendations_list, result_dictionary).
         """
         default_demands = {
@@ -487,7 +489,44 @@ class ResourceOptimizer:
             "Surgery": 12,
             "Pediatrics": 10
         }
-        res = self.optimize_bed_allocation(default_demands, default_capacities)
+        capacities = dict(default_capacities)
+        if use_live_db:
+            try:
+                from db.database import get_sqlite_connection
+                conn = get_sqlite_connection()
+                cur = conn.cursor()
+                cur.execute("SELECT department, resource_type, available_capacity FROM department_resources")
+                rows = cur.fetchall()
+                conn.close()
+                if rows:
+                    live_caps = {
+                        "Internal Medicine": 0,
+                        "Emergency": 0,
+                        "ICU": 0,
+                        "Surgery": 0,
+                        "Pediatrics": 0,
+                    }
+                    for r in rows:
+                        rtype = (r["resource_type"] or "").strip()
+                        if "Operating Room" in rtype:
+                            continue
+                        dept = (r["department"] or "").strip()
+                        avail = max(0, int(r["available_capacity"] or 0))
+                        if "ICU" in dept:
+                            live_caps["ICU"] += avail
+                        elif dept.startswith("ED ") or "Emergency" in dept:
+                            live_caps["Emergency"] += avail
+                        elif "Medicine" in dept or "Obstetrics" in dept or "Orthopedics" in dept:
+                            live_caps["Internal Medicine"] += avail
+                        elif "Surgery" in dept:
+                            live_caps["Surgery"] += avail
+                        elif "Pediatrics" in dept:
+                            live_caps["Pediatrics"] += avail
+                    if sum(live_caps.values()) > 0:
+                        capacities = live_caps
+            except Exception:
+                pass
+        res = self.optimize_bed_allocation(default_demands, capacities)
         return res.get("recommendations", []), res
 
     def _solve_priority_fallback(
@@ -502,7 +541,9 @@ class ResourceOptimizer:
         Priority-constrained greedy heuristic fallback.
         Accurately documented as a deterministic heuristic rather than a mathematically proven MILP.
         """
-        rem_caps = dict(clean_capacities)
+        gross_caps = {k: max(0, int(v)) for k, v in clean_capacities.items()}
+        net_caps = {k: max(0, cap - damaged_beds.get(k, 0)) for k, cap in gross_caps.items()}
+        rem_caps = dict(net_caps)
         allocations = []
         unmet_summary = {}
         total_obj = 0.0
@@ -555,10 +596,10 @@ class ResourceOptimizer:
             unmet_summary[pg] = needed
             total_obj += (UNMET_PENALTIES.get(pg, 100) * needed)
 
-        saturated_depts = [d for d, cap in clean_capacities.items() if cap > 0 and rem_caps.get(d, 0) == 0]
+        saturated_depts = [d for d, cap in net_caps.items() if cap > 0 and rem_caps.get(d, 0) == 0]
 
         is_valid, violations = validate_allocation(
-            allocations, clean_demands, clean_capacities, unmet_summary, damaged_beds=damaged_beds
+            allocations, clean_demands, gross_caps, unmet_summary, damaged_beds=damaged_beds
         )
 
         total_allocated = sum(a["Count"] for a in allocations)
@@ -573,7 +614,7 @@ class ResourceOptimizer:
             diagnostics.append(f"Saturated units: {', '.join(saturated_depts)}.")
 
         recommendations = self._synthesize_recommendations(
-            allocations, unmet_summary, clean_demands, clean_capacities, saturated_depts
+            allocations, unmet_summary, clean_demands, net_caps, saturated_depts
         )
 
         exec_ms = round((time.time() - start_time) * 1000, 2)

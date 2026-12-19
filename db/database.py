@@ -91,7 +91,6 @@ def init_db():
     table_csv_map = {
         "hospital_census_daily": ["hospital_census_daily.csv", "hospital_daily_data.csv"],
         "hospital_daily_data": ["hospital_daily_data.csv", "hospital_census_daily.csv"],
-        "department_resources": ["department_resources.csv", "hospital_resources.csv"],
         "hospital_resources": ["hospital_resources.csv", "department_resources.csv"],
         "staffing_roster": ["staffing_roster.csv", "staff_availability.csv"],
         "staff_availability": ["staff_availability.csv", "staffing_roster.csv"],
@@ -571,8 +570,10 @@ def get_recent_activities():
         return []
 
 
-def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json=""):
+def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", results_dict=None):
     """Saves a simulation scenario into PostgreSQL with SQLite fallback."""
+    if not results_json and results_dict is not None:
+        results_json = json.dumps(results_dict, default=str)
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
 
     # Try PostgreSQL first
@@ -733,6 +734,17 @@ def sync_pending_outbox():
                         "discharged_by": payload.get("discharged_by", "system"),
                         "now_ts": now_ts,
                         "adm_id": payload.get("admission_id")
+                    })
+                elif ent_type == "resources" and op == "UPDATE":
+                    pg_conn.execute(text("""
+                        UPDATE department_resources
+                        SET occupied_capacity = :occ, available_capacity = :avail, updated_at = :now_ts
+                        WHERE LOWER(department) = LOWER(:dept);
+                    """), {
+                        "occ": int(payload.get("occupied_capacity", 0)),
+                        "avail": int(payload.get("available_capacity", 0)),
+                        "now_ts": now_ts,
+                        "dept": payload.get("department", "")
                     })
 
             c_sql.execute("UPDATE sync_outbox SET status = 'SYNCED', synced_at = ? WHERE id = ?", (now_ts, evt["id"]))

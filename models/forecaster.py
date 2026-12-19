@@ -405,8 +405,9 @@ class DemandForecaster:
     multi-target regression, rolling-origin backtesting, baseline benchmarking, and diurnal hourly breakdown.
     """
 
-    def __init__(self, data_path: Optional[Path] = None, random_state: int = 42):
+    def __init__(self, data_path: Optional[Path] = None, random_state: int = 42, export_artifacts: Optional[bool] = None):
         self.random_state = random_state
+        self.export_artifacts = export_artifacts
         self.census_csv = data_path or (DATA_DIR / "hospital_census_daily.csv")
         if not self.census_csv.exists():
             alt_path = DATA_DIR / "hospital_daily_data.csv"
@@ -712,7 +713,7 @@ class DemandForecaster:
             "surgeries_lag1": "Scheduled Surgical Backlog"
         }
         self.feature_importances = sorted(
-            [{"Feature": feature_labels.get(c, c), "Importance": round(float(imp), 3)} for c, imp in zip(feature_cols, imps)],
+            [{"Feature": feature_labels.get(c, c), "Importance": round(float(imp), 3)} for c, imp in zip(feature_cols, imps, strict=True)],
             key=lambda x: x["Importance"],
             reverse=True
         )
@@ -770,8 +771,22 @@ class DemandForecaster:
         # Run multi-fold rolling origin backtesting for thorough validation
         self.backtest_results = self._run_rolling_origin_backtest(df, feature_cols)
 
-        # Save reproducible machine-readable evaluation output
-        self._export_reproducible_evaluation(df, test_df, y_test_arr, pred_arr, pred_ridge)
+        # Save reproducible machine-readable evaluation output only when requested or missing
+        eval_dir = PROJECT_ROOT / "evaluation" / "forecasting"
+        required_artifacts = [
+            eval_dir / "dataset_manifest.json",
+            eval_dir / "run_config.json",
+            eval_dir / "predictions.csv",
+            eval_dir / "fold_metrics.csv",
+            eval_dir / "aggregate_metrics.json",
+            eval_dir / "interval_coverage.json",
+            ML_OUTPUTS_DIR / "forecast_evaluation.json",
+        ]
+        should_export = self.export_artifacts if self.export_artifacts is not None else any(
+            not p.exists() for p in required_artifacts
+        )
+        if should_export:
+            self._export_reproducible_evaluation(df, test_df, y_test_arr, pred_arr, pred_ridge)
 
     def _run_rolling_origin_backtest(
         self,

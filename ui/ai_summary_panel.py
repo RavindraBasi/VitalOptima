@@ -6,11 +6,16 @@ deterministic data freshness indicator, refresh control, copy summary,
 and interactive parameter-safe contextual follow-up query engine.
 """
 
+import html
 import time
 import streamlit as st
 from typing import Dict, Any
 from services.dashboard_summarizer import DashboardSummarizerService, handle_dashboard_qa_request
 from config import ADMIN_USER, get_ist_now
+
+
+def _escape_html(value: Any) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 def _get_auth_context() -> Dict[str, Any]:
@@ -545,8 +550,8 @@ def render_floating_ai_assistant():
                 st.html(f"""
                 <div style="background: #F1F5F9; border-left: 3px solid #3B82F6; border-radius: 6px; padding: 0.4rem 0.55rem; margin-top: 0.35rem; margin-bottom: 0.25rem;">
                     <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <span style="font-size: 0.74rem; font-weight: 700; color: #0F172A;">Q: {item.get('question')}</span>
-                        <span style="font-size: 0.64rem; color: #64748B;">{item.get('timestamp', '')}</span>
+                        <span style="font-size: 0.74rem; font-weight: 700; color: #0F172A;">Q: {_escape_html(item.get('question'))}</span>
+                        <span style="font-size: 0.64rem; color: #64748B;">{_escape_html(item.get('timestamp', ''))}</span>
                     </div>
                 </div>
                 """)

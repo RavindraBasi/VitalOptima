@@ -1077,12 +1077,24 @@ LIMIT {limit};"""
             "insights": insights,
             "error": None
         }
+    except ValueError as val_err:
+        return {
+            "success": False,
+            "answer_summary": f"Query blocked by read-only SQL policy: {val_err}",
+            "sql_query": sql,
+            "table_name": table_name,
+            "df": pd.DataFrame(),
+            "insights": [],
+            "error": str(val_err)
+        }
     except Exception as e:
         # Attempt fallback query on SQLite if PostgreSQL is unreachable or errored
         try:
             from db.database import get_sqlite_connection
+            from db.postgres import validate_read_only_sql
+            validated_sql = validate_read_only_sql(sql)
             conn = get_sqlite_connection()
-            sqlite_clean = re.sub(r'\bILIKE\b', 'LIKE', sql, flags=re.IGNORECASE)
+            sqlite_clean = re.sub(r'\bILIKE\b', 'LIKE', validated_sql, flags=re.IGNORECASE)
             sqlite_clean = re.sub(r'::NUMERIC\(\d+,\d+\)', '', sqlite_clean)
             sqlite_clean = re.sub(r'::NUMERIC', '', sqlite_clean)
             sqlite_clean = re.sub(r'::DATE', '', sqlite_clean)

@@ -21,6 +21,7 @@ Complete Scenario Pipeline:
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -79,8 +80,7 @@ class ScenarioSimulator:
         self.optimizer = ResourceOptimizer()
 
     def _load_baseline_resources(self) -> Dict[str, Any]:
-        """Loads authoritative capacity baselines from SQLite or CSV."""
-        dept_csv = DATA_DIR / "department_resources.csv"
+        """Loads authoritative capacity baselines from SQLite or falls back to defaults."""
         gen_total = 300
         gen_occupied = 238
         gen_avail = 50
@@ -89,16 +89,8 @@ class ScenarioSimulator:
         icu_occupied = 23
         icu_avail = 5
 
-        ed_total = 45
-        ed_occupied = 30
         ed_avail = 15
-
-        surgery_total = 40
-        surgery_occupied = 25
         surgery_avail = 13
-
-        peds_total = 30
-        peds_occupied = 20
         peds_avail = 5
 
         staff_total = 180
@@ -111,25 +103,41 @@ class ScenarioSimulator:
             rows = cursor.fetchall()
             conn.close()
             if rows:
+                db_gen_total = db_gen_occ = db_gen_avail = 0
+                db_icu_total = db_icu_occ = db_icu_avail = 0
+                db_ed_avail = db_surgery_avail = db_peds_avail = 0
+
                 for r in rows:
-                    dept = r["department"]
+                    rtype = r["resource_type"] or ""
+                    dept = r["department"] or ""
                     tot = int(r["total_capacity"])
                     occ = int(r["occupied_capacity"])
                     av = int(r["available_capacity"])
-                    if "ICU" in dept:
-                        icu_total += tot
-                        icu_occupied += occ
-                        icu_avail += av
-                    elif "Medicine" in dept or "General" in dept:
-                        gen_total = tot
-                        gen_occupied = occ
-                        gen_avail = av
-                    elif "Emergency" in dept:
-                        ed_avail = av
-                    elif "Surgery" in dept:
-                        surgery_avail = av
-                    elif "Pediatrics" in dept:
-                        peds_avail = av
+                    if "ICU Bed" in rtype or ("ICU" in dept and "Bed" in rtype):
+                        db_icu_total += tot
+                        db_icu_occ += occ
+                        db_icu_avail += av
+                    elif "General Bed" in rtype:
+                        db_gen_total += tot
+                        db_gen_occ += occ
+                        db_gen_avail += av
+                        if "Surgery" in dept:
+                            db_surgery_avail += av
+                        elif "Pediatrics" in dept:
+                            db_peds_avail += av
+                    elif "ED" in rtype or dept.startswith("ED "):
+                        db_ed_avail += av
+
+                if db_gen_total > 0:
+                    gen_total, gen_occupied, gen_avail = db_gen_total, db_gen_occ, db_gen_avail
+                if db_icu_total > 0:
+                    icu_total, icu_occupied, icu_avail = db_icu_total, db_icu_occ, db_icu_avail
+                if db_ed_avail > 0 or any("ED" in (r["resource_type"] or "") for r in rows):
+                    ed_avail = db_ed_avail
+                if db_surgery_avail > 0 or any("Surgery" in (r["department"] or "") for r in rows):
+                    surgery_avail = db_surgery_avail
+                if db_peds_avail > 0 or any("Pediatrics" in (r["department"] or "") for r in rows):
+                    peds_avail = db_peds_avail
         except Exception:
             pass
 
@@ -363,7 +371,7 @@ class ScenarioSimulator:
                 surge_pct=params["surge_pct"],
                 icu_reduction=params["icu_loss_beds"],
                 staff_loss=params["staff_shortage_pct"],
-                results_dict=sim_result
+                results_json=json.dumps(sim_result, default=str)
             )
 
             # 2. Record decision log

@@ -11,7 +11,7 @@ from services.auth_service import (
     update_user_password, update_user_profile, validate_password_complexity,
     get_recent_audit_logs, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
 )
-from ui.components import render_top_nav, render_footer
+from ui.components import render_top_nav, render_footer, escape_html
 
 
 def show_settings_view():
@@ -140,13 +140,13 @@ def show_settings_view():
                     st.markdown(f"""
                     <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.6rem 0.85rem; margin-bottom: 0.75rem;">
                         <div style="font-size: 0.82rem; font-weight: 700; color: #1E293B; margin-bottom: 0.2rem; display: flex; align-items: center; gap: 0.4rem;">
-                            <span>👤</span> Profile & Permissions: <b>{selected_obj.get('full_name')}</b> (@{selected_username})
+                            <span>👤</span> Profile & Permissions: <b>{escape_html(selected_obj.get('full_name'))}</b> (@{escape_html(selected_username)})
                             {'<span style="font-size: 0.7rem; background: #DBEAFE; color: #1E40AF; padding: 1px 6px; border-radius: 4px; font-weight: 700;">Current Session</span>' if is_self else ''}
                         </div>
                         <div style="font-size: 0.74rem; color: #64748B;">
                             Status: <span style="font-weight: 700; color: {'#16A34A' if is_currently_active else '#DC2626'};">{'🟢 Active' if is_currently_active else '🔴 Suspended'}</span> • 
-                            Assigned Role: <b>{selected_obj.get('role')}</b> • 
-                            Department: <b>{selected_obj.get('department') or 'General Hospital'}</b>
+                            Assigned Role: <b>{escape_html(selected_obj.get('role'))}</b> • 
+                            Department: <b>{escape_html(selected_obj.get('department') or 'General Hospital')}</b>
                         </div>
                     </div>
                     """, unsafe_allow_html=True)
