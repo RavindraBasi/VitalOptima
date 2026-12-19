@@ -112,3 +112,47 @@ def test_operational_views_mobile_responsive():
         at.run()
         assert not at.exception, f"Exception on {page}: {at.exception}"
         assert len(at.main) > 0
+
+
+def test_r53_final_integration_all_screens_and_languages(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    # Streamlit v2 bidi_component (`vitaloptima_voice_control`) is not registered in bare AppTest
+    monkeypatch.setattr("ui.voice_input.render_voice_query_widget", lambda **kwargs: "")
+
+    at = AppTest.from_file(str(ROOT_DIR / "app.py"), default_timeout=30)
+    at.run()
+    # Login page must not have a prelogin language selector
+    assert all(r.key != "prelogin_language_selector" for r in at.radio)
+
+    if any(b.key == "btn_get_started" for b in at.button):
+        at.button(key="btn_get_started").click()
+        at.run()
+    if any(b.key == "quick_admin_btn" for b in at.button):
+        at.button(key="quick_admin_btn").click()
+        at.run()
+
+    screens = [
+        "Dashboard",
+        "AI Insights & Agent",
+        "Resource Management",
+        "Demand Forecasting",
+        "Optimization",
+        "What-if Simulator",
+        "Decision Log",
+        "Historical Data & Records",
+        "Settings",
+    ]
+    for page in screens:
+        at.session_state["current_page"] = page
+        at.run()
+        assert not at.exception, f"Exception on {page}: {at.exception}"
+        assert all(s.key != "global_language_selector" for s in at.selectbox)
+
+    for lang in ("en", "te", "hi"):
+        at.session_state["language"] = lang
+        at.session_state["_lang_loaded_from_db"] = True
+        at.session_state["current_page"] = "Settings"
+        at.run()
+        assert not at.exception
+        assert any(r.key == "settings_language_radio" for r in at.radio)

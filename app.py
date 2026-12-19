@@ -445,3 +445,8 @@ if current_user and current_user.get("role") == "ADMIN":
     from ui.ai_summary_panel import render_floating_ai_assistant
     render_floating_ai_assistant()
 
+# --- R5.4 Guided First-Run Onboarding (Authenticated Users Only) ---
+if current_user:
+    from ui.onboarding import render_onboarding_if_needed
+    render_onboarding_if_needed(current_user)
+
