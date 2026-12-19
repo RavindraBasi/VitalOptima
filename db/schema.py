@@ -2,11 +2,12 @@
 VitalOptima Relational Schema & ORM Mapping for PostgreSQL
 Maps all hospital operational datasets, telemetry, and audit logs to strongly-typed PostgreSQL tables.
 """
-from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, Float, Text, DateTime, Date, Boolean
 )
 from sqlalchemy.orm import declarative_base
+
+from config import utc_now_naive
 
 Base = declarative_base()
 
@@ -24,7 +25,7 @@ class DepartmentResource(Base):
     available_capacity = Column(Integer, nullable=False, default=0)
     staffed_capacity = Column(Integer, nullable=False, default=0)
     forecast_demand = Column(Integer, nullable=False, default=0)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     def __repr__(self):
         return f"<DepartmentResource(resource_id='{self.resource_id}', dept='{self.department}')>"
@@ -237,7 +238,7 @@ class User(Base):
     full_name = Column(String(150), nullable=False)
     department = Column(String(100), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     last_login = Column(DateTime, nullable=True)
     must_change_password = Column(Boolean, default=False, nullable=False)
 
@@ -303,12 +304,16 @@ class PatientAdmission(Base):
     admission_type = Column(String(50), nullable=False)  # "Emergency", "Elective", "Urgent", "Transfer"
     status = Column(String(50), nullable=False, default="Admitted", index=True)  # "Admitted", "Discharged", "Transferred"
     bed_number = Column(String(50), nullable=True, index=True)
-    admitted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    admitted_at = Column(DateTime, default=utc_now_naive, nullable=False)
     discharged_at = Column(DateTime, nullable=True)
     admitted_by = Column(String(100), nullable=False)
     discharged_by = Column(String(100), nullable=True)
     clinical_notes = Column(Text, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    data_source = Column(String(20), nullable=False, default="LOCAL", index=True)
+    fhir_encounter_id = Column(String(100), nullable=True, index=True)
+    fhir_sync_status = Column(String(20), nullable=False, default="PENDING")
+    fhir_last_synced_at = Column(String(50), nullable=True)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     def __repr__(self):
         return f"<PatientAdmission(id='{self.admission_id}', patient='{self.patient_name}', bed='{self.bed_number}', status='{self.status}')>"
@@ -319,7 +324,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    timestamp = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
+    timestamp = Column(DateTime, default=utc_now_naive, index=True, nullable=False)
     actor_username = Column(String(100), nullable=False, index=True)
     actor_role = Column(String(50), nullable=False)
     action = Column(String(100), nullable=False, index=True)  # e.g., "admissions.create", "admissions.discharge"
@@ -341,7 +346,7 @@ class HospitalDataSync(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     entity_type = Column(String(50), unique=True, nullable=False, index=True)  # "admissions", "resources"
     version = Column(Integer, default=1, nullable=False)
-    last_updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_updated_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_by = Column(String(100), nullable=True)
 
     def __repr__(self):
@@ -362,9 +367,54 @@ class SyncOutbox(Base):
     payload_json = Column(Text, nullable=False)
     status = Column(String(20), nullable=False, default="PENDING", index=True)
     retry_count = Column(Integer, nullable=False, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     synced_at = Column(DateTime, nullable=True)
     error_message = Column(Text, nullable=True)
 
     def __repr__(self):
         return f"<SyncOutbox(event_id='{self.event_id}', entity='{self.entity_type}', status='{self.status}')>"
+
+
+class FhirResourceMapping(Base):
+    """Persistent mapping between external HAPI FHIR resources and local VitalOptima IDs."""
+    __tablename__ = "fhir_resource_mappings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    resource_type = Column(String(30), nullable=False, index=True)  # Patient, Encounter, Location
+    fhir_id = Column(String(120), nullable=False, index=True)
+    local_id = Column(String(120), nullable=False, index=True)
+    department = Column(String(100), nullable=True)
+    fhir_version = Column(String(20), nullable=False, default="R4")
+    last_origin = Column(String(20), nullable=False, default="LOCAL")  # LOCAL or FHIR
+    payload_hash = Column(String(64), nullable=True)
+    sync_status = Column(String(20), nullable=False, default="SYNCED")  # PENDING, SYNCED, RETRYING, FAILED
+    attempt_count = Column(Integer, nullable=False, default=1)
+    last_attempt_at = Column(String(50), nullable=True)
+    last_synced_at = Column(String(50), nullable=True)
+    next_retry_at = Column(String(50), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(String(50), nullable=False)
+    updated_at = Column(String(50), nullable=False)
+
+
+class FhirSyncQueue(Base):
+    """Persistent retry-capable outbox/inbound synchronization journal for HL7 FHIR."""
+    __tablename__ = "fhir_sync_queue"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    queue_id = Column(String(50), unique=True, nullable=False, index=True)
+    local_record_id = Column(String(120), nullable=False, index=True)
+    fhir_resource_id = Column(String(120), nullable=True, index=True)
+    resource_type = Column(String(30), nullable=False, index=True)
+    operation_type = Column(String(30), nullable=False)  # CREATE, UPDATE, IMPORT
+    sync_direction = Column(String(20), nullable=False)  # OUTBOUND, INBOUND
+    origin = Column(String(20), nullable=False, default="LOCAL")  # LOCAL or FHIR
+    status = Column(String(20), nullable=False, default="PENDING", index=True)  # PENDING, SYNCED, RETRYING, FAILED
+    attempt_count = Column(Integer, nullable=False, default=0)
+    max_retries = Column(Integer, nullable=False, default=3)
+    last_attempt_at = Column(String(50), nullable=True)
+    last_synced_at = Column(String(50), nullable=True)
+    next_retry_at = Column(String(50), nullable=True)
+    last_error = Column(Text, nullable=True)
+    payload_json = Column(Text, nullable=False)
+    created_at = Column(String(50), nullable=False)

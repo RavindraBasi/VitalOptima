@@ -2,6 +2,7 @@
 VitalOptima Neon PostgreSQL Database Connector & Synchronization Engine
 Provides connection pooling, schema initialization, CSV synchronization, and table query utilities.
 """
+import logging
 import os
 import re
 import sqlite3
@@ -9,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+
+logger = logging.getLogger(__name__)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 import pandas as pd
 from dotenv import load_dotenv
@@ -435,11 +438,11 @@ def get_table_summary():
                     "columns": columns,
                     "primary_key": pk[0] if pk else None
                 }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Skipping invalid table %s during SQLite summary: %s", tbl, exc)
         conn.close()
     except Exception as sq_e:
-        print(f"[SQLite] Error inspecting tables: {sq_e}")
+        logger.warning("[SQLite] Error inspecting tables: %s", sq_e)
     return summary
 
 def fetch_table_df(table_name: str, limit: int = 1000):
@@ -454,17 +457,17 @@ def fetch_table_df(table_name: str, limit: int = 1000):
                 df = pd.read_sql(query, conn, params={"limit": safe_limit})
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error fetching table {safe_tbl}: {e}")
+            logger.warning("[PostgreSQL] Error fetching table %s: %s", safe_tbl, e)
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
     try:
         conn = get_sqlite_connection()
-        df = pd.read_sql_query(f'SELECT * FROM "{safe_tbl}" LIMIT {safe_limit};', conn)
+        df = pd.read_sql_query(f'SELECT * FROM "{safe_tbl}" LIMIT ?;', conn, params=(safe_limit,))
         conn.close()
         return df
     except Exception as sq_e:
-        print(f"[SQLite] Error fetching table {safe_tbl}: {sq_e}")
+        logger.warning("[SQLite] Error fetching table %s: %s", safe_tbl, sq_e)
         return pd.DataFrame()
 
 def run_custom_query(sql_str: str):

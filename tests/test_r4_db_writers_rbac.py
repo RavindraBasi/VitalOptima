@@ -153,6 +153,8 @@ class TestR4DatabaseWritersRBAC(unittest.TestCase):
         self.assertEqual((after_dec, after_scen), (before_dec, before_scen))
 
         # Permitted admission operations for ADMISSION_OFFICER still succeed
+        from services.admission_service import get_available_beds_for_department
+        avail_bed = get_available_beds_for_department("Medicine", actor_user=self.officer_user)[0]
         adm = create_patient_admission(
             patient_id="PAT-R4P1-01",
             patient_name="Permitted Patient",
@@ -160,7 +162,7 @@ class TestR4DatabaseWritersRBAC(unittest.TestCase):
             admission_type="Emergency",
             age=44,
             gender="Male",
-            bed_number="MED-B24",
+            bed_number=avail_bed,
             actor_user=self.officer_user,
         )
         self.assertTrue(adm["success"])

@@ -17,9 +17,10 @@ importlib.import_module("db.database")
 
 from config import SecurityConfigurationError, validate_security_configuration
 from ui.styles import get_custom_css
-from ui.components import escape_html
+from ui.components import escape_html, get_brand_logo_html
 from ui.views.login_view import show_login_view
-from services.auth_service import get_current_user, logout_user, has_permission
+from services.auth_service import get_current_user, has_permission
+from localization import t
 
 # Page configuration
 st.set_page_config(
@@ -35,9 +36,6 @@ try:
 except SecurityConfigurationError as cfg_err:
     st.error(f"⛔ Application Startup Halted: {cfg_err}")
     st.stop()
-
-import base64
-
 # Check current authenticated user
 current_user = get_current_user()
 
@@ -62,23 +60,16 @@ st.session_state["theme"] = "Light Mode"
 # Inject custom CSS
 st.html(get_custom_css("Light Mode"))
 
-# Load hospital photo for sidebar bottom
-b64_building = ""
-building_path = PROJECT_ROOT / "assets" / "hospital_building.jpg"
-if building_path.exists():
-    with open(building_path, "rb") as f:
-        b64_building = base64.b64encode(f.read()).decode()
-
 # --- Sidebar Layout ---
 with st.sidebar:
     # VitalOptima Brand & Pulse Logo
-    st.html("""
+    st.html(f"""
     <div class="sidebar-brand">
         <div class="brand-title">
-            <span class="brand-logo-mark">🫀</span>
+            {get_brand_logo_html(size_px=30, css_class="brand-logo-mark", dark_bg=True)}
             <span>Vital<span class="brand-optima">Optima</span></span>
         </div>
-        <div class="brand-sub">Smarter Hospitals. Better Decisions.</div>
+        <div class="brand-sub">{escape_html(t("app_tagline"))}</div>
     </div>
     """)
 
@@ -122,17 +113,44 @@ with st.sidebar:
             "Decision Log",
             "Inventory Forecasting",
             "Historical Data & Records",
-            "Settings"
         ]
 
-    st.html('<div class="sidebar-nav-section">Workspace Modules</div>')
+    nav_label_keys = {
+        "Dashboard": "nav_dashboard",
+        "Admission Workspace": "nav_admission_workspace",
+        "AI Insights & Agent": "nav_ai_insights",
+        "Resource Management": "nav_resource_mgmt",
+        "Demand Forecasting": "nav_demand_forecast",
+        "Optimization": "nav_optimization",
+        "What-if Simulator": "nav_simulator",
+        "Decision Log": "nav_decision_log",
+        "Inventory Forecasting": "nav_inventory",
+        "Historical Data & Records": "nav_historical",
+        "Settings": "nav_settings",
+    }
+
+    st.html(f'<div class="sidebar-nav-section">{escape_html(t("workspace_modules"))}</div>')
+
+    nav_key_map = {
+        "Dashboard": "nav_btn_dashboard",
+        "AI Insights & Agent": "nav_btn_ai_insights",
+        "Resource Management": "nav_btn_resources",
+        "Demand Forecasting": "nav_btn_forecast",
+        "Optimization": "nav_btn_optimization",
+        "What-if Simulator": "nav_btn_simulator",
+        "Decision Log": "nav_btn_decisions",
+        "Inventory Forecasting": "nav_btn_inventory",
+        "Historical Data & Records": "nav_btn_records",
+        "Admission Workspace": "nav_btn_admission",
+    }
 
     with st.container(key="sidebar_nav_menu"):
         for idx, opt in enumerate(nav_options):
             is_active = (opt == st.session_state["current_page"])
+            display_label = t(nav_label_keys.get(opt, opt))
             if st.button(
-                opt,
-                key=f"nav_btn_{idx}",
+                display_label,
+                key=nav_key_map.get(opt, f"nav_btn_{idx}"),
                 type="primary" if is_active else "secondary",
                 width="stretch",
             ):
@@ -140,25 +158,24 @@ with st.sidebar:
                     st.session_state["current_page"] = opt
                     st.rerun()
 
-    # Sign Out Button
-    st.markdown("<div style='height: 0.45rem; border-top: 1px solid rgba(148, 163, 184, 0.18); margin-top: 0.45rem;'></div>", unsafe_allow_html=True)
-    if st.button("🚪 Sign Out", key="btn_sidebar_signout", width="stretch", type="secondary"):
-        logout_user()
-        st.rerun()
-
-    if b64_building:
-        st.html(f"""
-        <div style="margin-top: 1.25rem; border-radius: 12px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.24); box-shadow: 0 8px 20px rgba(2, 6, 23, 0.28);">
-            <img src="data:image/jpeg;base64,{b64_building}" style="width: 100%; height: 90px; object-fit: cover; display: block;" />
-        </div>
-        """)
+    if has_permission(current_user, "users.manage"):
+        is_settings_active = (st.session_state.get("current_page") == "Settings")
+        if st.button(
+            "⚙️",
+            key="btn_sidebar_settings",
+            help=t("nav_settings"),
+            type="primary" if is_settings_active else "secondary",
+        ):
+            if not is_settings_active:
+                st.session_state["current_page"] = "Settings"
+                st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---
 active_view = st.session_state["current_page"]
 
 if active_view == "Admission Workspace":
     if current_user.get("role") != "ADMISSION_OFFICER":
-        st.warning("ℹ️ Admission Workspace is restricted to Admission Officers. Redirecting to Executive Dashboard...")
+        st.warning(t("admission_restricted_notice"))
         st.session_state["current_page"] = "Dashboard"
         st.rerun()
     else:
@@ -166,55 +183,55 @@ if active_view == "Admission Workspace":
         show_admission_workspace()
 elif active_view == "Dashboard":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied: Administrator role required to view the Hospital Operations Dashboard.")
+        st.error(t("access_denied_dashboard"))
     else:
         from ui.views.dashboard import show_dashboard
         show_dashboard()
 elif active_view == "AI Insights & Agent":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied: Administrator role required to view AI Insights.")
+        st.error(t("access_denied_ai"))
     else:
         from ui.views.ai_insights import show_ai_insights
         show_ai_insights()
 elif active_view == "Resource Management":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.resource_mgmt import show_resource_mgmt
         show_resource_mgmt()
 elif active_view == "Demand Forecasting":
     if not has_permission(current_user, "forecasting.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.demand_forecast import show_demand_forecast
         show_demand_forecast()
 elif active_view == "Optimization":
     if not has_permission(current_user, "optimization.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.optimization import show_optimization
         show_optimization()
 elif active_view == "What-if Simulator":
     if not has_permission(current_user, "simulator.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.simulator import show_simulator
         show_simulator()
 elif active_view == "Decision Log":
     if not has_permission(current_user, "decisions.manage"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.decision_log import show_decision_log
         show_decision_log()
 elif active_view in ["Historical Data & Records", "PostgreSQL Explorer"]:
     if not has_permission(current_user, "audit.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.postgres_explorer import show_historical_data_view
         show_historical_data_view()
 elif active_view in ["Settings", "Settings & Access Management"]:
     if not has_permission(current_user, "users.manage"):
-        st.error("⛔ Access Denied: Administrator role required.")
+        st.error(t("access_denied"))
     else:
         from ui.views.settings_view import show_settings_view
         show_settings_view()
@@ -229,10 +246,10 @@ elif active_view == "Inventory Forecasting":
         u_initials, u_name = get_user_display_context()
         render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
-        st.markdown("""
+        st.markdown(f"""
         <div style="margin-bottom: 1.5rem;">
-            <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">📦 Critical Supplies & Inventory Forecasting</h2>
-            <p style="color: #64748B;">Predictive restocking triggers and burn rates derived from 30-day clinical consumable telemetry.</p>
+            <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">{t("inventory_title")}</h2>
+            <p style="color: #64748B;">{t("inventory_subtitle")}</p>
         </div>
         """, unsafe_allow_html=True)
 

@@ -357,6 +357,8 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
 
     def test_11_audit_entries_created_without_patient_pii_or_secrets_and_protected(self):
         """Critical admission actions log non-PII audit entries only admins can view and SQL cannot mutate."""
+        from services.admission_service import get_available_beds_for_department
+        avail_bed = get_available_beds_for_department("Medicine", actor_user=self.officer_user)[0]
         res = create_patient_admission(
             patient_id="PAT-R4-PII-99",
             patient_name="Confidential Patient Name",
@@ -364,7 +366,7 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
             admission_type="Emergency",
             age=41,
             gender="Female",
-            bed_number="MED-B23",
+            bed_number=avail_bed,
             actor_user=self.officer_user,
         )
         adm_id = res["admission_id"]

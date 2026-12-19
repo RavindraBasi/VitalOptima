@@ -12,6 +12,7 @@ import streamlit as st
 from typing import Dict, Any
 from services.dashboard_summarizer import DashboardSummarizerService, handle_dashboard_qa_request
 from config import ADMIN_USER, get_ist_now
+from localization import get_current_language, t
 
 
 def _escape_html(value: Any) -> str:
@@ -87,6 +88,11 @@ def render_floating_ai_assistant():
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
         padding: 0 !important;
         margin: 0 !important;
+    }
+    div[class*="st-key-btn_floating_ai_trigger"] button *,
+    div[data-testid*="btn_floating_ai_trigger"] button * {
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
     }
     div[class*="st-key-btn_floating_ai_trigger"] button:hover,
     div[data-testid*="btn_floating_ai_trigger"] button:hover {
@@ -208,26 +214,28 @@ def render_floating_ai_assistant():
     # OPEN AI SUMMARY PANEL (Fixed bottom-right drawer)
     # =========================================================================
     with st.container(key="panel_ai_summary_drawer"):
-        # Load or retrieve cached summary
+        cur_lang = get_current_language()
+        # Load or retrieve cached summary (recompute if language changed)
         summary = st.session_state.get("ai_summary_data")
-        if not summary:
-            with st.spinner("Analyzing your hospital dashboard..."):
-                summary = service.generate_summary(auth_context=auth_context, force_refresh=False)
+        if not summary or st.session_state.get("ai_summary_lang") != cur_lang:
+            with st.spinner(t("ai_agent_thinking")):
+                summary = service.generate_summary(auth_context=auth_context, force_refresh=False, language=cur_lang)
                 st.session_state["ai_summary_data"] = summary
+                st.session_state["ai_summary_lang"] = cur_lang
 
         # ---------------------------------------------------------------------
         # HEADER BAR
         # ---------------------------------------------------------------------
         h_col1, h_col2 = st.columns([2.7, 1.3], gap="small")
         with h_col1:
-            st.html("""
+            st.html(f"""
             <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <div style="width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #1E60F2, #0B4AD4); display: flex; align-items: center; justify-content: center; color: white; font-size: 0.95rem; box-shadow: 0 2px 6px rgba(30,96,242,0.35);">
                     ✨
                 </div>
                 <div>
-                    <div style="font-size: 0.92rem; font-weight: 800; color: #0F172A; line-height: 1.15;">Hospital Insights</div>
-                    <div style="font-size: 0.69rem; color: #64748B;">Your hospital dashboard, explained.</div>
+                    <div style="font-size: 0.92rem; font-weight: 800; color: #0F172A; line-height: 1.15;">{t('fab_title')}</div>
+                    <div style="font-size: 0.69rem; color: #64748B;">{t('fab_subtitle')}</div>
                 </div>
             </div>
             """)
@@ -237,9 +245,10 @@ def render_floating_ai_assistant():
             hdr_b1, hdr_b2 = st.columns(2)
             with hdr_b1:
                 if st.button("🔄", key="btn_ai_drawer_refresh", help="Refresh dashboard summary with live data"):
-                    with st.spinner("Refreshing metrics..."):
-                        fresh_summary = service.generate_summary(auth_context=auth_context, force_refresh=True)
+                    with st.spinner(t("ai_refreshing")):
+                        fresh_summary = service.generate_summary(auth_context=auth_context, force_refresh=True, language=cur_lang)
                         st.session_state["ai_summary_data"] = fresh_summary
+                        st.session_state["ai_summary_lang"] = cur_lang
                         st.rerun()
             with hdr_b2:
                 if st.button("✕", key="btn_ai_drawer_close", help="Close summary panel"):
@@ -252,14 +261,14 @@ def render_floating_ai_assistant():
         provider_name = summary.get("provider", "rule_based")
         is_fallback = summary.get("isFallback", True)
 
-        badge_label = "📋 Rule-based summary" if is_fallback else f"✨ AI-Powered ({provider_name.title()})"
+        badge_label = t("fab_rule_based") if is_fallback else f"{t('fab_ai_powered')} ({provider_name.title()})"
         badge_color = "#3B82F6" if is_fallback else "#10B981"
         badge_bg = "#EFF6FF" if is_fallback else "#ECFDF5"
 
         st.html(f"""
         <div style="display: flex; justify-content: space-between; align-items: center; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.35rem 0.55rem; margin: 0.55rem 0 0.65rem 0;">
             <div style="font-size: 0.68rem; color: #64748B; display: flex; align-items: center; gap: 0.25rem;">
-                <span>🕒</span> <span>Data as of: <b>{data_as_of}</b></span>
+                <span>🕒</span> <span>{t('fab_data_as_of')} <b>{data_as_of}</b></span>
             </div>
             <div style="font-size: 0.66rem; font-weight: 700; color: {badge_color}; background: {badge_bg}; padding: 0.12rem 0.45rem; border-radius: 6px; border: 1px solid {badge_color}30;">
                 {badge_label}
@@ -290,9 +299,9 @@ def render_floating_ai_assistant():
         # ---------------------------------------------------------------------
         # SECTION B: KEY INSIGHTS (3-5 Bullet Points)
         # ---------------------------------------------------------------------
-        st.html("""
+        st.html(f"""
         <div style="font-size: 0.78rem; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 0.4rem; display: flex; align-items: center; gap: 0.35rem;">
-            <span>📊</span> Key Insights
+            <span>📊</span> {t('fab_key_insights')}
         </div>
         """)
 
@@ -312,7 +321,7 @@ def render_floating_ai_assistant():
                     {item.get('explanation')}
                 </div>
                 <div style="font-size: 0.65rem; color: #94A3B8; display: flex; justify-content: space-between;">
-                    <span><b>Metric:</b> {item.get('metric', '')}</span>
+                    <span><b>{t('fab_metric_lbl')}</b> {item.get('metric', '')}</span>
                     <span style="color: #64748B;">{item.get('trend', '')}</span>
                 </div>
             </div>
@@ -321,9 +330,9 @@ def render_floating_ai_assistant():
         # ---------------------------------------------------------------------
         # SECTION C: ATTENTION REQUIRED
         # ---------------------------------------------------------------------
-        st.html("""
+        st.html(f"""
         <div style="font-size: 0.78rem; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px; margin: 0.75rem 0 0.4rem 0; display: flex; align-items: center; gap: 0.35rem;">
-            <span>⚠️</span> Attention Required
+            <span>⚠️</span> {t('fab_attention_req')}
         </div>
         """)
 
@@ -343,13 +352,13 @@ def render_floating_ai_assistant():
                     <span style="font-size: 0.65rem; font-weight: 800; color: {s_color}; background: {s_bg}; padding: 1px 5px; border-radius: 4px;">{sev_str}</span>
                 </div>
                 <div style="font-size: 0.69rem; color: #64748B; margin-bottom: 0.25rem;">
-                    <b>Unit:</b> {att.get('department')} • <b>Telemetry:</b> {att.get('metric')}
+                    <b>{t('fab_unit_lbl')}</b> {att.get('department')} • <b>{t('fab_telemetry_lbl')}</b> {att.get('metric')}
                 </div>
                 <div style="font-size: 0.71rem; color: #334155; line-height: 1.35; margin-bottom: 0.3rem;">
-                    <b>Impact:</b> {att.get('impact')}
+                    <b>{t('fab_impact_lbl')}</b> {att.get('impact')}
                 </div>
                 <div style="font-size: 0.70rem; color: #1D4ED8; background: #EFF6FF; border-radius: 5px; padding: 0.25rem 0.45rem; border: 1px solid #DBEAFE;">
-                    <b>Action:</b> {att.get('suggestedAction')}
+                    <b>{t('fab_action_lbl')}</b> {att.get('suggestedAction')}
                 </div>
             </div>
             """)
@@ -357,9 +366,9 @@ def render_floating_ai_assistant():
         # ---------------------------------------------------------------------
         # SECTION D: RECOMMENDED ACTIONS
         # ---------------------------------------------------------------------
-        st.html("""
+        st.html(f"""
         <div style="font-size: 0.78rem; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px; margin: 0.75rem 0 0.4rem 0; display: flex; align-items: center; gap: 0.35rem;">
-            <span>🛡️</span> Recommended Administrative Actions
+            <span>🛡️</span> {t('fab_rec_actions')}
         </div>
         """)
 
@@ -374,10 +383,10 @@ def render_floating_ai_assistant():
                     <span style="font-size: 0.64rem; font-weight: 700; color: #FFFFFF; background: {p_badge}; padding: 1px 5px; border-radius: 4px;">{pri} Priority</span>
                 </div>
                 <div style="font-size: 0.70rem; color: #475569; margin-bottom: 0.2rem;">
-                    <b>Evidence:</b> {act.get('evidence')}
+                    <b>{t('fab_evidence_lbl')}</b> {act.get('evidence')}
                 </div>
                 <div style="font-size: 0.70rem; color: #047857; background: #ECFDF5; padding: 0.2rem 0.45rem; border-radius: 4px; border: 1px solid #D1FAE5;">
-                    <b>Expected Benefit:</b> {act.get('operationalBenefit')}
+                    <b>{t('fab_benefit_lbl')}</b> {act.get('operationalBenefit')}
                 </div>
             </div>
             """)
@@ -389,15 +398,15 @@ def render_floating_ai_assistant():
         st.html(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.55rem 0.7rem; margin: 0.65rem 0;">
             <div style="font-size: 0.75rem; font-weight: 800; color: #0F172A; margin-bottom: 0.25rem; display: flex; align-items: center; gap: 0.3rem;">
-                <span>📈</span> Trends & Demand Horizon
+                <span>📈</span> {t('fab_trends_hdr')}
             </div>
             <div style="font-size: 0.71rem; color: #334155; line-height: 1.35; margin-bottom: 0.3rem;">
                 {trends.get('demandTrend', '')}
             </div>
             <div style="font-size: 0.67rem; color: #64748B;">
-                <b>Peak Window:</b> {trends.get('peakWindow', '')}<br/>
-                <b>Capacity vs Demand:</b> {trends.get('capacityVsDemand', '')}<br/>
-                <b>Telemetry Model:</b> {trends.get('forecastModel', '')}
+                <b>{t('fab_peak_window')}</b> {trends.get('peakWindow', '')}<br/>
+                <b>{t('fab_cap_vs_dem')}</b> {trends.get('capacityVsDemand', '')}<br/>
+                <b>{t('fab_model_lbl')}</b> {trends.get('forecastModel', '')}
             </div>
         </div>
         """)
@@ -411,7 +420,7 @@ def render_floating_ai_assistant():
             st.html(f"""
             <div style="background: #F0FDF4; border: 1px solid #DCFCE7; border-radius: 8px; padding: 0.55rem 0.75rem; margin-bottom: 0.65rem;">
                 <div style="font-size: 0.75rem; font-weight: 800; color: #166534; margin-bottom: 0.25rem; display: flex; align-items: center; gap: 0.3rem;">
-                    <span>✅</span> Positive Operational Indicators
+                    <span>✅</span> {t('fab_positives_hdr')}
                 </div>
                 <ul style="font-size: 0.70rem; color: #15803D; margin: 0; padding-left: 1.1rem; line-height: 1.35;">
                     {pos_items_html}
@@ -425,8 +434,8 @@ def render_floating_ai_assistant():
         dq = summary.get("dataFreshness", {})
         st.html(f"""
         <div style="font-size: 0.66rem; color: #94A3B8; background: #F8FAFC; border-radius: 6px; padding: 0.35rem 0.55rem; margin-bottom: 0.75rem; border: 1px solid #E2E8F0;">
-            <b>Data Provenance:</b> {dq.get('censusTelemetry', '')} • {dq.get('inventoryTelemetry', '')}<br/>
-            <i>No clinical diagnosis or autonomous patient-care actions performed.</i>
+            <b>{t('fab_provenance_lbl')}</b> {dq.get('censusTelemetry', '')} • {dq.get('inventoryTelemetry', '')}<br/>
+            <i>{t('fab_no_diag_note')}</i>
         </div>
         """)
 
@@ -436,7 +445,7 @@ def render_floating_ai_assistant():
         raw_text_summary = _build_plain_text_summary(summary)
         c_col1, c_col2 = st.columns([1.8, 1.2])
         with c_col1:
-            if st.button("📋 Copy Clean Text Summary", key="btn_copy_ai_summary", width="stretch"):
+            if st.button(t("fab_copy_btn"), key="btn_copy_ai_summary", width="stretch"):
                 st.session_state["ai_show_copy_modal"] = not st.session_state.get("ai_show_copy_modal", False)
                 st.rerun()
 
@@ -450,14 +459,14 @@ def render_floating_ai_assistant():
         # ---------------------------------------------------------------------
         qa_head_col, qa_clear_col = st.columns([2.8, 1.2])
         with qa_head_col:
-            st.html("""
+            st.html(f"""
             <div style="font-size: 0.78rem; font-weight: 800; color: #0F172A; display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem;">
-                <span>💬</span> Ask About Hospital Resources
+                <span>💬</span> {t('fab_ask_hdr')}
             </div>
             """)
         with qa_clear_col:
             if st.session_state.get("ai_qa_history"):
-                if st.button("🧹 Clear", key="btn_clear_ai_qa_top", width="stretch", help="Clear all query history"):
+                if st.button(f"🧹 {t('fab_clear_btn')}", key="btn_clear_ai_qa_top", width="stretch", help="Clear all query history"):
                     st.session_state["ai_qa_history"] = []
                     st.rerun()
 
@@ -465,33 +474,33 @@ def render_floating_ai_assistant():
         clicked_chip_query = None
         chip1, chip2 = st.columns(2)
         with chip1:
-            if st.button("🔥 Most Urgent?", key="btn_qa_chip_1", width="stretch"):
+            if st.button(t("fab_chip_urgent"), key="btn_qa_chip_1", width="stretch"):
                 clicked_chip_query = "Which department needs the most attention?"
-            if st.button("🫀 ICU Utilization?", key="btn_qa_chip_2", width="stretch"):
+            if st.button(t("fab_chip_icu"), key="btn_qa_chip_2", width="stretch"):
                 clicked_chip_query = "Why is ICU utilization high?"
-            if st.button("🩸 Blood Backup?", key="btn_qa_chip_5", width="stretch"):
+            if st.button(t("fab_chip_blood"), key="btn_qa_chip_5", width="stretch"):
                 clicked_chip_query = "What is the status of the blood bank and available blood reserves?"
         with chip2:
-            if st.button("📈 Demand vs Capacity?", key="btn_qa_chip_3", width="stretch"):
+            if st.button(t("fab_chip_demand"), key="btn_qa_chip_3", width="stretch"):
                 clicked_chip_query = "How does predicted demand compare with capacity?"
-            if st.button("📦 Low Supplies?", key="btn_qa_chip_4", width="stretch"):
+            if st.button(t("fab_chip_supplies"), key="btn_qa_chip_4", width="stretch"):
                 clicked_chip_query = "Which resources or supplies are below required levels?"
-            if st.button("👥 Staffing Status?", key="btn_qa_chip_6", width="stretch"):
+            if st.button(t("fab_chip_staff"), key="btn_qa_chip_6", width="stretch"):
                 clicked_chip_query = "What is the current nurse and doctor availability?"
 
         # Continuous Multi-Query Input with Clear-on-Submit form
         with st.form("form_ai_summary_qa", clear_on_submit=True):
             user_q = st.text_input(
-                "Follow-up Question",
-                placeholder="Ask about hospital resources...",
+                t("fab_ask_hdr"),
+                placeholder=t("fab_ask_ph"),
                 label_visibility="collapsed",
                 key="ai_qa_text_input_box"
             )
             q_btn_col1, q_btn_col2 = st.columns([3.2, 1.0])
             with q_btn_col1:
-                submit_qa = st.form_submit_button("Send Query ➔", width="stretch", type="primary")
+                submit_qa = st.form_submit_button(t("fab_send_btn"), width="stretch", type="primary")
             with q_btn_col2:
-                reset_submit = st.form_submit_button("Clear", width="stretch")
+                reset_submit = st.form_submit_button(t("fab_clear_btn"), width="stretch")
 
         if reset_submit:
             st.session_state["ai_qa_history"] = []
@@ -505,12 +514,13 @@ def render_floating_ai_assistant():
             target_query = user_q.strip()
 
         if target_query:
-            with st.spinner("Analyzing verified metrics..."):
+            with st.spinner(t("ai_agent_thinking")):
                 try:
                     qa_res = handle_dashboard_qa_request(
                         auth_context=auth_context,
                         query=target_query,
-                        current_summary=summary
+                        current_summary=summary,
+                        language=cur_lang,
                     )
                 except Exception as exc:
                     qa_res = {"status": "error", "message": f"Query processing failed: {str(exc)}"}
@@ -532,15 +542,15 @@ def render_floating_ai_assistant():
                         st.session_state["ai_qa_history"].pop()
                     st.rerun()
         elif submit_qa and not (user_q and user_q.strip()):
-            st.warning("Please enter a question before clicking Send Query.")
+            st.warning(t("fab_empty_warn"))
 
         # Render Full Interactive Q&A History with Individual Deletion
         qa_history = st.session_state.get("ai_qa_history", [])
         if qa_history:
             st.html(f"""
             <div style="display: flex; justify-content: space-between; align-items: center; margin: 0.65rem 0 0.35rem 0; border-top: 1px solid #E2E8F0; padding-top: 0.45rem;">
-                <span style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.5px;">Query History ({len(qa_history)})</span>
-                <span style="font-size: 0.65rem; color: #94A3B8;">Click 🗑️ to remove an individual query</span>
+                <span style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.5px;">{t('fab_history_hdr', count=len(qa_history))}</span>
+                <span style="font-size: 0.65rem; color: #94A3B8;">{t('fab_del_hint')}</span>
             </div>
             """)
 

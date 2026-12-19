@@ -13,7 +13,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from config import DB_PATH
+from config import DB_PATH, utc_now, utc_now_naive, utc_now_str
 from services.auth_service import (
     require_permission,
     log_audit_event,
@@ -246,7 +246,7 @@ def invalidate_caches():
 
 def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int:
     """Bumps version counter and timestamp in hospital_data_sync for cross-session polling."""
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = utc_now_str()
     new_version = 1
 
     # SQLite
@@ -293,7 +293,7 @@ def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int
                     VALUES (:ent, 1, :now_ts, :actor)
                     ON CONFLICT (entity_type) 
                     DO UPDATE SET version = hospital_data_sync.version + 1, last_updated_at = :now_ts, updated_by = :actor;
-                """), {"ent": entity_type, "now_ts": datetime.utcnow(), "actor": actor})
+                """), {"ent": entity_type, "now_ts": utc_now_naive(), "actor": actor})
     except Exception:
         pass
 
@@ -317,7 +317,7 @@ def get_sync_status(entity_type: str = "global") -> Dict[str, Any]:
             }
     except Exception:
         pass
-    return {"version": 1, "last_updated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), "updated_by": "system"}
+    return {"version": 1, "last_updated_at": utc_now_str(), "updated_by": "system"}
 
 
 def get_all_departments() -> List[Dict[str, Any]]:
@@ -536,6 +536,10 @@ def create_patient_admission(
     clinical_notes: Optional[str] = None,
     actor_user: Optional[Dict[str, Any]] = None,
     idempotency_key: Optional[str] = None,
+    data_source: str = "LOCAL",
+    fhir_encounter_id: Optional[str] = None,
+    fhir_sync_status: str = "PENDING",
+    origin: str = "LOCAL",
     admitted_at: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -654,23 +658,27 @@ def create_patient_admission(
                     )
 
             # 5. Generate Unique Admission ID
-            today_str = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+            today_str = utc_now().strftime("%Y%m%d%H%M%S")
             rand_suffix = secrets.token_hex(4).upper()
             admission_id = idempotency_key or f"ADM-{today_str}-{rand_suffix}"
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             admitted_ts = admitted_ts or now_ts
 
             # 6. Insert Admission Record
+            src_val = (data_source or "LOCAL").strip().upper()
+            sync_val = (fhir_sync_status or "PENDING").strip().upper()
             cursor.execute("""
                 INSERT INTO patient_admissions (
                     admission_id, patient_id, patient_name, age, gender, department,
                     admission_type, status, bed_number, admitted_at, discharged_at,
-                    admitted_by, discharged_by, clinical_notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    admitted_by, discharged_by, clinical_notes, data_source,
+                    fhir_encounter_id, fhir_sync_status, fhir_last_synced_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 admission_id, cleaned_patient_id, cleaned_name, age, gender, cleaned_dept,
                 admission_type, "Admitted", cleaned_bed, admitted_ts, None,
-                actor_username, None, clinical_notes or "", now_ts
+                actor_username, None, clinical_notes or "", src_val,
+                fhir_encounter_id, sync_val, now_ts if sync_val == "SYNCED" else None, now_ts
             ))
 
             # 7. Update Department Resource Capacities (Authoritative recalculation)
@@ -757,6 +765,30 @@ def create_patient_admission(
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
 
+            # 10. Queue Outbound HL7 FHIR Sync (only for local admissions; prevents FHIR loop)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=fhir_encounter_id,
+                        resource_type="Encounter",
+                        operation_type="CREATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "patient_id": cleaned_patient_id,
+                            "patient_name": cleaned_name,
+                            "gender": gender,
+                            "department": cleaned_dept,
+                            "bed_number": cleaned_bed,
+                            "admission_type": admission_type,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR queue notice: {e_fhir}")
+
             return {
                 "success": True,
                 "admission_id": admission_id,
@@ -765,6 +797,9 @@ def create_patient_admission(
                 "department": cleaned_dept,
                 "bed_number": cleaned_bed,
                 "status": "Admitted",
+                "data_source": src_val,
+                "fhir_encounter_id": fhir_encounter_id,
+                "fhir_sync_status": sync_val,
                 "admitted_at": admitted_ts,
                 "updated_department_capacity": {
                     "total": tot_cap,
@@ -816,6 +851,7 @@ def discharge_patient(
     admission_id: str,
     discharge_notes: Optional[str] = None,
     actor_user: Optional[Dict[str, Any]] = None,
+    origin: str = "LOCAL",
     discharged_at: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -858,7 +894,7 @@ def discharge_patient(
                 conn.close()
                 raise ValueError(f"Admission '{clean_adm_id}' is already discharged on {admission['discharged_at']}.")
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             discharge_ts = (
                 _validate_iso_datetime(
                     discharged_at,
@@ -967,6 +1003,27 @@ def discharge_patient(
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
 
+            # Queue Outbound HL7 FHIR Encounter=finished update (skip if originated from FHIR)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enc_id = admission["fhir_encounter_id"] if "fhir_encounter_id" in admission.keys() else None
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=enc_id,
+                        resource_type="Encounter",
+                        operation_type="UPDATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "status": "Discharged",
+                            "discharged_at": now_ts,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR discharge queue notice: {e_fhir}")
+
             return {
                 "success": True,
                 "admission_id": clean_adm_id,
@@ -1074,7 +1131,7 @@ def transfer_patient(
                     "after active surge restrictions."
                 )
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             previous_department = admission["department"]
             previous_bed = admission["bed_number"]
 
@@ -1255,10 +1312,13 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         """)
         values = [int(r["discharges"] or 0) for r in cursor.fetchall()]
         cursor.execute(
-            "SELECT COUNT(*) AS active_count FROM patient_admissions "
-            "WHERE status = 'Admitted'"
+            "SELECT admission_id, patient_id, patient_name, department, bed_number, admitted_at "
+            "FROM patient_admissions "
+            "WHERE status = 'Admitted' AND bed_number IS NOT NULL "
+            "ORDER BY admitted_at ASC"
         )
-        active_count = int(cursor.fetchone()["active_count"] or 0)
+        admitted_rows = [dict(r) for r in cursor.fetchall()]
+        active_count = len(admitted_rows)
     finally:
         conn.close()
 
@@ -1269,13 +1329,85 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         0,
         min(active_count, int(round(average_daily_discharges / 4.0)))
     )
+    predicted_freeing_beds = [
+        {
+            "bed_number": str(r["bed_number"]).upper(),
+            "department": r["department"],
+            "patient_name": r["patient_name"],
+            "admitted_at": r["admitted_at"],
+            "estimated_window": "≤ 6h",
+        }
+        for r in admitted_rows[:predicted_count]
+    ]
     return {
         "horizon": "6 hours",
         "predicted_discharges": predicted_count,
+        "predicted_freeing_beds": predicted_freeing_beds,
         "average_daily_discharges": round(average_daily_discharges, 1),
         "confirmed_discharges_changed": 0,
         "source": "Existing hospital census discharge history",
         "predictive_only": True
+    }
+
+
+def recommend_bed_assignment(
+    department: str,
+    admission_type: str = "Emergency",
+    isolation_required: bool = False,
+) -> Dict[str, Any]:
+    """
+    Recommend an optimal bed assignment respecting department compatibility,
+    active surge restrictions, and clinical isolation rules.
+    """
+    cleaned_dept = (department or "Medicine").strip()
+    overflow_map = {
+        "Medicine": ["Medicine", "Surgery", "Orthopedics"],
+        "Surgery": ["Surgery", "Medicine", "Orthopedics"],
+        "Orthopedics": ["Orthopedics", "Surgery", "Medicine"],
+        "Pediatrics": ["Pediatrics"],
+        "Obstetrics": ["Obstetrics"],
+        "Medical ICU": ["Medical ICU", "Surgical ICU"],
+        "Surgical ICU": ["Surgical ICU", "Medical ICU"],
+        "ED Adult": ["ED Adult", "Medicine", "Surgery"],
+        "ED Pediatric": ["ED Pediatric", "Pediatrics"],
+        "ED Resuscitation": ["ED Resuscitation", "Medical ICU", "Surgical ICU"],
+    }
+    isolation_restricted_depts = {"ED Adult", "Day Surgery", "Main Theatre"}
+    candidates = overflow_map.get(cleaned_dept, [cleaned_dept])
+    if isolation_required:
+        # Airborne/contact isolation cannot be placed in open/shared bays
+        iso_candidates = [d for d in candidates if d not in isolation_restricted_depts]
+        if not iso_candidates:
+            iso_candidates = ["Medical ICU", "Surgical ICU", "Medicine"]
+        candidates = iso_candidates
+
+    for idx, cand_dept in enumerate(candidates):
+        avail_beds = get_available_beds_for_department(cand_dept)
+        if avail_beds:
+            # Prefer highest-numbered private/end-of-ward beds for isolation cases
+            chosen_bed = avail_beds[-1] if isolation_required else avail_beds[0]
+            return {
+                "recommended": True,
+                "department": cand_dept,
+                "bed_number": chosen_bed,
+                "is_overflow": idx > 0 or cand_dept.lower() != cleaned_dept.lower(),
+                "isolation_compliant": True,
+                "admission_type": admission_type,
+                "reason": (
+                    f"Isolation-compliant bed {chosen_bed} in {cand_dept}"
+                    if isolation_required
+                    else f"Optimal available bed {chosen_bed} in {cand_dept}"
+                ),
+            }
+
+    return {
+        "recommended": False,
+        "department": cleaned_dept,
+        "bed_number": None,
+        "is_overflow": False,
+        "isolation_compliant": not isolation_required,
+        "admission_type": admission_type,
+        "reason": f"No available beds in {cleaned_dept} or compatible overflow units.",
     }
 
 
@@ -1315,7 +1447,7 @@ def get_live_bed_metrics() -> Dict[str, Any]:
             "or_available": OR_AVAILABLE_SLOTS,
             "or_rate": OR_RATE,
             "sync_version": 1,
-            "last_updated": datetime.utcnow().strftime("%H:%M:%S")
+            "last_updated": utc_now().strftime("%H:%M:%S")
         }
 
     gen_total = 0

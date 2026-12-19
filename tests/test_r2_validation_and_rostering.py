@@ -12,6 +12,7 @@ Comprehensive unit & integration test suite for VitalOptima R2:
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -25,13 +26,17 @@ import pandas as pd
 from models.nurse_roster import (
     DEFAULT_STAFF_COUNTS,
     NurseRosterOptimizer,
+    WorkforcePolicy,
     build_nurse_pool,
     build_nurse_pool_from_records,
     build_shift_requirements,
     load_7day_forecast_demand,
+    load_active_policy,
     load_staff_pool_from_db,
     run_staff_what_if,
+    save_active_policy,
     sweep_staff_counts,
+    validate_workforce_policy,
     verify_roster,
 )
 from models.public_forecast_validator import (
@@ -155,7 +160,7 @@ class TestR2NurseRosterOptimization(unittest.TestCase):
         statuses = {c["rule"]: c["status"] for c in audit["rule_checks"]}
         self.assertEqual(statuses["Max 1 shift per nurse per day"], "FAIL")
         self.assertEqual(statuses["Minimum 11h rest between consecutive shifts"], "FAIL")
-        self.assertEqual(statuses["Skill & department certification match"], "FAIL")
+        self.assertEqual(statuses["Skill, department & availability match (no duplicates)"], "FAIL")
 
     def test_check_4_what_if_staff_reduction_shows_coverage_impact_zero_labor_violations(self):
         wi = run_staff_what_if(base_staff_counts=DEFAULT_STAFF_COUNTS, staff_delta=-20, time_limit_seconds=6.0)
@@ -236,11 +241,162 @@ class TestR2NurseRosterOptimization(unittest.TestCase):
             self.assertNotIn(key, seen_day_shift)
             seen_day_shift.add(key)
 
-        # CSV structure check
-        rdf = res["roster_df"]
-        for col in ("Staff ID", "Staff Name", "Department", "Role", "Shifts", "Nights", "Hours"):
+        # CSV & Table A / Table B structure check
+        rdf = res["attendance_df"]
+        for col in ("Staff ID", "Staff Name", "Department", "Employment Type", "Role", "Shifts", "Nights", "Scheduled Hours", "OFF Days", "Care Shifts", "Standby Shifts", "Utilization"):
             self.assertIn(col, rdf.columns)
-        self.assertEqual(len(rdf.columns), 7 + len(res["day_labels"]))
+        cdf = res["patient_care_df"]
+        for col in ("Department", "Date", "Shift", "Required Staff", "Assigned Staff", "Standby Staff", "Shortage", "Coverage (%)"):
+            self.assertIn(col, cdf.columns)
+
+    def test_workload_fairness_and_reserve_capacity_on_db_pool(self):
+        fc = load_7day_forecast_demand()
+        res = self.optimizer.solve(
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            use_db_staff=True,
+        )
+        ws = res["workforce_summary"]
+        # All 223 DB staff are scheduled as Full-Time (5x8h=40h, 2 OFF days), zero Reserves
+        self.assertEqual(ws["reserve_capacity"], 0)
+        self.assertEqual(ws["active_workforce"], ws["total_available_workforce"])
+        self.assertEqual(ws["avg_working_hours_active"], 40.0)
+        self.assertEqual(ws["underutilized_staff"], 0)
+
+    def test_part_time_and_full_time_contracted_targets(self):
+        staff_df = pd.DataFrame([
+            *[
+                {"staff_id": f"FT-{i}", "staff_name": f"FT Nurse {i}", "department": "ICU", "role": "ICU Nurse",
+                 "employment_type": "Full-Time", "contracted_hours": 40, "max_weekly_hours": 40, "is_available": True}
+                for i in range(1, 27)
+            ],
+            *[
+                {"staff_id": f"PT-{i}", "staff_name": f"PT Nurse {i}", "department": "ICU", "role": "ICU Nurse",
+                 "employment_type": "Part-Time", "contracted_hours": 24, "max_weekly_hours": 24, "is_available": True}
+                for i in range(1, 5)
+            ],
+        ])
+        fc = load_7day_forecast_demand()
+        res = self.optimizer.solve(
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            staff_df=staff_df,
+        )
+        self.assertEqual(res["audit"]["labor_rule_violations"], 0)
+        icu_cov = res["coverage_df"][res["coverage_df"]["Department"] == "ICU"]
+        self.assertEqual(int(icu_cov["Shortfall"].sum()), 0)
+        rdf = res["roster_df"]
+        pt_rows = rdf[rdf["Staff ID"].str.startswith("PT-")]
+        # Part-time nurses are NEVER forced above their 24h contractual cap
+        self.assertTrue((pt_rows["Hours"] <= 24).all())
+
+    def test_demand_surge_and_reduction_adjust_active_workforce(self):
+        fc = load_7day_forecast_demand()
+        res_norm = self.optimizer.solve(
+            start_date=fc["start_date"], forecast_daily_arrivals=fc["daily_ed_arrivals"], surge_multiplier=1.0, use_db_staff=True
+        )
+        res_surge = self.optimizer.solve(
+            start_date=fc["start_date"], forecast_daily_arrivals=fc["daily_ed_arrivals"], surge_multiplier=1.3, use_db_staff=True
+        )
+        self.assertTrue(res_norm["audit"]["zero_violations"])
+        self.assertTrue(res_surge["audit"]["zero_violations"])
+        # Surge shifts Available/Standby nurses into Patient Care Assigned while keeping 100% Full-Time attendance
+        self.assertGreater(
+            res_surge["workforce_summary"]["total_patient_care_assigned_hours"],
+            res_norm["workforce_summary"]["total_patient_care_assigned_hours"],
+        )
+        self.assertLess(
+            res_surge["workforce_summary"]["total_standby_hours"],
+            res_norm["workforce_summary"]["total_standby_hours"],
+        )
+
+    def test_full_time_5_shifts_40h_2_off_preserved_on_low_demand_and_standby_not_counted_as_care(self):
+        fc = load_7day_forecast_demand()
+        res_low = self.optimizer.solve(
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            surge_multiplier=0.7,
+            use_db_staff=True,
+        )
+        self.assertTrue(res_low["audit"]["zero_violations"])
+        rdf = res_low["attendance_df"]
+        ft_rows = rdf[rdf["Employment Type"] == "Full-Time"]
+        # Every Full-Time nurse receives 5 x 8h = 40h and 2 OFF days even at -30% demand
+        self.assertTrue((ft_rows["Shifts"] == 5).all())
+        self.assertTrue((ft_rows["Scheduled Hours"] == 40).all())
+        self.assertTrue((ft_rows["OFF Days"] == 2).all())
+
+        # Standby hours > 0 and standby staff are NOT counted in Assigned Staff
+        cdf = res_low["patient_care_df"]
+        self.assertGreater(res_low["workforce_summary"]["total_standby_hours"], 0)
+        self.assertTrue((cdf["Assigned Staff"] <= cdf["Required Staff"]).all())
+        self.assertTrue(((cdf["Assigned Staff"] + cdf["Standby Staff"]) == cdf["Scheduled Staff"]).all())
+
+    def test_custom_policy_constraints_enforced_by_solver_and_auditor(self):
+        fc = load_7day_forecast_demand()
+        strict_pol = WorkforcePolicy(
+            target_weekly_hours=24,
+            max_weekly_hours=32,
+            min_weekly_off_days=3,
+            max_consecutive_working_days=3,
+            min_rest_hours=11,
+            max_consecutive_nights=1,
+            shift_duration_hours=8,
+            workload_balancing_weight=40,
+        )
+        res = self.optimizer.solve(
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            use_db_staff=True,
+            policy=strict_pol,
+        )
+        self.assertIn(res["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertTrue(res["audit"]["zero_violations"])
+        rdf = res["roster_df"]
+        self.assertTrue((rdf["Hours"] <= 32).all())
+        self.assertTrue((rdf["Shifts"] <= 4).all())
+
+    def test_infeasible_policy_returns_infeasible(self):
+        fc = load_7day_forecast_demand()
+        # 5 OFF days => max 2 shifts/week; 30 ICU nurses * 2 = 60 < 126 required ICU shifts
+        impossible_pol = WorkforcePolicy(
+            target_weekly_hours=16,
+            max_weekly_hours=16,
+            min_weekly_off_days=5,
+            max_consecutive_working_days=2,
+        )
+        res = self.optimizer.solve(
+            staff_counts={"ICU": 30, "Emergency": 24, "General Ward": 28},
+            start_date=fc["start_date"],
+            forecast_daily_arrivals=fc["daily_ed_arrivals"],
+            require_full_coverage=True,
+            policy=impossible_pol,
+        )
+        self.assertEqual(res["status"], "INFEASIBLE")
+
+    def test_policy_validation_and_db_persistence_roundtrip(self):
+        bad_pol = WorkforcePolicy(target_weekly_hours=48, max_weekly_hours=40)
+        errs = validate_workforce_policy(bad_pol)
+        self.assertGreater(len(errs), 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_p = Path(tmpdir) / "test_policy.db"
+            pol = WorkforcePolicy(
+                target_weekly_hours=32,
+                max_weekly_hours=36,
+                min_weekly_off_days=3,
+                max_consecutive_nights=2,
+                workload_balancing_weight=80,
+            )
+            ver = save_active_policy(pol, updated_by="UnitTest", db_path=db_p)
+            self.assertEqual(ver, 1)
+            loaded = load_active_policy(db_path=db_p)
+            self.assertEqual(loaded.version, 1)
+            self.assertEqual(loaded.target_weekly_hours, 32)
+            self.assertEqual(loaded.max_weekly_hours, 36)
+            self.assertEqual(loaded.min_weekly_off_days, 3)
+            self.assertEqual(loaded.max_consecutive_nights, 2)
+            self.assertEqual(loaded.workload_balancing_weight, 80)
 
     def test_individual_staff_records_availability_and_role_filtering(self):
         staff_df = pd.DataFrame([

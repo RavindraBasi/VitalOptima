@@ -7,13 +7,15 @@ import os
 import time
 import pandas as pd
 import streamlit as st
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
+from config import HOSPITAL_NAME, get_system_timestamp
 from ui.components import (
     enforce_view_permission,
     format_safe_ui_error,
+    get_user_display_context,
     render_footer,
     render_top_nav,
 )
+from localization import t
 from db.postgres import (
     test_connection, get_table_summary, fetch_table_df,
     sync_csvs_to_postgres
@@ -28,22 +30,23 @@ def show_historical_data_view():
     user = enforce_view_permission("audit.view")
     if not user:
         return
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Initialize chat history in session state
     if "nlp_chat_history" not in st.session_state:
         st.session_state["nlp_chat_history"] = []
 
     # Header with executive subtitle
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 1.25rem;">
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
             <div>
                 <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem; font-size: 1.6rem;">
-                    🗄️ Historical Data & Natural Language Search Assistant
+                    🗄️ {t("historical_title")}
                 </h2>
                 <p style="color: #64748B; margin-bottom: 0; font-size: 0.95rem;">
-                    Search hospital operations, 365-day census records, clinical shifts, and supply telemetry in <b>plain English</b> — no technical database knowledge required.
+                    {t("historical_subtitle")}
                 </p>
             </div>
         </div>
@@ -74,21 +77,21 @@ def show_historical_data_view():
 
     # Main Navigation Tabs: 1. Natural Language Search | 2. Table Catalog
     tab_nlp, tab_catalog = st.tabs([
-        "💬 Ask in English (AI Search Assistant)",
-        "📋 Historical Data Catalog & Tables"
+        t("pe_tab_ask"),
+        t("pe_tab_catalog")
     ])
 
     # =========================================================================
     # TAB 1: NATURAL LANGUAGE QUERY ASSISTANT (FOR ADMINISTRATORS)
     # =========================================================================
     with tab_nlp:
-        st.markdown("""
+        st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem 1.5rem; margin-top: 0.5rem; margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
             <h4 style="color: #0F172A; font-weight: 800; margin-bottom: 0.25rem;">
-                🤖 Ask Any Question About Hospital Records
+                {t('pe_ask_hdr')}
             </h4>
             <p style="color: #64748B; font-size: 0.88rem; margin-bottom: 1rem;">
-                Type your inquiry in plain English below, or click any recommended question chip. The assistant will parse your question, query the hospital database, and summarize the records.
+                {t('pe_ask_desc')}
             </p>
         </div>
         """, unsafe_allow_html=True)
@@ -107,7 +110,7 @@ def show_historical_data_view():
         else:
             status_badge_html = '<span style="color: #64748B; font-weight: 700;">⚪ Local High-Precision NL2SQL Engine (Zero-Key Mode)</span>'
 
-        with st.expander("⚙️ AI Assistant Settings & Cloud LLM Config", expanded=False):
+        with st.expander(t("pe_settings_exp"), expanded=False):
             st.markdown(f"""
             <div style="font-size: 0.88rem; color: #334155; margin-bottom: 0.6rem;">
                 <b>Current NL2SQL Engine:</b> {status_badge_html}
@@ -125,14 +128,14 @@ def show_historical_data_view():
                     help="Supports xAI Grok (XAI_API_KEY) and Google Gemini (GEMINI_API_KEY). Stored in memory for this session only."
                 )
             with k_col2:
-                if st.button("💾 Save Key", width="stretch", key="pe_save_gemini_key_btn"):
+                if st.button(t("pe_save_key"), width="stretch", key="pe_save_gemini_key_btn"):
                     st.session_state["gemini_api_key"] = entered_key.strip()
-                    st.success("API Key saved!")
+                    st.success(t("pe_key_saved"))
                     st.rerun()
             st.markdown("<div style='font-size: 0.78rem; color: #64748B; margin-top: 0.25rem;'>Add <code>XAI_API_KEY</code> to <code>.env</code> to activate xAI Grok. Zero-key mode uses our local database NL2SQL engine.</div>", unsafe_allow_html=True)
 
         # Quick Question Chips (Clickable)
-        st.markdown("<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>💡 Quick Example Questions:</p>", unsafe_allow_html=True)
+        st.markdown(f"<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>{t('pe_quick_chips')}</p>", unsafe_allow_html=True)
 
         chip_cols = st.columns(4)
         clicked_query = None
@@ -181,7 +184,7 @@ def show_historical_data_view():
             )
         with submit_col:
             search_clicked = st.button(
-                "🔍 Search Records",
+                t("pe_search_btn"),
                 width="stretch",
                 type="primary",
                 key="btn_nl2sql_search",
@@ -199,7 +202,7 @@ def show_historical_data_view():
             if (user_question or "").strip():
                 query_to_run = user_question.strip()
             else:
-                st.warning("Please enter a question before searching.")
+                st.warning(t("pe_empty_q_warn"))
 
         if query_to_run:
             st.session_state["last_nlp_query"] = query_to_run
@@ -327,18 +330,18 @@ def show_historical_data_view():
         t_col1, t_col2, t_col3 = st.columns([2.5, 1, 1.2])
         with t_col1:
             selected_table_tuple = st.selectbox(
-                "Select Historical Table to Inspect:",
+                t("pe_sel_table"),
                 options=table_options,
                 format_func=lambda x: x[1]
             )
             selected_table = selected_table_tuple[0]
 
         with t_col2:
-            row_limit = st.selectbox("Max Rows:", [50, 100, 250, 500, 1000], index=1)
+            row_limit = st.selectbox(t("pe_max_rows"), [50, 100, 250, 500, 1000], index=1)
 
         with t_col3:
             st.markdown("<div style='height: 1.8rem;'></div>", unsafe_allow_html=True)
-            if st.button("🔄 Sync CSVs to Cloud DB", width="stretch"):
+            if st.button(t("pe_sync_btn"), width="stretch"):
                 with st.spinner("Re-syncing all records to PostgreSQL..."):
                     try:
                         res = sync_csvs_to_postgres(actor_user=user)
@@ -389,6 +392,6 @@ def show_historical_data_view():
                 key=f"dl_tbl_{selected_table}"
             )
         else:
-            st.warning(f"No records found in table '{selected_table}'. Click 'Sync CSVs to Cloud DB' above to ingest records.")
+            st.warning(t("pe_no_records", table=selected_table))
 
     render_footer()

@@ -315,6 +315,8 @@ class TestR4ValidationAndRateLimiting(unittest.TestCase):
                 )
 
             # Another legitimate hospital user (admin) is NOT unnecessarily blocked!
+            from services.admission_service import get_available_beds_for_department
+            avail_bed = get_available_beds_for_department("Medicine", actor_user=self.admin_user)[0]
             adm_other = create_patient_admission(
                 patient_id="PAT-R4V-OTHER",
                 patient_name="Other Clinician Patient",
@@ -322,7 +324,7 @@ class TestR4ValidationAndRateLimiting(unittest.TestCase):
                 admission_type="Elective",
                 age=29,
                 gender="Female",
-                bed_number="MED-B22",
+                bed_number=avail_bed,
                 actor_user=self.admin_user,
             )
             self.assertTrue(adm_other["success"])

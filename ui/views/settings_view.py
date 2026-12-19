@@ -9,16 +9,17 @@ from config import HOSPITAL_NAME, ADMIN_USER, ADMIN_INITIALS, get_system_timesta
 from services.auth_service import (
     get_current_user, require_permission, get_all_users, create_new_user, toggle_user_status, delete_user,
     update_user_password, update_user_profile, validate_password_complexity,
-    get_recent_audit_logs, has_permission, verify_audit_integrity, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
+    get_recent_audit_logs, logout_user, has_permission, verify_audit_integrity, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
 )
 from ui.components import render_top_nav, render_footer, escape_html, format_safe_ui_error
+from localization import SUPPORTED_LANGUAGES, get_current_language, set_current_language, t
 
 
 def show_settings_view():
     """Renders the administrative settings and accessor management view."""
     user = get_current_user()
     if not user:
-        st.error("Authentication required.")
+        st.error(t("set_auth_req"))
         return
 
     # Least-privilege backend check
@@ -32,19 +33,63 @@ def show_settings_view():
     user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), user_initials, user_name)
 
-    st.markdown("""
-    <div style="margin-bottom: 1.25rem;">
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <h2 style="font-weight: 800; color: #0F172A; margin: 0; font-size: 1.75rem;">⚙️ Settings & Access Management</h2>
-            <span style="background: #EFF6FF; color: #1E60F2; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid #BFDBFE;">
-                Administrator Console
-            </span>
+    hdr_col, signout_col = st.columns([5.2, 1.1], vertical_alignment="center")
+    with hdr_col:
+        st.markdown(f"""
+        <div style="margin-bottom: 1.25rem;">
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <h2 style="font-weight: 800; color: #0F172A; margin: 0; font-size: 1.75rem;">⚙️ {t("settings_title")}</h2>
+                <span style="background: #EFF6FF; color: #1E60F2; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid #BFDBFE;">
+                    Administrator Console
+                </span>
+            </div>
+            <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
+                {t("settings_subtitle")}
+            </p>
         </div>
-        <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
-            Inspect existing hospital system accessors, audit role assignments, and provision new Administrator or Admission Officer credentials.
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
+        """, unsafe_allow_html=True)
+    with signout_col:
+        if st.button(t("sign_out"), key="btn_settings_signout", width="stretch", type="secondary"):
+            logout_user()
+            st.rerun()
+
+    # Dedicated Language & Regional Preferences Card
+    _SETTINGS_LANG_LABELS = {
+        "en": "English",
+        "te": "తెలుగు (Telugu)",
+        "hi": "हिन्दी (Hindi)",
+    }
+    cur_lang = get_current_language()
+    with st.container(border=True):
+        st.markdown(f"""
+        <div style="margin-bottom: 0.45rem;">
+            <div style="font-size: 1.05rem; font-weight: 700; color: #0F172A;">🌐 {t('set_lang_prefs_hdr')}</div>
+            <div style="font-size: 0.82rem; color: #64748B;">{t('set_lang_prefs_desc')}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        l_col1, l_col2 = st.columns([3.2, 1.3], vertical_alignment="center")
+        with l_col1:
+            selected_lang_code = st.radio(
+                t("language_label"),
+                options=list(SUPPORTED_LANGUAGES),
+                index=list(SUPPORTED_LANGUAGES).index(cur_lang),
+                format_func=lambda code: _SETTINGS_LANG_LABELS.get(code, code),
+                horizontal=True,
+                key="settings_language_radio",
+                label_visibility="collapsed",
+            )
+        with l_col2:
+            if st.button(t("set_apply_lang_btn"), type="primary", width="stretch", key="btn_save_language_pref"):
+                if selected_lang_code != cur_lang:
+                    set_current_language(selected_lang_code, persist=True)
+                    st.session_state["lang_saved_notice"] = selected_lang_code
+                    st.rerun()
+                else:
+                    st.info(t("set_lang_already_active"))
+        if st.session_state.pop("lang_saved_notice", None):
+            st.success(t("set_lang_saved_ok"))
+
+    st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
 
     users_list = get_all_users(actor_user=user)
     admin_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMIN and u.get("is_active", 1))
@@ -53,20 +98,21 @@ def show_settings_view():
     # Metric Cards
     m1, m2, m3, m4 = st.columns(4)
     with m1:
-        st.metric("Total Registered Accessors", f"{len(users_list)} Users", "Active Directory")
+        st.metric(t("set_total_accessors"), f"{len(users_list)}", "Active Directory")
     with m2:
-        st.metric("Hospital Administrators", f"{admin_count} Admins", "Full Command Access")
+        st.metric(t("set_hosp_admins"), f"{admin_count}", "Full Command Access")
     with m3:
-        st.metric("Admission Officers", f"{officer_count} Officers", "Admission Scoped")
+        st.metric(t("set_adm_officers"), f"{officer_count}", "Admission Scoped")
     with m4:
-        st.metric("Security Level", "NIST PBKDF2-SHA256", "Salted Hash Storage")
+        st.metric(t("set_sec_level"), "NIST PBKDF2-SHA256", "Salted Hash Storage")
 
     st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
 
-    tab_users, tab_add, tab_audit = st.tabs([
-        f"👥 Existing System Accessors ({len(users_list)})",
-        "➕ Provision New Accessor Account",
-        "📜 Security & RBAC Audit Trail"
+    tab_users, tab_add, tab_audit, tab_fhir = st.tabs([
+        t("set_tab_users", count=len(users_list)),
+        t("set_tab_add"),
+        t("set_tab_audit"),
+        t("set_tab_fhir"),
     ])
 
     # =========================================================================
@@ -83,7 +129,7 @@ def show_settings_view():
         """, unsafe_allow_html=True)
 
         if not users_list:
-            st.info("No accessors registered in database.")
+            st.info(t("set_no_users"))
         else:
             display_users = []
             for u in users_list:
@@ -176,7 +222,7 @@ def show_settings_view():
 
                     btn_c1, btn_c2, btn_c3 = st.columns([1.8, 1.4, 1.4])
                     with btn_c1:
-                        if st.button("💾 Save Profile Changes", type="secondary", width="stretch", key=f"btn_save_profile_{selected_username}"):
+                        if st.button(t("set_save_profile"), type="secondary", width="stretch", key=f"btn_save_profile_{selected_username}"):
                             try:
                                 update_user_profile(
                                     selected_username,
@@ -201,7 +247,7 @@ def show_settings_view():
                                 st.error(format_safe_ui_error(ex_t))
 
                     with btn_c3:
-                        if st.button("🗑️ Delete Account", width="stretch", type="secondary", key=f"btn_del_user_{selected_username}"):
+                        if st.button(t("set_del_account"), width="stretch", type="secondary", key=f"btn_del_user_{selected_username}"):
                             try:
                                 delete_user(selected_username, actor_user=user)
                                 st.success(f"Accessor account '{selected_username}' permanently removed.")
@@ -244,11 +290,11 @@ def show_settings_view():
                         )
                     with pw_btn_col:
                         st.markdown("<div style='height: 1.7rem;'></div>", unsafe_allow_html=True)
-                        if st.button("💾 Set Password", width="stretch", type="primary", key=f"btn_update_pw_{selected_username}"):
+                        if st.button(t("set_set_pw"), width="stretch", type="primary", key=f"btn_update_pw_{selected_username}"):
                             if not new_pw_input:
-                                st.error("Please enter a new password.")
+                                st.error(t("set_pw_req"))
                             elif new_pw_input.strip() != confirm_pw_input.strip():
-                                st.error("Passwords do not match. Please verify both fields.")
+                                st.error(t("set_pw_mismatch"))
                             else:
                                 valid, msg = validate_password_complexity(new_pw_input.strip())
                                 if not valid:
@@ -318,18 +364,18 @@ def show_settings_view():
                 with p2:
                     new_pw_conf = st.text_input("Confirm Temporary Password *", type="password", placeholder="Re-enter password", key="new_u_pw_conf")
 
-                force_mcp = st.checkbox("Require password change upon first login", value=True, key="new_u_force_mcp")
+                force_mcp = st.checkbox(t("set_req_pw_first"), value=True, key="new_u_force_mcp")
 
                 st.markdown("<div style='height: 0.35rem;'></div>", unsafe_allow_html=True)
-                if st.button("👤 Provision Accessor Account", type="primary", width="stretch", key="btn_submit_new_user"):
+                if st.button(t("set_provision_btn"), type="primary", width="stretch", key="btn_submit_new_user"):
                     if not new_username.strip():
-                        st.error("Username is required.")
+                        st.error(t("set_user_req"))
                     elif not new_fullname.strip():
-                        st.error("Full Name is required.")
+                        st.error(t("set_name_req"))
                     elif not new_pw:
-                        st.error("Password is required.")
+                        st.error(t("set_pw_req"))
                     elif new_pw != new_pw_conf:
-                        st.error("Passwords do not match. Please verify your entries.")
+                        st.error(t("set_pw_mismatch"))
                     else:
                         valid, val_msg = validate_password_complexity(new_pw.strip())
                         if not valid:
@@ -443,7 +489,7 @@ def show_settings_view():
 
         logs = get_recent_audit_logs(limit=100, actor_user=user)
         if not logs:
-            st.info("No audit logs recorded yet.")
+            st.info(t("set_no_audit"))
         else:
             log_rows = []
             for l in logs:
@@ -459,5 +505,13 @@ def show_settings_view():
                 })
             df_logs = pd.DataFrame(log_rows)
             st.dataframe(df_logs, width="stretch", hide_index=True)
+
+    # =========================================================================
+    # TAB 4: HL7 FHIR R4 EXCHANGE & SYNC QUEUE
+    # =========================================================================
+    with tab_fhir:
+        from ui.views.fhir_settings_panel import render_fhir_settings_tab
+
+        render_fhir_settings_tab(user)
 
     render_footer()

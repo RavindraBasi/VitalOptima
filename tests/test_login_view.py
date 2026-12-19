@@ -34,11 +34,23 @@ def _run_login_app():
 class TestLoginViewRedesign(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._orig_main_module = sys.modules.get("__main__")
         init_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._orig_main_module is not None:
+            sys.modules["__main__"] = cls._orig_main_module
 
     def setUp(self):
         clear_failed_login_attempts("admin")
         clear_failed_login_attempts("admit_officer")
+
+    def tearDown(self):
+        # AppTest.from_function replaces sys.modules["__main__"] with a temp script,
+        # which breaks subsequent multiprocessing.spawn tests on macOS.
+        if self._orig_main_module is not None:
+            sys.modules["__main__"] = self._orig_main_module
 
     def test_01_heart_2d_emblem_rendered_in_hero(self):
         """Hero renders the 2D anatomical heart emblem and VitalOptima branding."""
@@ -46,7 +58,8 @@ class TestLoginViewRedesign(unittest.TestCase):
 
         hero = _build_hero_html()
         self.assertIn("vo-heart-2d", hero)
-        self.assertIn("🫀", hero)
+        self.assertIn("VitalOptima heart emblem", hero)
+        self.assertIn("data:image/png;base64,", hero)
         self.assertIn("Vital<span class=\"vo-brand-accent\">Optima</span>", hero)
 
     def test_02_initial_state_hides_login_and_shows_get_started(self):

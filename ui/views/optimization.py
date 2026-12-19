@@ -9,6 +9,7 @@ from ui.components import render_top_nav, render_footer, get_user_display_contex
 from ui.views.r2_rostering_panel import render_r2_rostering_panel
 from models.optimizer import ResourceOptimizer
 from db.database import log_decision
+from localization import t
 
 def show_optimization():
     user = enforce_view_permission("optimization.view")
@@ -17,16 +18,16 @@ def show_optimization():
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 1.0rem;">
-        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">Resource Optimization & Nurse Rostering</h2>
-        <p style="color: #64748B;">Mathematical bed allocation (OR-Tools MILP) and 7-day nurse rostering (OR-Tools CP-SAT) with independent rule audits and What-If analysis.</p>
+        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">{t("opt_page_title")}</h2>
+        <p style="color: #64748B;">{t("opt_page_subtitle")}</p>
     </div>
     """, unsafe_allow_html=True)
 
     tab_roster, tab_beds = st.tabs([
-        "👩‍⚕️ 7-Day Nurse Roster (OR-Tools CP-SAT)",
-        "🛏️ Bed Allocation MILP (OR-Tools SCIP)",
+        t("tab_cp_sat_roster"),
+        t("tab_milp_beds"),
     ])
 
     with tab_roster:
@@ -39,16 +40,16 @@ def show_optimization():
         # Solver metrics banner
         m1, m2, m3, m4 = st.columns(4)
         with m1:
-            st.metric("Solver Engine", "Google OR-Tools SCIP", delta="MILP")
+            st.metric(t("solver_engine"), "Google OR-Tools SCIP", delta="MILP")
         with m2:
-            st.metric("Optimization Status", opt_res["status"], delta="100% Feasible")
+            st.metric(t("optimization_status"), opt_res["status"], delta="100%")
         with m3:
-            st.metric("Patients Reallocated", f"{opt_res['total_allocated']}", delta="Zero Critical Wait")
+            st.metric(t("patients_reallocated"), f"{opt_res['total_allocated']}")
         with m4:
-            st.metric("Unmet Acute Demand", sum(opt_res["unmet_demand"].values()), delta="0 Deficit", delta_color="normal")
+            st.metric(t("unmet_acute_demand"), sum(opt_res["unmet_demand"].values()), delta_color="normal")
 
-        st.markdown("### Actionable AI Recommendations (Human-in-the-Loop)")
-        st.info("ℹ️ **Clinical Safeguard:** VitalOptima provides administrative decision-support only. Final resource deployments require administrator review and digital sign-off.")
+        st.markdown(f"### {t('actionable_recs_title')}")
+        st.info(f"ℹ️ {t('clinical_safeguard_info')}")
 
         for _i, rec in enumerate(recommendations):
             with st.container():
@@ -71,7 +72,7 @@ def show_optimization():
                 btn_col1, btn_col2, btn_col3, btn_col4 = st.columns([1, 1, 1, 3])
 
                 with btn_col1:
-                    if st.button("✅ Accept", key=f"acc_{rec['id']}", width="stretch"):
+                    if st.button(t("accept_btn"), key=f"acc_{rec['id']}", width="stretch"):
                         try:
                             log_decision(
                                 category=rec["category"],
@@ -86,10 +87,10 @@ def show_optimization():
                             st.error(format_safe_ui_error(exc))
 
                 with btn_col2:
-                    modify_clicked = st.button("✏️ Modify", key=f"mod_btn_{rec['id']}", width="stretch")
+                    modify_clicked = st.button(t("modify_btn"), key=f"mod_btn_{rec['id']}", width="stretch")
 
                 with btn_col3:
-                    reject_clicked = st.button("❌ Reject", key=f"rej_btn_{rec['id']}", width="stretch")
+                    reject_clicked = st.button(t("reject_btn"), key=f"rej_btn_{rec['id']}", width="stretch")
 
                 if modify_clicked or st.session_state.get(f"show_mod_{rec['id']}", False):
                     st.session_state[f"show_mod_{rec['id']}"] = True
@@ -130,7 +131,7 @@ def show_optimization():
                             st.error(format_safe_ui_error(exc))
 
         st.markdown("---")
-        st.markdown("### MILP Routing Matrix (OR-Tools Solution)")
+        st.markdown(f"### {t('milp_matrix_title')}")
         df_alloc = pd.DataFrame(opt_res["allocations"])
         st.dataframe(df_alloc, width="stretch", hide_index=True)
 

@@ -20,8 +20,28 @@ DB_DIR = BASE_DIR / "db"
 DB_PATH = DB_DIR / "vitaloptima.db"
 ML_OUTPUTS_DIR = BASE_DIR / "ml_outputs"
 
+# HL7 FHIR R4 Configuration (overridable via environment variables)
+FHIR_BASE_URL = os.getenv("FHIR_BASE_URL", "http://localhost:8080/fhir").rstrip("/")
+FHIR_VERSION = os.getenv("FHIR_VERSION", "R4")
+FHIR_TIMEOUT_SECONDS = float(os.getenv("FHIR_TIMEOUT_SECONDS", "10.0"))
+FHIR_MAX_RETRIES = int(os.getenv("FHIR_MAX_RETRIES", "3"))
 # IST Timezone (UTC+5:30)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+def utc_now() -> datetime:
+    """Returns the current timezone-aware datetime in UTC."""
+    return datetime.now(timezone.utc)
+
+
+def utc_now_naive() -> datetime:
+    """Returns the current UTC datetime without tzinfo for SQLite/SQLAlchemy compatibility."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def utc_now_str() -> str:
+    """Returns the current UTC timestamp formatted as '%Y-%m-%d %H:%M:%S'."""
+    return utc_now().strftime("%Y-%m-%d %H:%M:%S")
+
 
 def get_ist_now() -> datetime:
     """Returns the current datetime in Indian Standard Time (IST)."""
@@ -296,4 +316,20 @@ def validate_security_configuration() -> dict:
         "strict_security": is_strict_security_env(),
         "demo_mode_enabled": is_demo_mode_enabled(),
         "session_signing_key_configured": key_valid,
+    }
+
+
+def get_demo_credentials() -> dict:
+    """Return centralized development/testing demo credentials when demo mode is active."""
+    if not is_demo_mode_enabled():
+        return {}
+    return {
+        "admin": (
+            os.getenv("DEMO_ADMIN_USER", "admin").strip() or "admin",
+            os.getenv("DEMO_ADMIN_PASSWORD", "Admin@Vital2026!"),
+        ),
+        "admit_officer": (
+            os.getenv("DEMO_OFFICER_USER", "admit_officer").strip() or "admit_officer",
+            os.getenv("DEMO_OFFICER_PASSWORD", "Admit@Vital2026!"),
+        ),
     }

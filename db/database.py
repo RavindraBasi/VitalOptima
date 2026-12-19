@@ -3,21 +3,24 @@ VitalOptima Database Access Layer
 Seamless dual-engine: Neon PostgreSQL (primary cloud) with automatic local SQLite fallback.
 Stores administrator decisions, alert logs, scenarios, and audit trails.
 """
-import os
-import sys
-import sqlite3
 import json
+import logging
+import os
+import sqlite3
+import sys
 import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import DB_PATH, get_ist_now
+from config import DB_PATH, get_ist_now, utc_now_str
 
 # Try importing PostgreSQL engine
 try:
@@ -105,7 +108,7 @@ def init_db():
     }
 
     for tbl, fnames in table_csv_map.items():
-        cursor.execute(f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{tbl}'")
+        cursor.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?", (tbl,))
         if cursor.fetchone()[0] == 0:
             for fname in fnames:
                 csv_p = data_dir / fname
@@ -114,8 +117,8 @@ def init_db():
                         df = pd.read_csv(csv_p)
                         df.to_sql(tbl, conn, if_exists="replace", index=False)
                         break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed seeding table %s from %s: %s", tbl, fname, exc)
 
     # Ensure system_alerts exists
     cursor.execute("""
@@ -277,18 +280,21 @@ def init_db():
     """)
 
     # Ensure default users exist in SQLite ONLY when explicitly permitted in non-production
-    from config import should_seed_demo_users
+    from config import get_demo_credentials, should_seed_demo_users
 
     if should_seed_demo_users():
+        demo_creds = get_demo_credentials()
+        admin_uname, admin_pw = demo_creds.get("admin", ("admin", "Admin@Vital2026!"))
+        officer_uname, officer_pw = demo_creds.get("admit_officer", ("admit_officer", "Admit@Vital2026!"))
         for uname, pw, role, fname, dept in [
-            ("admin", "Admin@Vital2026!", "ADMIN", "Dr. Rajesh Sharma (Medical Director)", "Hospital Administration"),
-            ("admit_officer", "Admit@Vital2026!", "ADMISSION_OFFICER", "Priya Nair (Lead Admission Officer)", "Central Admissions & Triage")
+            (admin_uname, admin_pw, "ADMIN", "Dr. Rajesh Sharma (Medical Director)", "Hospital Administration"),
+            (officer_uname, officer_pw, "ADMISSION_OFFICER", "Priya Nair (Lead Admission Officer)", "Central Admissions & Triage")
         ]:
             cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (uname.lower(),))
             if not cursor.fetchone():
                 from services.auth_service import hash_password
                 h, s = hash_password(pw)
-                now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+                now_ts = utc_now_str()
                 cursor.execute("""
                     INSERT INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0)
@@ -303,17 +309,24 @@ def init_db():
                 with engine.begin() as pg_conn:
                     pg_conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;"))
                     from services.auth_service import hash_password
-                    admin_hash, admin_salt = hash_password("Admin@Vital2026!")
-                    officer_hash, officer_salt = hash_password("Admit@Vital2026!")
+                    admin_hash, admin_salt = hash_password(admin_pw)
+                    officer_hash, officer_salt = hash_password(officer_pw)
                     pg_conn.execute(text("""
                         INSERT INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
                         VALUES 
-                        ('admin', :ah, :as, 'ADMIN', 'Dr. Rajesh Sharma (Medical Director)', 'Hospital Administration', true, NOW(), false),
-                        ('admit_officer', :oh, :os, 'ADMISSION_OFFICER', 'Priya Nair (Lead Admission Officer)', 'Central Admissions & Triage', true, NOW(), false)
+                        (:au, :ah, :as, 'ADMIN', 'Dr. Rajesh Sharma (Medical Director)', 'Hospital Administration', true, NOW(), false),
+                        (:ou, :oh, :os, 'ADMISSION_OFFICER', 'Priya Nair (Lead Admission Officer)', 'Central Admissions & Triage', true, NOW(), false)
                         ON CONFLICT (username) DO NOTHING;
-                    """), {"ah": admin_hash, "as": admin_salt, "oh": officer_hash, "os": officer_salt})
+                    """), {
+                        "au": admin_uname,
+                        "ah": admin_hash,
+                        "as": admin_salt,
+                        "ou": officer_uname,
+                        "oh": officer_hash,
+                        "os": officer_salt,
+                    })
         except Exception as e:
-            print(f"[DB] Notice syncing default users to Postgres: {e}")
+            logger.warning("Notice syncing default users to Postgres: %s", e)
 
     # --- Bed-level operational status registry (non-destructive migration) ---
     cursor.execute("""
@@ -396,7 +409,7 @@ def init_db():
     cursor.execute("""
         INSERT OR IGNORE INTO surge_current_state (id, updated_at)
         VALUES (1, ?)
-    """, (datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),))
+    """, (utc_now_str(),))
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS surge_events (
             event_id TEXT PRIMARY KEY,
@@ -433,14 +446,83 @@ def init_db():
         admitted_by TEXT NOT NULL,
         discharged_by TEXT,
         clinical_notes TEXT,
+        data_source TEXT NOT NULL DEFAULT 'LOCAL',
+        fhir_encounter_id TEXT,
+        fhir_sync_status TEXT NOT NULL DEFAULT 'PENDING',
+        fhir_last_synced_at TEXT,
         updated_at TEXT NOT NULL
     )
+    """)
+
+    # Non-destructive migration for existing patient_admissions tables
+    for col_def in [
+        ("data_source", "TEXT NOT NULL DEFAULT 'LOCAL'"),
+        ("fhir_encounter_id", "TEXT"),
+        ("fhir_sync_status", "TEXT NOT NULL DEFAULT 'PENDING'"),
+        ("fhir_last_synced_at", "TEXT"),
+    ]:
+        try:
+            cursor.execute(f"ALTER TABLE patient_admissions ADD COLUMN {col_def[0]} {col_def[1]}")
+        except Exception:
+            pass
+
+    # --- 2c. HL7 FHIR Resource Mappings & Persistent Sync Queue ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS fhir_resource_mappings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource_type TEXT NOT NULL,
+        fhir_id TEXT NOT NULL,
+        local_id TEXT NOT NULL,
+        department TEXT,
+        fhir_version TEXT NOT NULL DEFAULT 'R4',
+        last_origin TEXT NOT NULL DEFAULT 'LOCAL',
+        payload_hash TEXT,
+        sync_status TEXT NOT NULL DEFAULT 'SYNCED',
+        attempt_count INTEGER NOT NULL DEFAULT 1,
+        last_attempt_at TEXT,
+        last_synced_at TEXT,
+        next_retry_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (resource_type, fhir_id)
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_fhir_mapping_local
+    ON fhir_resource_mappings (resource_type, local_id);
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS fhir_sync_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        queue_id TEXT UNIQUE NOT NULL,
+        local_record_id TEXT NOT NULL,
+        fhir_resource_id TEXT,
+        resource_type TEXT NOT NULL,
+        operation_type TEXT NOT NULL,
+        sync_direction TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'LOCAL',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        max_retries INTEGER NOT NULL DEFAULT 3,
+        last_attempt_at TEXT,
+        last_synced_at TEXT,
+        next_retry_at TEXT,
+        last_error TEXT,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_fhir_queue_status
+    ON fhir_sync_queue (status, next_retry_at);
     """)
 
     # Seed initial active admissions if empty
     cursor.execute("SELECT COUNT(*) FROM patient_admissions")
     if cursor.fetchone()[0] == 0:
-        now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        now_ts = utc_now_str()
         initial_admissions = [
             ("ADM-20261015-001", "PAT-10842", "Arjun Mehra", 54, "Male", "Medicine", "Emergency", "Admitted", "MED-B12", "2026-10-15 06:30:00", None, "admit_officer", None, "Acute exacerbation of COPD with respiratory distress", now_ts),
             ("ADM-20261015-002", "PAT-10843", "Sunita Verma", 42, "Female", "Surgery", "Elective", "Admitted", "SUR-B08", "2026-10-15 07:15:00", None, "admit_officer", None, "Post-op laparoscopic cholecystectomy monitoring", now_ts),
@@ -514,7 +596,7 @@ def init_db():
 
     cursor.execute("SELECT COUNT(*) FROM hospital_data_sync")
     if cursor.fetchone()[0] == 0:
-        now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        now_ts = utc_now_str()
         cursor.execute("INSERT INTO hospital_data_sync (entity_type, version, last_updated_at, updated_by) VALUES (?, ?, ?, ?)",
                        ("admissions", 1, now_ts, "system"))
         cursor.execute("INSERT INTO hospital_data_sync (entity_type, version, last_updated_at, updated_by) VALUES (?, ?, ?, ?)",
@@ -540,6 +622,18 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox (status);")
 
+    # --- 4b. Workforce Scheduling Policies (versioned, separate from staff records) ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS workforce_scheduling_policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        policy_json TEXT NOT NULL
+    )
+    """)
+
     # --- 5. Department Resources Table (authoritative capacity baseline) ---
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS department_resources (
@@ -563,7 +657,7 @@ def init_db():
         if dept_csv.exists():
             import pandas as pd
             df_d = pd.read_csv(dept_csv)
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             for _, r in df_d.iterrows():
                 cursor.execute("""
                     INSERT INTO department_resources (
@@ -857,7 +951,7 @@ def record_sync_outbox(
     """Records an operational event in the sync outbox journal."""
     import uuid
     event_id = f"EVT-{uuid.uuid4().hex[:12].upper()}"
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = utc_now_str()
     payload_str = json.dumps(payload, default=str)
     try:
         conn = get_sqlite_connection()
@@ -906,7 +1000,7 @@ def sync_pending_outbox():
     from sqlalchemy import text
     synced = 0
     failed = 0
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = utc_now_str()
 
     conn_sqlite = get_sqlite_connection()
     c_sql = conn_sqlite.cursor()
@@ -1092,7 +1186,6 @@ def backup_database(backup_path=None, actor_user=None):
             raise ValueError("Backup path must refer to a file, not a directory.")
     else:
         target = DB_DIR / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
-
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_target = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
 
@@ -1287,3 +1380,141 @@ def restore_database(backup_path, actor_user=None):
         details=f"Database restored from verified backup '{p.name}'",
     )
     return True
+
+
+def _ensure_workforce_policy_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS workforce_scheduling_policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        policy_json TEXT NOT NULL
+    )
+    """)
+
+
+def save_workforce_policy(policy_dict: dict, updated_by: str = "Admin", db_path=None) -> int:
+    """Persists a new versioned workforce scheduling policy and marks it active."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute("SELECT COALESCE(MAX(version), 0) FROM workforce_scheduling_policies")
+    next_ver = int(cur.fetchone()[0]) + 1
+    now_str = f"{utc_now_str()} UTC"
+    cur.execute("UPDATE workforce_scheduling_policies SET is_active = 0 WHERE is_active = 1")
+    cur.execute(
+        """
+        INSERT INTO workforce_scheduling_policies (version, updated_at, updated_by, is_active, policy_json)
+        VALUES (?, ?, ?, 1, ?)
+        """,
+        (next_ver, now_str, str(updated_by), json.dumps(policy_dict)),
+    )
+    conn.commit()
+    conn.close()
+    return next_ver
+
+
+def get_active_workforce_policy(db_path=None):
+    """Returns the currently active persisted workforce scheduling policy, or None."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version, updated_at, updated_by, policy_json
+        FROM workforce_scheduling_policies
+        WHERE is_active = 1
+        ORDER BY version DESC
+        LIMIT 1
+        """
+    )
+    row = cur.fetchone()
+    conn.close()
+    if row is None:
+        return None
+    payload = json.loads(row["policy_json"])
+    payload["_meta"] = {
+        "version": int(row["version"]),
+        "updated_at": row["updated_at"],
+        "updated_by": row["updated_by"],
+    }
+    return payload
+
+
+def get_workforce_policy_history(limit: int = 20, db_path=None) -> list:
+    """Returns recent saved workforce policy versions for auditability."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version, updated_at, updated_by, is_active, policy_json
+        FROM workforce_scheduling_policies
+        ORDER BY version DESC
+        LIMIT ?
+        """,
+        (int(limit),),
+    )
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def set_user_preference(pref_key: str, pref_value: str, db_path=None) -> None:
+    """Persists a lightweight UI preference (e.g. ui_language) in SQLite."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        now_str = f"{utc_now_str()} UTC"
+        conn.execute(
+            """
+            INSERT INTO user_preferences (pref_key, pref_value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(pref_key) DO UPDATE SET pref_value = excluded.pref_value, updated_at = excluded.updated_at
+            """,
+            (str(pref_key), str(pref_value), now_str),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def get_user_preference(pref_key: str, default: str = "", db_path=None) -> str:
+    """Retrieves a persisted UI preference from SQLite, returning `default` if absent."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        cur = conn.cursor()
+        cur.execute("SELECT pref_value FROM user_preferences WHERE pref_key = ?", (str(pref_key),))
+        row = cur.fetchone()
+        conn.close()
+        return str(row[0]) if row else default
+    except Exception:
+        return default
