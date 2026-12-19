@@ -176,34 +176,55 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_shift_name = escape_html(shift["name"])
     safe_search_txt = escape_html(t("search_placeholder"))
 
-    sorted_alerts = get_sorted_hospital_alerts()
-    total_alerts = len(sorted_alerts)
+    from services.alert_manager import AlertManager, localize_alert
+    from services.alert_classifier import SEVERITY_CRITICAL, SEVERITY_INFO, SEVERITY_SUCCESS, SEVERITY_WARNING
+
+    active_user_role = None
+    try:
+        auth_u = st.session_state.get("authenticated_user")
+        if isinstance(auth_u, dict):
+            active_user_role = auth_u.get("role")
+    except Exception:
+        pass
+
+    alert_mgr = AlertManager()
+    try:
+        if not st.session_state.get("_r52_alerts_synced"):
+            alert_mgr.sync_live_hospital_alerts()
+            st.session_state["_r52_alerts_synced"] = True
+    except Exception:
+        pass
+
+    sorted_alerts = alert_mgr.get_active_alerts(user_role=active_user_role, limit=15)
+    total_alerts = sum(1 for a in sorted_alerts if not a.get("is_read"))
     high_priority_count = sum(
-        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
+        1 for a in sorted_alerts if str(a.get("severity", "")).upper() == SEVERITY_CRITICAL
     )
 
     alert_items_html = []
     for alert in sorted_alerts:
-        sev_raw = str(alert.get("severity", "Info")).strip()
-        sev_lower = sev_raw.lower()
-        if sev_lower in ("critical", "high"):
-            sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
-        elif sev_lower == "medium":
-            sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
+        sev_raw = str(alert.get("severity", SEVERITY_INFO)).upper()
+        if sev_raw == SEVERITY_CRITICAL:
+            sev_bg, sev_fg, sev_border, sev_icon = "#FEE2E2", "#DC2626", "#FECACA", "🚨"
+        elif sev_raw == SEVERITY_WARNING:
+            sev_bg, sev_fg, sev_border, sev_icon = "#FEF3C7", "#D97706", "#FDE68A", "⚠️"
+        elif sev_raw == SEVERITY_SUCCESS:
+            sev_bg, sev_fg, sev_border, sev_icon = "#D1FAE5", "#059669", "#A7F3D0", "✅"
         else:
-            sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
+            sev_bg, sev_fg, sev_border, sev_icon = "#EFF6FF", "#2563EB", "#BFDBFE", "ℹ️"
 
-        meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
+        loc_title, loc_desc, loc_sev, loc_cat = localize_alert(alert)
+        meta_parts = [p for p in (loc_cat, alert.get("source_module")) if p]
         meta_text = " · ".join(escape_html(p) for p in meta_parts)
 
         alert_items_html.append(f"""
         <div class="vo-notif-item">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
-                <span style="font-weight:700; font-size:0.78rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
-                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.65rem; font-weight:700; padding:0.08rem 0.42rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
+                <span style="font-weight:700; font-size:0.78rem; color:#0F172A;">{sev_icon} {escape_html(loc_title)}</span>
+                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.65rem; font-weight:700; padding:0.08rem 0.42rem; border-radius:999px; white-space:nowrap;">{escape_html(loc_sev)}</span>
             </div>
             {f'<div style="font-size:0.7rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
-            <div style="font-size:0.72rem; color:#64748B; line-height:1.35;">{escape_html(alert.get('desc', ''))}</div>
+            <div style="font-size:0.72rem; color:#64748B; line-height:1.35;">{escape_html(loc_desc)}</div>
         </div>
         """)
 
@@ -329,6 +350,11 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
         </div>
     </div>
     """)
+    try:
+        from ui.alert_audio_panel import render_audio_bridge
+        render_audio_bridge(sorted_alerts)
+    except Exception:
+        pass
 
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """

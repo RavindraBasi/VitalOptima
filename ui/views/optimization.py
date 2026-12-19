@@ -33,6 +33,15 @@ def show_optimization():
     with tab_beds:
         optimizer = ResourceOptimizer()
         recommendations, opt_res = optimizer.generate_recommendations()
+        try:
+            from services.alert_manager import AlertManager
+            AlertManager().record_optimization_result({
+                "status": opt_res.get("status", "Optimal"),
+                "unmet_demand": sum((opt_res.get("unmet_demand") or {}).values()),
+                "total_reallocated": opt_res.get("total_allocated", 0),
+            })
+        except Exception:
+            pass
 
         # Solver metrics banner
         m1, m2, m3, m4 = st.columns(4)

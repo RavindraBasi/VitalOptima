@@ -1088,3 +1088,201 @@ def get_user_preference(pref_key: str, default: str = "", db_path=None) -> str:
         return str(row[0]) if row else default
     except Exception:
         return default
+
+
+# =============================================================================
+# R5.2 STAGE 1: CENTRALIZED ALERT EVENTS PERSISTENCE
+# =============================================================================
+
+def _open_alert_conn(db_path=None):
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS alert_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        alert_id TEXT UNIQUE NOT NULL,
+        fingerprint TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        title_key TEXT NOT NULL,
+        description_key TEXT NOT NULL,
+        params_json TEXT NOT NULL,
+        fallback_title TEXT NOT NULL,
+        fallback_desc TEXT NOT NULL,
+        source_module TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        user_scope TEXT NOT NULL DEFAULT 'ALL',
+        timestamp TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        is_dismissed INTEGER NOT NULL DEFAULT 0,
+        is_resolved INTEGER NOT NULL DEFAULT 0,
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+    )
+    """)
+    conn.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_events_active_fp
+    ON alert_events(fingerprint) WHERE is_resolved = 0
+    """)
+    return conn
+
+
+def upsert_alert_event(event: dict, db_path=None) -> tuple[bool, str]:
+    """
+    Persists a classified alert event using deterministic fingerprint deduplication.
+    If an active (unresolved) alert with the same fingerprint exists, no duplicate is created
+    and unread state is preserved. If a prior occurrence was resolved, a new occurrence is created.
+    Returns: (created_new, alert_id)
+    """
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT alert_id FROM alert_events WHERE fingerprint = ? AND is_resolved = 0 ORDER BY id DESC LIMIT 1",
+            (str(event["fingerprint"]),),
+        )
+        existing = cur.fetchone()
+        if existing:
+            return False, str(existing["alert_id"])
+
+        cur.execute(
+            """
+            INSERT INTO alert_events (
+                alert_id, fingerprint, category, severity,
+                title_key, description_key, params_json,
+                fallback_title, fallback_desc, source_module,
+                resource, user_scope, timestamp,
+                is_read, is_dismissed, is_resolved, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(event["alert_id"]),
+                str(event["fingerprint"]),
+                str(event["category"]),
+                str(event["severity"]),
+                str(event["title_key"]),
+                str(event["description_key"]),
+                json.dumps(event.get("params") or {}, default=str),
+                str(event.get("fallback_title", "")),
+                str(event.get("fallback_desc", "")),
+                str(event.get("source_module", "")),
+                str(event.get("resource", "")),
+                str(event.get("user_scope", "ALL")),
+                str(event["timestamp"]),
+                1 if event.get("is_read") else 0,
+                1 if event.get("is_dismissed") else 0,
+                1 if event.get("is_resolved") else 0,
+                json.dumps(event.get("metadata") or {}, default=str),
+            ),
+        )
+        conn.commit()
+        return True, str(event["alert_id"])
+    finally:
+        conn.close()
+
+
+def get_alert_events(
+    include_dismissed: bool = False,
+    include_resolved: bool = False,
+    user_role: str | None = None,
+    limit: int = 100,
+    db_path=None,
+) -> list[dict]:
+    """Fetches persisted alert events filtered by dismissal, resolution, and role scope."""
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        clauses = []
+        if not include_dismissed:
+            clauses.append("is_dismissed = 0")
+        if not include_resolved:
+            clauses.append("is_resolved = 0")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT * FROM alert_events {where_sql} ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        )
+        rows = cur.fetchall()
+        role_upper = str(user_role or "ADMIN").upper()
+        results = []
+        for r in rows:
+            scope = str(r["user_scope"] or "ALL").upper()
+            if scope != "ALL" and role_upper != "ADMIN" and scope != role_upper:
+                continue
+            results.append({
+                "alert_id": r["alert_id"],
+                "fingerprint": r["fingerprint"],
+                "category": r["category"],
+                "severity": r["severity"],
+                "title_key": r["title_key"],
+                "description_key": r["description_key"],
+                "params": json.loads(r["params_json"] or "{}"),
+                "fallback_title": r["fallback_title"],
+                "fallback_desc": r["fallback_desc"],
+                "source_module": r["source_module"],
+                "resource": r["resource"],
+                "user_scope": scope,
+                "timestamp": r["timestamp"],
+                "is_read": bool(r["is_read"]),
+                "is_dismissed": bool(r["is_dismissed"]),
+                "is_resolved": bool(r["is_resolved"]),
+                "metadata": json.loads(r["metadata_json"] or "{}"),
+            })
+        return results
+    finally:
+        conn.close()
+
+
+def mark_alert_read(alert_id: str, is_read: bool = True, db_path=None) -> None:
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        conn.execute(
+            "UPDATE alert_events SET is_read = ? WHERE alert_id = ?",
+            (1 if is_read else 0, str(alert_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_all_alerts_read(user_role: str | None = None, db_path=None) -> None:
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        role_upper = str(user_role or "ADMIN").upper()
+        if role_upper == "ADMIN":
+            conn.execute("UPDATE alert_events SET is_read = 1 WHERE is_resolved = 0")
+        else:
+            conn.execute(
+                "UPDATE alert_events SET is_read = 1 WHERE is_resolved = 0 AND user_scope IN ('ALL', ?)",
+                (role_upper,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def dismiss_alert_event(alert_id: str, db_path=None) -> None:
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        conn.execute(
+            "UPDATE alert_events SET is_dismissed = 1, is_read = 1 WHERE alert_id = ?",
+            (str(alert_id),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def resolve_alert_by_fingerprint(fingerprint: str, db_path=None) -> None:
+    conn = _open_alert_conn(db_path=db_path)
+    try:
+        conn.execute(
+            "UPDATE alert_events SET is_resolved = 1 WHERE fingerprint = ? AND is_resolved = 0",
+            (str(fingerprint),),
+        )
+        conn.commit()
+    finally:
+        conn.close()

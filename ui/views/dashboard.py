@@ -157,7 +157,9 @@ def render_interactive_active_alerts():
 
         with hdr2:
             if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
-                show_all_alerts_dialog()
+                from ui.alert_center import show_alert_center_dialog
+                u = get_current_user()
+                show_alert_center_dialog(user_role=u.get("role") if u else "ADMIN")
 
         st.html(f"""
         <div style="display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.15rem;">
@@ -497,6 +499,9 @@ def show_dashboard():
         title=greeting_title,
         subtitle=greeting_subtitle
     )
+
+    from ui.alert_center import render_critical_alert_banner
+    render_critical_alert_banner(user_role=user.get("role") if user else "ADMIN")
 
     # 3. Live KPI Cards
     render_live_dashboard_kpis()

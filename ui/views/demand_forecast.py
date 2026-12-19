@@ -119,6 +119,17 @@ def _render_operational_forecast():
         peak_val = fc_metrics["peak_value"]
         peak_text = f"{peak_val} / {capacity_val} {capacity_unit}"
         peak_time = fc_metrics["peak_hour"]
+        try:
+            from services.alert_manager import AlertManager
+            AlertManager().record_forecast_event(
+                peak_arrivals=float(peak_val),
+                baseline_avg_arrivals=float(df_24["Historical_Demand"].mean()),
+                peak_hour=str(peak_time),
+                completed=True,
+                source_module="Demand Forecasting",
+            )
+        except Exception:
+            pass
         y_axis_title = "Hourly Emergency Arrivals"
         y_range = [0, max(120, int(peak_val * 1.2))]
 

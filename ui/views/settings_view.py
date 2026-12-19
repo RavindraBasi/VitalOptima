@@ -80,6 +80,125 @@ def show_settings_view():
         if st.session_state.pop("lang_saved_notice", None):
             st.success(t("set_lang_saved_ok"))
 
+    # Dedicated Notification & Audio Preferences Card (R5.2 Stage 2)
+    from services.alert_audio import get_audio_preferences, save_audio_preferences
+    audio_prefs = get_audio_preferences()
+    with st.container(border=True):
+        st.markdown(f"""
+        <div style="margin-bottom: 0.45rem;">
+            <div style="font-size: 1.05rem; font-weight: 700; color: #0F172A;">🔔 {t('audio_prefs_hdr')}</div>
+            <div style="font-size: 0.82rem; color: #64748B;">{t('audio_prefs_desc')}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        a_col1, a_col2, a_col3 = st.columns(3)
+        with a_col1:
+            snd_on = st.checkbox(t("audio_sound_enable"), value=audio_prefs["sound_enabled"], key="set_audio_sound_chk")
+        with a_col2:
+            voc_on = st.checkbox(t("audio_voice_enable"), value=audio_prefs["voice_enabled"], key="set_audio_voice_chk")
+        with a_col3:
+            mut_on = st.checkbox(t("audio_temp_mute"), value=audio_prefs["muted"], key="set_audio_mute_chk")
+
+        v_col, b1_col, b1w_col, b2_col, b3_col = st.columns([1.9, 1.15, 1.15, 1.0, 1.2], vertical_alignment="center")
+        with v_col:
+            vol_val = st.slider(t("audio_volume_lbl"), min_value=0.1, max_value=1.0, value=float(audio_prefs["volume"]), step=0.05, key="set_audio_vol_slider")
+        with b1_col:
+            if st.button(t("audio_test_critical_btn"), key="btn_test_audio_sound", width="stretch"):
+                st.session_state["_audio_user_unlocked"] = True
+                st.session_state["_audio_pending_action"] = "test_sound_critical"
+                st.rerun()
+        with b1w_col:
+            if st.button(t("audio_test_warning_btn"), key="btn_test_audio_warning", width="stretch"):
+                st.session_state["_audio_user_unlocked"] = True
+                st.session_state["_audio_pending_action"] = "test_sound_warning"
+                st.rerun()
+        with b2_col:
+            if st.button(t("audio_test_voice_btn"), key="btn_test_audio_voice", width="stretch"):
+                st.session_state["_audio_user_unlocked"] = True
+                st.session_state["_audio_pending_action"] = "test_voice"
+                st.rerun()
+        with b3_col:
+            if st.button(t("audio_save_btn"), type="primary", key="btn_save_audio_prefs", width="stretch"):
+                save_audio_preferences(snd_on, voc_on, mut_on, vol_val)
+                st.session_state["_audio_saved_notice"] = True
+                st.rerun()
+        if st.session_state.pop("_audio_saved_notice", None):
+            st.success(t("audio_saved_ok"))
+        st.html("<div id='vo-voice-status-banner' role='status' aria-live='polite' style='margin-top:0.45rem; font-size:0.8rem;'></div>")
+        if get_current_language() == "te":
+            from services.telugu_tts import get_telugu_tts_status, install_telugu_model
+            te_tts = get_telugu_tts_status()
+            if not te_tts["available"]:
+                if st.button(t("audio_install_te_btn"), key="btn_install_telugu_tts"):
+                    with st.spinner(t("audio_installing_model")):
+                        res_tts = install_telugu_model()
+                    if res_tts["available"]:
+                        st.success(t("audio_te_local_ready", model=res_tts["model_name"]))
+                        st.rerun()
+                    else:
+                        st.error(res_tts.get("last_error") or t("audio_install_failed"))
+
+        st.markdown("<hr style='margin:0.85rem 0; border:none; border-top:1px solid #E2E8F0;'/>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size:0.95rem; font-weight:700; color:#0F172A;'>🧪 {t('test_panel_hdr')}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size:0.8rem; color:#64748B; margin-bottom:0.5rem;'>{t('test_panel_desc')}</div>", unsafe_allow_html=True)
+
+        from services.alert_audio import build_test_alert_event, get_speech_locale
+        from services.telugu_tts import get_telugu_tts_status
+
+        lang_opts = [("en", "English"), ("te", "తెలుగు"), ("hi", "हिन्दी")]
+        tp_c1, tp_c2 = st.columns([1.4, 2.2], vertical_alignment="center")
+        with tp_c1:
+            test_lang = st.selectbox(
+                t("test_panel_lang_lbl"),
+                options=[x[0] for x in lang_opts],
+                format_func=lambda c: dict(lang_opts).get(c, c),
+                key="test_panel_lang_sel",
+            )
+        with tp_c2:
+            exp_loc = get_speech_locale(test_lang)
+            te_ready = get_telugu_tts_status()["available"]
+            if test_lang == "te":
+                exp_prov = f"{t('audio_diag_native_provider')} (Edge) / {t('audio_diag_local_provider')} (Chrome: {'READY' if te_ready else 'NOT INSTALLED'})"
+            else:
+                exp_prov = f"{t('audio_diag_native_provider')} ({exp_loc})"
+            st.caption(f"**{t('test_panel_provider_lbl')}:** `{exp_loc}` — {exp_prov}")
+
+        tb1, tb2, tb3, tb4 = st.columns(4)
+        with tb1:
+            if st.button(t("test_panel_trigger_warn"), key="btn_trigger_test_warn", width="stretch"):
+                seq = int(st.session_state.get("_vo_test_seq", 0)) + 1
+                st.session_state["_vo_test_seq"] = seq
+                ev_dict = build_test_alert_event("WARNING", test_lang, seq=seq)
+                st.session_state.setdefault("_vo_test_alerts", []).insert(0, ev_dict)
+                st.session_state["_audio_user_unlocked"] = True
+                st.session_state["_vo_last_test_notice"] = ("WARNING", test_lang, ev_dict["alert_id"])
+                st.rerun()
+        with tb2:
+            if st.button(t("test_panel_trigger_crit"), key="btn_trigger_test_crit", type="primary", width="stretch"):
+                seq = int(st.session_state.get("_vo_test_seq", 0)) + 1
+                st.session_state["_vo_test_seq"] = seq
+                ev_dict = build_test_alert_event("CRITICAL", test_lang, seq=seq)
+                st.session_state.setdefault("_vo_test_alerts", []).insert(0, ev_dict)
+                st.session_state["_audio_user_unlocked"] = True
+                st.session_state["_vo_last_test_notice"] = ("CRITICAL", test_lang, ev_dict["alert_id"])
+                st.rerun()
+        with tb3:
+            if st.button(t("test_panel_stop_btn"), key="btn_stop_test_audio", width="stretch"):
+                st.session_state["_audio_pending_action"] = "stop_all_audio"
+                st.rerun()
+        with tb4:
+            if st.button(t("test_panel_clear_btn"), key="btn_clear_test_alerts", width="stretch"):
+                st.session_state["_vo_test_alerts"] = []
+                st.session_state["_vo_test_cleared_notice"] = True
+                st.rerun()
+
+        if st.session_state.pop("_vo_test_cleared_notice", None):
+            st.success(t("test_panel_cleared_ok"))
+        last_notice = st.session_state.pop("_vo_last_test_notice", None)
+        if last_notice:
+            l_sev, l_lang, l_id = last_notice
+            st.info(f"{t('test_panel_triggered', severity=l_sev, lang=l_lang)} (`{l_id}`)")
+        st.html("<div id='vo-test-pipeline-status' role='status' aria-live='polite' style='margin-top:0.35rem;'></div>")
+
     st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
 
     users_list = get_all_users()
