@@ -62,6 +62,7 @@ from services.auth_service import (  # noqa: E402
     validate_server_session,
 )
 from services.bed_board_service import get_bed_board_data  # noqa: E402
+from ui.navigation import ADMISSION_REGISTER_PAGE  # noqa: E402
 
 
 def _run_guarded_views_app():
@@ -334,7 +335,7 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
         at.session_state["current_page"] = "Settings"
         at.run()
         self.assertFalse(at.exception)
-        self.assertEqual(at.session_state["current_page"], "Admission Workspace")
+        self.assertEqual(at.session_state["current_page"], ADMISSION_REGISTER_PAGE)
 
     def test_10_restricted_tables_blocked_in_postgres_explorer_sql(self):
         """Sensitive auth, admission, and audit tables cannot be queried via Explorer helpers."""

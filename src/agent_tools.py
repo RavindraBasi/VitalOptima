@@ -125,15 +125,16 @@ def check_inventory_alerts(only_stockouts: bool = False) -> Dict[str, Any]:
 def run_demand_what_if(
     surge_multiplier: float = 1.25,
     surge_days: int = 3,
-    icu_beds_lost: int = 0
+    icu_beds_lost: int = 0,
+    department: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Simulate hospital bed occupancy impact under hypothetical demand spikes or ICU bed losses."""
+    """Simulate hospital or department bed occupancy impact under hypothetical demand changes or bed losses."""
     # Strict parameter bounds
-    surge_multiplier = max(0.5, min(float(surge_multiplier), 3.0))
+    surge_multiplier = max(0.3, min(float(surge_multiplier), 3.0))
     surge_days = max(1, min(int(surge_days), 7))
     icu_beds_lost = max(0, min(int(icu_beds_lost), 25))
 
-    return run_deterministic_what_if(surge_multiplier, surge_days, icu_beds_lost)
+    return run_deterministic_what_if(surge_multiplier, surge_days, icu_beds_lost, department=department)
 
 
 # =========================================================================
@@ -232,9 +233,10 @@ TOOL_DEFINITIONS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "surge_multiplier": {"type": "number", "description": "Emergency arrivals multiplier (e.g. 1.25 for +25%)", "default": 1.25},
+                    "surge_multiplier": {"type": "number", "description": "Demand multiplier (e.g. 1.30 for +30%, 0.80 for -20%)", "default": 1.25},
                     "surge_days": {"type": "integer", "description": "Number of days the surge lasts (1-7)", "default": 3},
-                    "icu_beds_lost": {"type": "integer", "description": "Number of ICU beds offline", "default": 0}
+                    "icu_beds_lost": {"type": "integer", "description": "Number of beds offline", "default": 0},
+                    "department": {"type": "string", "description": "Optional specific department (e.g. 'Medical ICU', 'Surgical ICU', 'ICU', 'Medicine', 'Surgery', 'Orthopedics', 'Pediatrics', 'Obstetrics', 'ED Adult', 'Emergency'). Omit for hospital-wide simulation."}
                 }
             }
         }

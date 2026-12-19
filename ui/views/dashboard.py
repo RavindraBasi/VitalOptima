@@ -156,6 +156,7 @@ def render_interactive_active_alerts():
 
         with hdr2:
             if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
+                from services.auth_service import get_current_user
                 from ui.alert_center import show_alert_center_dialog
                 u = get_current_user()
                 show_alert_center_dialog(user_role=u.get("role") if u else "ADMIN")

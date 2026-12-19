@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import sys
@@ -153,11 +154,14 @@ def test_interpolation_placeholders_match_across_languages():
 
 
 def test_remaining_five_screens_keys_and_imports():
-    import ui.views.admission_workspace
-    import ui.views.login_view
-    import ui.views.postgres_explorer
-    import ui.views.settings_view
-    import ui.views.simulator
+    for mod in (
+        "ui.views.admission_workspace",
+        "ui.views.login_view",
+        "ui.views.postgres_explorer",
+        "ui.views.settings_view",
+        "ui.views.simulator",
+    ):
+        assert importlib.import_module(mod) is not None
 
     sample_keys = [
         "login_signin_btn",
@@ -235,13 +239,12 @@ def test_header_and_login_selectors_removed_and_settings_selector_works():
     assert all(s.key not in ("login_language_selector", "global_language_selector") for s in at_login.selectbox)
 
     # 2. Dashboard top navigation has NO language selector
+    from services.auth_service import authenticate_user
+    verified_admin = authenticate_user("admin", "Admin@Vital2026!")
+    assert verified_admin is not None
+
     at_dash = AppTest.from_file(app_path, default_timeout=30)
-    at_dash.session_state["authenticated_user"] = {
-        "username": "admin",
-        "full_name": "Dr. Admin",
-        "role": "ADMIN",
-        "must_change_password": False,
-    }
+    at_dash.session_state["authenticated_user"] = verified_admin
     at_dash.session_state["current_page"] = "Dashboard"
     at_dash.run()
     assert not at_dash.exception
@@ -249,13 +252,7 @@ def test_header_and_login_selectors_removed_and_settings_selector_works():
 
     # 3. Settings screen renders Language & Regional Preferences and switches en -> te -> hi
     at_set = AppTest.from_file(app_path, default_timeout=30)
-    at_set.run()
-    if any(b.key == "btn_get_started" for b in at_set.button):
-        at_set.button(key="btn_get_started").click()
-        at_set.run()
-    if any(b.key == "quick_admin_btn" for b in at_set.button):
-        at_set.button(key="quick_admin_btn").click()
-        at_set.run()
+    at_set.session_state["authenticated_user"] = verified_admin
     at_set.session_state["current_page"] = "Settings"
     at_set.session_state["language"] = "en"
     at_set.session_state["_lang_loaded_from_db"] = True

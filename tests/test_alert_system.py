@@ -6,7 +6,6 @@ import os
 import re
 import sys
 import tempfile
-from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -21,7 +20,6 @@ from services.alert_classifier import (
     classify_capacity_risk,
     classify_forecast_event,
     classify_inventory_stock,
-    classify_optimization_result,
     classify_rostering_result,
     classify_staffing_gap,
 )
@@ -162,17 +160,15 @@ def test_live_sync_and_localization_without_duplicates():
 
 
 def test_dashboard_renders_alert_center_and_survives_reruns():
+    from services.auth_service import authenticate_user
     from streamlit.testing.v1 import AppTest
+
+    verified_admin = authenticate_user("admin", "Admin@Vital2026!")
+    assert verified_admin is not None
 
     app_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app.py"))
     at = AppTest.from_file(app_path, default_timeout=35)
-    at.run()
-    if any(b.key == "btn_get_started" for b in at.button):
-        at.button(key="btn_get_started").click()
-        at.run()
-    if any(b.key == "quick_admin_btn" for b in at.button):
-        at.button(key="quick_admin_btn").click()
-        at.run()
+    at.session_state["authenticated_user"] = verified_admin
     at.session_state["current_page"] = "Dashboard"
     at.run()
     assert not at.exception

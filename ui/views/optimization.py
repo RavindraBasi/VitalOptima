@@ -5,13 +5,16 @@ Mixed-Integer Linear Programming recommendations with Human-in-the-Loop decision
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import enforce_view_permission, format_safe_ui_error, get_user_display_context, render_footer, render_top_nav
 from ui.views.r2_rostering_panel import render_r2_rostering_panel
 from models.optimizer import ResourceOptimizer
 from db.database import log_decision
 from localization import t
 
 def show_optimization():
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -79,14 +82,18 @@ def show_optimization():
 
                 with btn_col1:
                     if st.button(t("accept_btn"), key=f"acc_{rec['id']}", width="stretch"):
-                        log_decision(
-                            category=rec["category"],
-                            recommendation=rec["title"],
-                            decision="Accepted",
-                            administrator=f"{u_name} ({u_initials})",
-                            rationale="Approved as formulated by OR-Tools."
-                        )
-                        st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        try:
+                            log_decision(
+                                category=rec["category"],
+                                recommendation=rec["title"],
+                                decision="Accepted",
+                                administrator=f"{u_name} ({u_initials})",
+                                rationale="Approved as formulated by OR-Tools.",
+                                actor_user=user,
+                            )
+                            st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        except Exception as exc:
+                            st.error(format_safe_ui_error(exc))
 
                 with btn_col2:
                     modify_clicked = st.button(t("modify_btn"), key=f"mod_btn_{rec['id']}", width="stretch")
@@ -128,5 +135,60 @@ def show_optimization():
         st.markdown(f"### {t('milp_matrix_title')}")
         df_alloc = pd.DataFrame(opt_res["allocations"])
         st.dataframe(df_alloc, width="stretch", hide_index=True)
+
+        st.markdown("---")
+        with st.expander("🎯 Two-Stage Stochastic & Tail-Risk (CVaR) Surge Hedging", expanded=False):
+            from models.scenario_optimizer import ScenarioGenerator, StochasticResourceOptimizer
+
+            cvar_w = st.slider(
+                "Tail-Risk Aversion Weight (CVaR α=80%)",
+                min_value=0.0,
+                max_value=1.0,
+                value=0.35,
+                step=0.05,
+                key="opt_cvar_weight",
+            )
+            base_demands = {
+                "General_Medical": 25,
+                "Emergency_Trauma": 12,
+                "ICU_Critical": 5,
+                "Surgery_PostOp": 8,
+                "Pediatric": 6,
+            }
+            live_caps = opt_res.get("capacities") or {
+                "Internal Medicine": 22,
+                "Emergency": 15,
+                "ICU": 6,
+                "Surgery": 12,
+                "Pediatrics": 10,
+            }
+            scenarios = ScenarioGenerator.generate_scenarios_from_forecast(base_demands, conformal_halfwidth=24.0)
+            stoch_res = StochasticResourceOptimizer().optimize_stochastic(
+                scenarios=scenarios,
+                available_capacities=live_caps,
+                total_regular_nurses=28,
+                cvar_weight=float(cvar_w),
+            )
+            if stoch_res.get("status") in ("Optimal", "Feasible"):
+                em = stoch_res["expected_metrics"]
+                fs = stoch_res["first_stage_decisions"]
+                sc1, sc2, sc3, sc4 = st.columns(4)
+                sc1.metric("Committed Base Nurses", f"{fs['total_committed_nurses']} / {fs['regular_nurse_budget']}")
+                sc2.metric("Expected Unmet Demand", f"{em['expected_unmet_demand']}")
+                sc3.metric("Worst-Scenario Unmet", f"{em['worst_scenario_unmet']}")
+                sc4.metric("CVaR Recourse Cost", f"${em['cvar_recourse_cost']:,.0f}")
+
+                sc_rows = [
+                    {
+                        "Scenario": s["scenario_name"],
+                        "Probability": f"{s['probability'] * 100:.0f}%",
+                        "Total Demand": s["total_demand"],
+                        "Allocated": s["allocated"],
+                        "Unmet": s["unmet_count"],
+                        "Supplemental Nurses": s["total_supplemental_nurses"],
+                    }
+                    for s in stoch_res["scenarios_evaluated"]
+                ]
+                st.dataframe(pd.DataFrame(sc_rows), width="stretch", hide_index=True)
 
     render_footer()

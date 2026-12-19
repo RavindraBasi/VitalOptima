@@ -9,7 +9,14 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer, escape_html, get_user_display_context
+from ui.components import (
+    enforce_view_permission,
+    escape_html,
+    format_safe_ui_error,
+    get_user_display_context,
+    render_footer,
+    render_top_nav,
+)
 from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
@@ -24,6 +31,9 @@ from models.scenario_optimizer import (
 
 
 def show_simulator():
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -119,34 +129,62 @@ def show_simulator():
                 if st.button(label, key=f"sim_chip_{i}", width="stretch"):
                     clicked_sim_query = q_text
 
-        # Search bar form (atomic submission eliminates first-click blur race condition)
-        with st.form("form_sim_nlp", clear_on_submit=True):
-            input_col, btn_col, clr_col = st.columns([4, 1.4, 0.9])
+        from localization import get_current_language
+        from ui.voice_input import render_voice_query_widget
+
+        if st.session_state.pop("sim_nlp_clear_flag", False):
+            st.session_state["sim_nlp_text_input"] = ""
+
+        # Search bar & voice input (voice icon aligned directly above Clear)
+        with st.container(border=True):
+            input_col, voice_col = st.columns([4.6, 0.8], gap="small")
             with input_col:
                 query_input = st.text_input(
                     "Enter your hypothetical emergency inquiry:",
-                    value="",
                     placeholder="e.g. What happens if there is an 80% patient surge from a mass casualty incident?",
                     label_visibility="collapsed",
-                    key="sim_nlp_text_input"
+                    key="sim_nlp_text_input",
                 )
+            with voice_col:
+                voice_sim_query = render_voice_query_widget(
+                    key_prefix="simulator",
+                    language=get_current_language(),
+                )
+
+            btn_col, _, clr_col = st.columns([1.4, 3.2, 0.8], gap="small")
             with btn_col:
-                run_nlp = st.form_submit_button(t("sim_run_btn"), type="primary", width="stretch")
+                run_nlp = st.button(
+                    t("sim_run_btn"),
+                    key="btn_run_sim_nlp",
+                    type="primary",
+                    width="stretch",
+                )
             with clr_col:
-                clear_nlp = st.form_submit_button(t("sim_clear_btn"), width="stretch")
+                clear_nlp = st.button(
+                    t("sim_clear_btn"),
+                    key="btn_clear_sim_nlp",
+                    width="stretch",
+                )
+
+        if st.session_state.get("simulator_voice_msg"):
+            st.warning(st.session_state.pop("simulator_voice_msg"))
 
         if clear_nlp:
             st.session_state["sim_nlp_history"] = []
             st.session_state["sim_active_query"] = None
+            st.session_state["sim_nlp_clear_flag"] = True
             st.rerun()
 
-        # Handle Execution (Prioritize clicked pre-built prompt chips immediately)
+        # Handle Execution (Prioritize clicked chips or voice query immediately)
         target_query = None
         if clicked_sim_query:
             target_query = clicked_sim_query
+        elif voice_sim_query:
+            target_query = voice_sim_query
         elif run_nlp:
             if (query_input or "").strip():
                 target_query = query_input.strip()
+                st.session_state["sim_nlp_clear_flag"] = True
             else:
                 st.warning(t("sim_empty_warn"))
         elif st.session_state.get("sim_active_query"):
@@ -451,17 +489,21 @@ def show_simulator():
                                 "critical_departments": r.get("crit_depts", 0),
                                 "nlq_prompt": q_text
                             }
-                            ok = save_scenario(
-                                name=f"AI: {scen_title} (+{p_surge}%, {p_icu}%, {p_staff}%)",
-                                surge_pct=p_surge,
-                                icu_reduction=p_icu,
-                                staff_loss=p_staff,
-                                results_json=json.dumps(sim_payload)
-                            )
-                            if ok:
-                                st.success(t("sim_logged_ok"))
-                            else:
-                                st.error(t("sim_logged_err"))
+                            try:
+                                ok = save_scenario(
+                                    name=f"AI: {scen_title} (+{p_surge}%, {p_icu}%, {p_staff}%)",
+                                    surge_pct=p_surge,
+                                    icu_reduction=p_icu,
+                                    staff_loss=p_staff,
+                                    results_json=json.dumps(sim_payload),
+                                    actor_user=user,
+                                )
+                                if ok:
+                                    st.success(t("sim_logged_ok"))
+                                else:
+                                    st.error(t("sim_logged_err"))
+                            except Exception as exc:
+                                st.error(format_safe_ui_error(exc))
 
                 else:
                     st.error(f"⚠️ {r.get('error', 'Could not parse simulation query.')}")
@@ -845,18 +887,22 @@ def show_simulator():
         current_admin = current_user.get("full_name") or ADMIN_USER
 
         if st.button(t("sim_commit_btn"), type="primary", key="btn_commit_decision"):
-            success = sim_runner.save_and_log_simulation(
-                sim_result=opt_crisis,
-                decision=decision_choice,
-                administrator=current_admin,
-                rationale=admin_rat
-            )
-            if success:
-                st.success(f"✅ Operational decision '{decision_choice}' successfully recorded by {current_admin} with SHA-256 cryptographic audit chaining!")
-                time.sleep(1)
-                st.rerun()
-            else:
-                st.error(t("sim_commit_err"))
+            try:
+                success = sim_runner.save_and_log_simulation(
+                    sim_result=opt_crisis,
+                    decision=decision_choice,
+                    administrator=current_admin,
+                    rationale=admin_rat,
+                    actor_user=current_user,
+                )
+                if success:
+                    st.success(f"✅ Operational decision '{decision_choice}' successfully recorded by {current_admin} with SHA-256 cryptographic audit chaining!")
+                    time.sleep(1)
+                    st.rerun()
+                else:
+                    st.error(t("sim_commit_err"))
+            except Exception as exc:
+                st.error(format_safe_ui_error(exc))
 
         st.markdown("</div>", unsafe_allow_html=True)
 

@@ -16,12 +16,9 @@ Covers:
    - Priority queue (`CRITICAL` before `WARNING`), `localStorage` deduplication, and immediate queue purge + `cancel()` on mute
 """
 
-import json
-import os
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -31,7 +28,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from db.database import init_db
-from localization.translator import set_current_language
 from services.alert_audio import (
     SPEECH_LOCALE_MAP,
     build_spoken_announcement,
@@ -802,7 +798,7 @@ def test_stage3_failure_recovery_and_accessibility(tmp_path):
 
 def test_multilingual_alert_testing_six_combinations_and_isolation(tmp_path, monkeypatch):
     import db.database as db_mod
-    from db.database import get_alert_events, init_db
+    from db.database import get_alert_events
     from services.alert_audio import build_test_alert_event
     from services.alert_manager import localize_alert
 

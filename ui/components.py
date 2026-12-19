@@ -147,7 +147,6 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     shift = get_current_shift()
 
     is_dark = st.session_state.get("theme", "Dark Mode") == "Dark Mode"
-    panel_bg = "#0D192E" if is_dark else "#FFFFFF"
     border_col = "#1E2D4A" if is_dark else "#E2E8F0"
     text_pri = "#F8FAFC" if is_dark else "#0F172A"
     text_sec = "#94A3B8" if is_dark else "#64748B"
@@ -1029,20 +1028,12 @@ def render_metric_card(title: str, value: str, subtext: str, card_type: str = "d
     Renders an executive metric card with custom styling and accent badges.
     """
     border_color = "#E2E8F0"
-    badge_bg = "#F8FAFC"
-    badge_fg = "#475569"
     if card_type == "alert":
         border_color = "#FECACA"
-        badge_bg = "#FEF2F2"
-        badge_fg = "#EF4444"
     elif card_type == "warning":
         border_color = "#FED7AA"
-        badge_bg = "#FFF7ED"
-        badge_fg = "#F97316"
     elif card_type == "success":
         border_color = "#A7F3D0"
-        badge_bg = "#ECFDF5"
-        badge_fg = "#10B981"
 
     st.markdown(f"""
     <div style="background: #FFFFFF; border: 1px solid {border_color}; border-radius: 10px; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">

@@ -3,6 +3,7 @@ VitalOptima Historical Data & Natural Language Query Assistant
 Allows hospital administrators, clinical directors, and operations staff to query, search,
 and inspect hospital records using plain English language without writing any SQL.
 """
+import html
 import os
 import time
 import pandas as pd
@@ -173,7 +174,10 @@ def show_historical_data_view():
                 st.session_state["_pending_nl2sql_query"] = q_val
                 st.session_state["nlp_user_input_box"] = ""
 
-        input_col, submit_col = st.columns([5, 1])
+        from localization import get_current_language
+        from ui.voice_input import render_voice_query_widget
+
+        input_col, voice_col, submit_col = st.columns([4.3, 0.7, 1.0], gap="small")
         with input_col:
             user_question = st.text_input(
                 "Enter your question in natural English:",
@@ -181,6 +185,11 @@ def show_historical_data_view():
                 label_visibility="collapsed",
                 key="nlp_user_input_box",
                 on_change=_capture_nl2sql_query,
+            )
+        with voice_col:
+            voice_explorer_query = render_voice_query_widget(
+                key_prefix="explorer",
+                language=get_current_language(),
             )
         with submit_col:
             search_clicked = st.button(
@@ -191,11 +200,16 @@ def show_historical_data_view():
                 on_click=_capture_nl2sql_query,
             )
 
+        if st.session_state.get("explorer_voice_msg"):
+            st.warning(st.session_state.pop("explorer_voice_msg"))
+
         # Determine effective query to execute
         query_to_run = None
         pending_q = st.session_state.pop("_pending_nl2sql_query", None)
         if clicked_query:
             query_to_run = clicked_query
+        elif voice_explorer_query:
+            query_to_run = voice_explorer_query
         elif pending_q:
             query_to_run = pending_q
         elif search_clicked:
@@ -248,23 +262,27 @@ def show_historical_data_view():
 
                 engine_badge = res.get("engine", "VitalOptima NL2SQL Engine")
 
+                safe_q = html.escape(str(q), quote=True)
+                safe_engine_badge = html.escape(str(engine_badge), quote=True)
+                safe_q_time = html.escape(str(q_time), quote=True)
                 # Question Bubble
                 st.markdown(f"""
                 <div style="background: #EFF6FF; border-left: 4px solid #1E60F2; padding: 0.85rem 1.15rem; border-radius: 8px; margin-top: 1rem; margin-bottom: 0.75rem;">
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 0.6rem;">
                             <span style="font-weight: 700; color: #1E40AF; font-size: 0.95rem;">👤 Administrator Question:</span>
-                            <span style="background: #E0E7FF; color: #3730A3; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 4px;">{engine_badge}</span>
+                            <span style="background: #E0E7FF; color: #3730A3; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 4px;">{safe_engine_badge}</span>
                         </div>
-                        <span style="font-size: 0.75rem; color: #64748B;">{q_time} ({exec_ms} ms)</span>
+                        <span style="font-size: 0.75rem; color: #64748B;">{safe_q_time} ({exec_ms} ms)</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: 600; color: #0F172A; margin-top: 0.25rem;">
-                        "{q}"
+                        "{safe_q}"
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
 
                 if res["success"]:
+                    safe_answer_summary = html.escape(str(res.get("answer_summary", "")), quote=True)
                     # Answer Card
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1.1rem 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
@@ -273,7 +291,7 @@ def show_historical_data_view():
                             <span style="font-weight: 700; color: #0F172A; font-size: 0.98rem;">VitalOptima Assistant Answer:</span>
                         </div>
                         <div style="color: #334155; font-size: 0.92rem; line-height: 1.5;">
-                            {res['answer_summary']}
+                            {safe_answer_summary}
                         </div>
                     </div>
                     """, unsafe_allow_html=True)

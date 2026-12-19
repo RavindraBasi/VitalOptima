@@ -576,6 +576,7 @@ class DemandForecaster:
 
         # Split Conformal Prediction using finite-sample order statistic (alpha = 0.10 -> 90% nominal)
         # Calibrated independently for Random Forest and Ridge strictly on calibration residuals
+        self._cal_baseline_arrivals = float(np.mean(pred_cal_arr)) if len(pred_cal_arr) else 180.0
         n_c = len(cal_residuals)
         alpha = 0.10
         self._conformal_q, rf_conformal_k = compute_split_conformal_quantile(np.abs(cal_residuals), alpha=alpha)
@@ -1037,18 +1038,23 @@ class DemandForecaster:
         ]
 
         hourly_weights_25 = list(DIURNAL_WEIGHTS_24H) + [DIURNAL_WEIGHTS_24H[0]]
-        baseline_daily = predicted_daily_arrivals
         peak_weight = max(hourly_weights_25)
-        scale_to_peak = (92.0 / max(1e-6, baseline_daily * peak_weight))
+        cal_ref_daily = getattr(self, "_cal_baseline_arrivals", 180.0)
+        scale_to_peak = 92.0 / max(1e-6, cal_ref_daily * peak_weight)
         hourly_pred = [max(1, int(round(effective_daily * w * scale_to_peak))) for w in hourly_weights_25]
-        hourly_hist = [max(1, int(round(baseline_daily * w * scale_to_peak * 0.92))) for w in hourly_weights_25]
+        hourly_hist = [max(1, int(round(cal_ref_daily * w * scale_to_peak * 0.92))) for w in hourly_weights_25]
 
         capacity_limit = [100] * len(hours)
         available_cap = [max(10, 150 - int(val * 0.9)) for val in hourly_pred]
 
-        hourly_sigma = self._cal_residuals_std * 0.18
-        lower_bounds = [max(0, int(round(v - 1.645 * hourly_sigma))) for v in hourly_pred]
-        upper_bounds = [int(round(v + 1.645 * hourly_sigma)) for v in hourly_pred]
+        # Scale strictly from calibration conformal quantile / std proportionally by diurnal weight
+        cal_halfwidth = float(getattr(self, "_conformal_q", 1.645 * self._cal_residuals_std))
+        hourly_halfwidths = [
+            max(1.0, cal_halfwidth * w * scale_to_peak)
+            for w in hourly_weights_25
+        ]
+        lower_bounds = [max(0, int(round(v - hw))) for v, hw in zip(hourly_pred, hourly_halfwidths, strict=True)]
+        upper_bounds = [int(round(v + hw)) for v, hw in zip(hourly_pred, hourly_halfwidths, strict=True)]
 
         df = pd.DataFrame({
             "Hour": hours,
@@ -1085,8 +1091,60 @@ class DemandForecaster:
             "calibration_interval_width": self.metrics.get("cal_interval_width", 42.52),
             "uncertainty_source": "calibration_residuals_std",
             "calibration_residuals_std": round(self._cal_residuals_std, 2),
+            "predicted_daily_arrivals": round(predicted_daily_arrivals, 1),
         }
         return df, metrics
+
+    def forecast_multi_day_horizon(self, n_days: int = 7) -> pd.DataFrame:
+        """
+        Generate recursive multi-step forward daily forecasts (t+1 ... t+n_days)
+        rolling lag features forward with calibration-split conformal intervals.
+        """
+        if self._raw_df.empty or n_days <= 0:
+            return pd.DataFrame()
+
+        df_feat, feature_cols = self._prepare_features(self._raw_df)
+        arr_hist = list(self._raw_df["emergency_arrivals"].astype(float).tail(14).values)
+        adm_hist = list(self._raw_df["admissions"].astype(float).tail(14).values)
+        last_row = df_feat.iloc[-1].copy()
+        last_date = pd.to_datetime(self._raw_df["date"].iloc[-1])
+        cal_q = float(getattr(self, "_conformal_q", 1.645 * self._cal_residuals_std))
+
+        rows = []
+        for h in range(1, int(n_days) + 1):
+            cur_date = last_date + pd.Timedelta(days=h)
+            row_feat = last_row.copy()
+            row_feat["day_of_week"] = int(cur_date.dayofweek)
+            row_feat["is_weekend"] = 1 if cur_date.dayofweek >= 5 else 0
+            row_feat["month"] = int(cur_date.month)
+            row_feat["lag_1_arrivals"] = arr_hist[-1]
+            row_feat["lag_7_arrivals"] = arr_hist[-7] if len(arr_hist) >= 7 else arr_hist[0]
+            row_feat["rolling_mean_7"] = float(np.mean(arr_hist[-7:]))
+            row_feat["rolling_std_7"] = float(np.std(arr_hist[-7:]))
+            if "lag_1_admissions" in feature_cols:
+                row_feat["lag_1_admissions"] = adm_hist[-1]
+            if "lag_7_admissions" in feature_cols:
+                row_feat["lag_7_admissions"] = adm_hist[-7] if len(adm_hist) >= 7 else adm_hist[0]
+
+            X_h = pd.DataFrame([row_feat[feature_cols]])
+            pred_arr = max(1.0, float(self.model_arrivals.predict(X_h)[0]))
+            pred_adm = max(1.0, float(self.model_admissions.predict(X_h)[0]))
+            pred_icu = max(0.0, float(self.model_icu.predict(X_h)[0]))
+            hw = cal_q * float(np.sqrt(h))
+
+            arr_hist.append(pred_arr)
+            adm_hist.append(pred_adm)
+            rows.append({
+                "horizon_day": h,
+                "date": cur_date.strftime("%Y-%m-%d"),
+                "predicted_arrivals": round(pred_arr, 1),
+                "lower_90_arrivals": max(0.0, round(pred_arr - hw, 1)),
+                "upper_90_arrivals": round(pred_arr + hw, 1),
+                "predicted_admissions": round(pred_adm, 1),
+                "predicted_icu_admissions": round(pred_icu, 1),
+            })
+
+        return pd.DataFrame(rows)
 
     def get_recent_census_forecasts(self, n_days: int = 7) -> pd.DataFrame:
         """Returns the most recent days of observed hospital census telemetry."""

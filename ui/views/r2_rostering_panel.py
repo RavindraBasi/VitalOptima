@@ -451,7 +451,6 @@ def render_r2_rostering_panel() -> None:
         st.dataframe(wi["department_impact"], width="stretch", hide_index=True)
 
         st.markdown(f"##### {t('sweep_chart_title')}")
-        pol_json = json.dumps(active_policy.to_dict(), sort_keys=True)
         if st.toggle("Load 7-Point Capacity Sweep", value=False, key="nr_run_sweep"):
             sweep_df = _cached_sweep(int(icu_n), int(ed_n), int(gw_n), int(float_n), float(surge), pol_json)
             fig_sw = go.Figure()
