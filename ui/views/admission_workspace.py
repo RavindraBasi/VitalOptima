@@ -10,7 +10,7 @@ from config import HOSPITAL_NAME, COLORS, get_system_timestamp, get_current_shif
 from services.auth_service import get_current_user, has_permission, require_permission
 from services.admission_service import (
     get_all_departments, get_available_beds_for_department,
-    create_patient_admission, discharge_patient,
+    create_patient_admission, transfer_patient, discharge_patient,
     get_active_admissions, get_all_admission_history,
     get_live_bed_metrics, get_sync_status
 )
@@ -257,6 +257,57 @@ def render_live_admission_workspace(user: dict):
 
             # Discharge Action Card
             st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
+            with st.container(border=True):
+                st.markdown("<div style='font-size: 0.88rem; font-weight: 700; color: #1E293B; margin-bottom: 0.35rem;'>🔄 Patient Transfer Console</div>", unsafe_allow_html=True)
+                transfer_options = {
+                    f"{a['admission_id']} — {a['patient_name']} ({a['department']} | Bed: {a.get('bed_number', 'None')})": a
+                    for a in filtered_roster
+                }
+                transfer_label = st.selectbox(
+                    "Select Patient to Transfer",
+                    list(transfer_options.keys()),
+                    key="transfer_sel_patient"
+                )
+                selected_transfer = transfer_options.get(transfer_label)
+                dept_names = [d["department"] for d in get_all_departments() if d.get("total_capacity", 0) > 0]
+                transfer_dept = st.selectbox(
+                    "Destination Department",
+                    dept_names,
+                    key="transfer_destination_department"
+                )
+                transfer_beds = get_available_beds_for_department(transfer_dept)
+                transfer_bed = st.selectbox(
+                    "Destination Bed",
+                    transfer_beds,
+                    key="transfer_destination_bed"
+                ) if transfer_beds else None
+                transfer_notes = st.text_input(
+                    "Transfer Notes",
+                    placeholder="Clinical reason and receiving team...",
+                    key="transfer_notes"
+                )
+                if st.button("Process Transfer", type="secondary", width="stretch", key="process_patient_transfer"):
+                    if not selected_transfer:
+                        st.error("Please select a patient to transfer.")
+                    elif not transfer_bed:
+                        st.error("No available beds in the destination department.")
+                    else:
+                        try:
+                            transfer_result = transfer_patient(
+                                admission_id=selected_transfer["admission_id"],
+                                target_department=transfer_dept,
+                                target_bed_number=transfer_bed,
+                                transfer_notes=transfer_notes,
+                                actor_user=user
+                            )
+                            st.success(
+                                f"✅ {transfer_result['patient_name']} transferred to "
+                                f"{transfer_result['department']} / {transfer_result['bed_number']}."
+                            )
+                            st.rerun()
+                        except Exception as ex:
+                            st.error(f"❌ Transfer Failed: {str(ex)}")
+
             with st.container(border=True):
                 st.markdown("<div style='font-size: 0.88rem; font-weight: 700; color: #1E293B; margin-bottom: 0.35rem;'>🚪 Clinical Discharge & Bed Release Console</div>", unsafe_allow_html=True)
                 

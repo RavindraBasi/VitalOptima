@@ -180,7 +180,11 @@ def get_available_beds_for_department(department: str) -> List[str]:
         "Emergency Theatre": "OR-E",
         "ED Adult": "EDA",
         "ED Pediatric": "EDP",
-        "ED Resuscitation": "EDR"
+        "ED Resuscitation": "EDR",
+        "Telemetry": "TEL",
+        "Step-Down": "SD",
+        "Intermediate Care": "IC",
+        "CICU": "CICU"
     }
     pfx = prefixes.get(department, department[:4].upper())
 
@@ -192,9 +196,19 @@ def get_available_beds_for_department(department: str) -> List[str]:
             break
 
     available_list = []
+    conn = get_sqlite_conn()
+    cursor = conn.cursor()
+    override_beds = set()
+    cursor.execute(
+        "SELECT UPPER(bed_number) FROM bed_status WHERE LOWER(department) = LOWER(?) AND status IN (?, ?, ?, ?)",
+        (department, "Maintenance", "EVS Cleaning", "Unavailable", "Blocked")
+    )
+    override_beds = {str(r[0]).strip().upper() for r in cursor.fetchall() if r[0]}
+    conn.close()
+
     for i in range(1, total + 1):
         bed_id = f"{pfx}-B{i:02d}"
-        if bed_id.upper() not in occupied:
+        if bed_id.upper() not in occupied and bed_id.upper() not in override_beds:
             available_list.append(bed_id)
     return available_list
 
@@ -308,6 +322,21 @@ def create_patient_admission(
                     conn.close()
                     raise ValueError(
                         f"Bed '{cleaned_bed}' is already occupied by active patient '{bed_conflict['patient_name']}' ({bed_conflict['admission_id']})."
+                    )
+
+                cursor.execute(
+                    "SELECT status FROM bed_status WHERE UPPER(bed_number) = ?",
+                    (cleaned_bed,)
+                )
+                bed_override = cursor.fetchone()
+                if bed_override and str(bed_override["status"]) in {
+                    "Maintenance", "EVS Cleaning", "Unavailable", "Blocked"
+                }:
+                    conn.rollback()
+                    conn.close()
+                    raise ValueError(
+                        f"Bed '{cleaned_bed}' is unavailable because it is marked "
+                        f"{bed_override['status']}."
                     )
 
             # 5. Generate Unique Admission ID
@@ -568,6 +597,165 @@ def discharge_patient(
             raise e
 
 
+def transfer_patient(
+    admission_id: str,
+    target_department: str,
+    target_bed_number: str,
+    transfer_notes: Optional[str] = None,
+    actor_user: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Transfer an active patient to a department and bed within one atomic transaction."""
+    require_permission("admissions.update", actor_user)
+    actor_username = actor_user.get("username", "system") if actor_user else "system"
+    actor_role = actor_user.get("role", "ADMISSION_OFFICER") if actor_user else "ADMISSION_OFFICER"
+
+    if not admission_id:
+        raise ValueError("Admission ID is required for a transfer.")
+    if not target_department or not str(target_department).strip():
+        raise ValueError("Target department is required.")
+    if not target_bed_number or not str(target_bed_number).strip():
+        raise ValueError("Target bed is required.")
+
+    target_department = str(target_department).strip()
+    target_bed_number = str(target_bed_number).strip().upper()
+
+    with _ALLOCATION_LOCK:
+        conn = get_sqlite_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+
+            cursor.execute(
+                "SELECT * FROM patient_admissions WHERE admission_id = ?",
+                (admission_id,)
+            )
+            admission = cursor.fetchone()
+            if not admission:
+                raise ValueError(f"Admission record '{admission_id}' not found.")
+            if admission["status"] != "Admitted":
+                raise ValueError("Only active admitted patients can be transferred.")
+
+            cursor.execute(
+                "SELECT * FROM department_resources WHERE LOWER(department) = LOWER(?)",
+                (target_department,)
+            )
+            target_resource = cursor.fetchone()
+            if not target_resource:
+                raise ValueError(
+                    f"Department '{target_department}' does not exist in the resource registry."
+                )
+
+            cursor.execute(
+                "SELECT admission_id, patient_name FROM patient_admissions "
+                "WHERE UPPER(bed_number) = ? AND status = 'Admitted'",
+                (target_bed_number,)
+            )
+            conflict = cursor.fetchone()
+            if conflict and conflict["admission_id"] != admission_id:
+                raise ValueError(
+                    f"Bed '{target_bed_number}' is already occupied by "
+                    f"'{conflict['patient_name']}' ({conflict['admission_id']})."
+                )
+
+            cursor.execute(
+                "SELECT status FROM bed_status WHERE UPPER(bed_number) = ?",
+                (target_bed_number,)
+            )
+            override = cursor.fetchone()
+            if override and str(override["status"]) in {
+                "Maintenance", "EVS Cleaning", "Unavailable", "Blocked"
+            }:
+                raise ValueError(
+                    f"Bed '{target_bed_number}' is unavailable because it is marked "
+                    f"{override['status']}."
+                )
+
+            if int(target_resource["available_capacity"]) <= 0:
+                raise ValueError(
+                    f"Department '{target_department}' has 0 available beds."
+                )
+
+            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            previous_department = admission["department"]
+            previous_bed = admission["bed_number"]
+
+            cursor.execute("""
+                UPDATE patient_admissions
+                SET department = ?, bed_number = ?, admission_type = ?,
+                    clinical_notes = clinical_notes || ?, updated_at = ?
+                WHERE admission_id = ?
+            """, (
+                target_department,
+                target_bed_number,
+                "Transfer",
+                f"\n[Transfer {now_ts}] {previous_department}/{previous_bed} -> "
+                f"{target_department}/{target_bed_number}: {transfer_notes or ''}",
+                now_ts,
+                admission_id
+            ))
+
+            for department in {previous_department, target_department}:
+                cursor.execute(
+                    "SELECT * FROM department_resources WHERE LOWER(department) = LOWER(?)",
+                    (department,)
+                )
+                resource = cursor.fetchone()
+                if not resource:
+                    continue
+                cursor.execute(
+                    "SELECT COUNT(*) AS occupied FROM patient_admissions "
+                    "WHERE status = 'Admitted' AND LOWER(department) = LOWER(?)",
+                    (department,)
+                )
+                occupied = int(cursor.fetchone()["occupied"])
+                available = max(
+                    0,
+                    int(resource["total_capacity"])
+                    - int(resource["unavailable_capacity"])
+                    - occupied
+                )
+                cursor.execute("""
+                    UPDATE department_resources
+                    SET occupied_capacity = ?, available_capacity = ?, updated_at = ?
+                    WHERE id = ?
+                """, (occupied, available, now_ts, resource["id"]))
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+        log_audit_event(
+            actor_username=actor_username,
+            actor_role=actor_role,
+            action="admissions.update",
+            target_id=admission_id,
+            target_type="transfer",
+            status="SUCCESS",
+            details=(
+                f"Transferred patient {admission['patient_name']} "
+                f"from {previous_department}/{previous_bed} "
+                f"to {target_department}/{target_bed_number}"
+            )
+        )
+        bump_sync_version("admissions", actor=actor_username)
+        bump_sync_version("resources", actor=actor_username)
+
+        return {
+            "success": True,
+            "admission_id": admission_id,
+            "patient_name": admission["patient_name"],
+            "previous_department": previous_department,
+            "previous_bed": previous_bed,
+            "department": target_department,
+            "bed_number": target_bed_number,
+            "status": "Admitted",
+            "transferred_at": now_ts
+        }
+
+
 def get_active_admissions(department_filter: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
     """Retrieves all currently admitted patients for clinical rosters and admission workspaces."""
     try:
@@ -605,6 +793,47 @@ def get_all_admission_history(limit: int = 200) -> List[Dict[str, Any]]:
     except Exception as e:
         print(f"[AdmissionService] Error fetching admission history: {e}")
         return []
+
+
+def get_six_hour_discharge_predictions() -> Dict[str, Any]:
+    """
+    Return a planning-only six-hour discharge forecast derived from existing
+    census discharge history. This is never written to occupancy or admission tables.
+    """
+    conn = get_sqlite_conn()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT discharges
+            FROM hospital_census_daily
+            WHERE discharges IS NOT NULL
+            ORDER BY date DESC
+            LIMIT 7
+        """)
+        values = [int(r["discharges"] or 0) for r in cursor.fetchall()]
+        cursor.execute(
+            "SELECT COUNT(*) AS active_count FROM patient_admissions "
+            "WHERE status = 'Admitted'"
+        )
+        active_count = int(cursor.fetchone()["active_count"] or 0)
+    finally:
+        conn.close()
+
+    average_daily_discharges = (
+        sum(values) / len(values) if values else 0.0
+    )
+    predicted_count = max(
+        0,
+        min(active_count, int(round(average_daily_discharges / 4.0)))
+    )
+    return {
+        "horizon": "6 hours",
+        "predicted_discharges": predicted_count,
+        "average_daily_discharges": round(average_daily_discharges, 1),
+        "confirmed_discharges_changed": 0,
+        "source": "Existing hospital census discharge history",
+        "predictive_only": True
+    }
 
 
 def get_live_bed_metrics() -> Dict[str, Any]:
