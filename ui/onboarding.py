@@ -62,6 +62,7 @@ def _show_onboarding_dialog(username: str) -> None:
         else:
             if st.button(t("onb_finish_btn"), key="onb_btn_finish", width="stretch", type="primary"):
                 mark_onboarding_status(username, "completed")
+                st.toast(t("onb_completed_toast"))
                 st.rerun()
 
 

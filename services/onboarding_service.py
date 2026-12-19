@@ -71,7 +71,7 @@ def get_persisted_onboarding_status(username: str, db_path=None) -> str:
 def should_show_onboarding(user: Optional[Dict[str, Any]], db_path=None) -> bool:
     """
     Returns True only for an authenticated user who has not completed or skipped
-    onboarding in this session or persisted preferences.
+    onboarding in this session or persisted preferences, OR who requested replay.
     """
     if not user or not user.get("username"):
         return False
@@ -79,6 +79,17 @@ def should_show_onboarding(user: Optional[Dict[str, Any]], db_path=None) -> bool
     st = _get_st()
     if st is not None:
         try:
+            prev_user = st.session_state.get("_onboarding_active_user")
+            if prev_user != username:
+                # Reset transient walkthrough state when authenticated user changes
+                st.session_state["_onboarding_active_user"] = username
+                st.session_state["_onboarding_step"] = 1
+                st.session_state["_onboarding_open"] = False
+                st.session_state["_onboarding_replay_requested"] = False
+
+            if st.session_state.get("_onboarding_replay_requested") is True:
+                st.session_state["_onboarding_open"] = True
+                return True
             if st.session_state.get("_onboarding_done_for") == username:
                 return False
             if st.session_state.get("_onboarding_open") is True:
@@ -105,6 +116,23 @@ def should_show_onboarding(user: Optional[Dict[str, Any]], db_path=None) -> bool
     return True
 
 
+def request_onboarding_replay(username: str) -> None:
+    """
+    Opens the onboarding walkthrough at Step 1 for `username` without
+    erasing or modifying their persisted completion status or other preferences.
+    """
+    clean_user = str(username or "").strip().lower()
+    st = _get_st()
+    if st is not None and clean_user:
+        try:
+            st.session_state["_onboarding_active_user"] = clean_user
+            st.session_state["_onboarding_replay_requested"] = True
+            st.session_state["_onboarding_open"] = True
+            st.session_state["_onboarding_step"] = 1
+        except Exception:
+            pass
+
+
 def mark_onboarding_status(username: str, status: str, db_path=None) -> str:
     """
     Persists 'completed' or 'skipped' per user and closes the walkthrough.
@@ -121,7 +149,9 @@ def mark_onboarding_status(username: str, status: str, db_path=None) -> str:
     st = _get_st()
     if st is not None:
         try:
+            st.session_state["_onboarding_active_user"] = clean_user
             st.session_state["_onboarding_done_for"] = clean_user
+            st.session_state["_onboarding_replay_requested"] = False
             st.session_state["_onboarding_open"] = False
             st.session_state["_onboarding_step"] = 1
         except Exception:

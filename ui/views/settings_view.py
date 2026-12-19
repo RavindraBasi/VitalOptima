@@ -210,6 +210,17 @@ def show_settings_view():
 
     st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
 
+    # Guided Tour / Help Replay Card (R5.4)
+    with st.container(border=True):
+        st.markdown(f"<div style='font-size: 1.02rem; font-weight: 700; color: #0F172A;'>🧭 {t('onb_replay_hdr')}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size: 0.82rem; color: #475569; margin: 0.2rem 0 0.6rem 0;'>{t('onb_replay_desc')}</div>", unsafe_allow_html=True)
+        if st.button(t("onb_replay_btn"), key="btn_replay_onboarding", type="secondary"):
+            from services.onboarding_service import request_onboarding_replay
+            request_onboarding_replay(user.get("username", ""))
+            st.rerun()
+
+    st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
+
     users_list = get_all_users(actor_user=user)
     admin_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMIN and u.get("is_active", 1))
     officer_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMISSION_OFFICER and u.get("is_active", 1))
