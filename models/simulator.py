@@ -34,9 +34,11 @@ if str(PROJECT_ROOT) not in sys.path:
 import pandas as pd
 import numpy as np
 
-from config import DATA_DIR
+from config import DATA_DIR, get_logger
 from models.optimizer import ResourceOptimizer, validate_allocation
 from db.database import log_decision, save_scenario, get_sqlite_connection
+
+logger = get_logger(__name__)
 
 # Curated disaster scenario presets
 SCENARIO_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -418,7 +420,7 @@ class ScenarioSimulator:
             )
             return True
         except Exception as e:
-            print(f"[Simulator] Error saving and logging scenario: {e}")
+            logger.warning("Error saving and logging scenario: %s", e)
             return False
 
 

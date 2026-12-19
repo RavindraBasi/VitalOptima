@@ -28,6 +28,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, Any, Tuple, List, Optional
 
+from config import get_logger
+
+_forecaster_logger = get_logger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -547,9 +551,6 @@ class DemandForecaster:
 
         X_test = test_df[feature_cols]
         y_test_arr = test_df["emergency_arrivals"]
-        y_test_adm = test_df["admissions"]
-        y_test_icu = test_df["icu_admissions"] if "icu_admissions" in test_df.columns else test_df["admissions"] * 0.1
-        y_test_occ = test_df["total_occupied"]
 
         # Train models strictly on training set
         self.model_arrivals.fit(X_train, y_train_arr)
@@ -588,8 +589,6 @@ class DemandForecaster:
         # UNTOUCHED HELD-OUT TEST PERIOD: Final model evaluation
         # -------------------------------------------------------------
         pred_arr = self.model_arrivals.predict(X_test)
-        pred_adm = self.model_admissions.predict(X_test)
-        pred_icu = self.model_icu.predict(X_test)
         pred_ridge = self.model_arrivals_ridge.predict(X_test)
 
         # Test residuals
@@ -1017,7 +1016,7 @@ class DemandForecaster:
                 json.dump(eval_payload, f, indent=2)
 
         except Exception as e:
-            print(f"[Forecaster] Notice exporting evaluation files: {e}")
+            _forecaster_logger.warning("Notice exporting evaluation files: %s", e)
 
     def get_24h_forecast(self, surge_multiplier: float = 1.0) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """

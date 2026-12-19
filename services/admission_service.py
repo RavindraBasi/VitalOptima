@@ -993,7 +993,7 @@ def transfer_patient(
                 from db.database import sync_pending_outbox
                 sync_pending_outbox()
             except Exception as e_outbox:
-                print(f"[AdmissionService] Surge outbox sync notice: {e_outbox}")
+                logger.debug("Surge outbox sync notice: %s", e_outbox)
 
         return {
             "success": True,

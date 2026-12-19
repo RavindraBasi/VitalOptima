@@ -178,13 +178,6 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
             )
         )
 
-        patient_id = html.escape(
-            str(
-                bed.get("patient_id")
-                or "N/A"
-            )
-        )
-
         status = html.escape(str(status_value))
         data_source = str(bed.get("data_source") or "LOCAL").upper()
         fhir_sync_status = str(bed.get("fhir_sync_status") or "").upper()

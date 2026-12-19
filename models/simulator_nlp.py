@@ -556,7 +556,7 @@ Only return valid JSON.
             "insights": data.get("key_insights", [])
         }
     except Exception as e:
-        print(f"Gemini API Execution notice: {e}. Defaulting to deterministic hospital model.")
+        get_nlp_logger().warning("Gemini API execution notice: %s. Defaulting to deterministic hospital model.", e)
         return None
 
 

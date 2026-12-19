@@ -3,6 +3,7 @@ VitalOptima Database Access Layer
 Seamless dual-engine: Neon PostgreSQL (primary cloud) with automatic local SQLite fallback.
 Stores administrator decisions, alert logs, scenarios, and audit trails.
 """
+from contextlib import contextmanager
 import json
 import logging
 import sqlite3
@@ -66,6 +67,24 @@ def get_sqlite_connection():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+@contextmanager
+def sqlite_session(commit: bool = False):
+    """Context-managed SQLite connection with automatic rollback/commit and guaranteed close."""
+    conn = get_sqlite_connection()
+    try:
+        yield conn
+        if commit:
+            conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():

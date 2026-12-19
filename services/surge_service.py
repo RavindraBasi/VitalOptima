@@ -5,8 +5,10 @@ import sqlite3
 import uuid
 from typing import Any, Dict, Iterable, Optional
 
-from config import DB_PATH, utc_now_str
+from config import DB_PATH, get_logger, utc_now_str
 from services.auth_service import require_permission
+
+logger = get_logger(__name__)
 
 
 def _connect():
@@ -135,7 +137,7 @@ def _publish_change():
     try:
         sync_pending_outbox()
     except Exception as exc:
-        print(f"[SurgeBook] PostgreSQL sync deferred: {exc}")
+        logger.debug("PostgreSQL sync deferred: %s", exc)
 
 
 def _actor(actor_user):

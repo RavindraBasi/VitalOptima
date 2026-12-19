@@ -122,23 +122,11 @@ def generate_deterministic_insights(
         evidence = build_evidence_package()
 
     census = evidence.get("historical_census", {})
-    cap = evidence.get("current_capacity_and_bottlenecks", {})
-    staff = evidence.get("staffing_roster_shortages", {})
-    inv = evidence.get("inventory_and_stockouts", {})
     fc = evidence.get("ml_forecasting_and_benchmarks", {})
 
     peak_occ_pct = census.get("peak_occupancy_pct", 89.1)
     peak_date = census.get("peak_occupancy_date", "2025-11-15")
     mean_occ = census.get("mean_occupancy_pct", 78.2)
-    breach_days = census.get("days_above_90pct_risk", 24)
-
-    understaffed = cap.get("understaffed_units", [])
-    demand_bottlenecks = cap.get("demand_bottlenecks", [])
-    shortage_shifts = staff.get("shortage_events", [])
-    stockouts = inv.get("stockout_items", [])
-    reorders = inv.get("reorder_triggered_items", [])
-    benchmarks = fc.get("benchmarks", {})
-    projections = fc.get("daily_forward_projections", [])
 
     peak_pts = census.get("peak_occupancy_patients", 294)
     peak_fc_pct = fc.get("peak_projected_occupancy_pct", 80.7)

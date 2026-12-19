@@ -82,8 +82,8 @@ def get_engine():
             try:
                 Base.metadata.create_all(_ENGINE)
             except Exception as e_create:
-                print(f"[PostgreSQL] Warning auto-creating tables: {e_create}")
-        except Exception as e:
+                logger.warning("[PostgreSQL] Warning auto-creating tables: %s", e_create)
+        except Exception:
             _ENGINE = None
             _IS_PG_AVAILABLE = False
             return None
@@ -111,7 +111,7 @@ def test_connection():
             conn = get_sqlite_connection()
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM hospital_census_daily;")
-            cnt = cur.fetchone()[0]
+            _ = cur.fetchone()[0]
             conn.close()
             return True, {
                 "version": "SQLite 3.45 (Local Fast Engine)",
