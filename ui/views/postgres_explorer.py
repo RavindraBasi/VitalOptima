@@ -5,6 +5,7 @@ and inspect hospital records using plain English language without writing any SQ
 """
 import os
 import time
+import pandas as pd
 import streamlit as st
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
 from ui.components import render_top_nav, render_footer
@@ -85,9 +86,11 @@ def show_historical_data_view():
         """, unsafe_allow_html=True)
 
         # AI Engine Settings Expander (xAI Grok / Google Gemini / Local Engine)
-        active_llm_key = st.session_state.get("gemini_api_key") or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
-        has_llm = bool(active_llm_key and str(active_llm_key).strip())
-        is_grok = bool(os.environ.get("XAI_API_KEY") or (has_llm and str(active_llm_key).startswith("xai-")))
+        raw_llm_key = st.session_state.get("gemini_api_key") or os.environ.get("XAI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+        raw_llm_clean = str(raw_llm_key).strip() if raw_llm_key else ""
+        is_grok = raw_llm_clean.startswith("xai-")
+        has_llm = is_grok or raw_llm_clean.startswith("AIza") or raw_llm_clean.startswith("sk-")
+        active_llm_key = raw_llm_clean if has_llm else None
 
         if is_grok:
             status_badge_html = '<span style="color: #10B981; font-weight: 700;">🟢 xAI Grok-2 Active (Cloud LLM)</span>'
@@ -122,7 +125,7 @@ def show_historical_data_view():
 
         # Quick Question Chips (Clickable)
         st.markdown("<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>💡 Quick Example Questions:</p>", unsafe_allow_html=True)
-        
+
         chip_cols = st.columns(4)
         clicked_query = None
 
@@ -149,30 +152,46 @@ def show_historical_data_view():
 
         st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
 
-        # Chat Input Bar
+        # Chat Input Bar (callback-backed so both Enter and first-click submit reliably)
         if "last_nlp_query" not in st.session_state:
             st.session_state["last_nlp_query"] = ""
+
+        def _capture_nl2sql_query():
+            q_val = (st.session_state.get("nlp_user_input_box") or "").strip()
+            if q_val:
+                st.session_state["_pending_nl2sql_query"] = q_val
+                st.session_state["nlp_user_input_box"] = ""
 
         input_col, submit_col = st.columns([5, 1])
         with input_col:
             user_question = st.text_input(
                 "Enter your question in natural English:",
-                value="",
                 placeholder="e.g., Which departments have over 80% occupancy? or Show days with highest emergency arrivals",
                 label_visibility="collapsed",
-                key="nlp_user_input_box"
+                key="nlp_user_input_box",
+                on_change=_capture_nl2sql_query,
             )
         with submit_col:
-            search_clicked = st.button("🔍 Search Records", width="stretch", type="primary")
+            search_clicked = st.button(
+                "🔍 Search Records",
+                width="stretch",
+                type="primary",
+                key="btn_nl2sql_search",
+                on_click=_capture_nl2sql_query,
+            )
 
         # Determine effective query to execute
         query_to_run = None
+        pending_q = st.session_state.pop("_pending_nl2sql_query", None)
         if clicked_query:
             query_to_run = clicked_query
-        elif search_clicked and user_question.strip():
-            query_to_run = user_question.strip()
-        elif user_question.strip() and user_question.strip() != st.session_state["last_nlp_query"]:
-            query_to_run = user_question.strip()
+        elif pending_q:
+            query_to_run = pending_q
+        elif search_clicked:
+            if (user_question or "").strip():
+                query_to_run = user_question.strip()
+            else:
+                st.warning("Please enter a question before searching.")
 
         if query_to_run:
             st.session_state["last_nlp_query"] = query_to_run
@@ -184,7 +203,18 @@ def show_historical_data_view():
                 engine_name = "Hospital NL2SQL Engine"
             with st.spinner(f"Analyzing question with {engine_name} and querying hospital records..."):
                 start_time = time.time()
-                result = process_natural_language_query(query_to_run, api_key=active_llm_key)
+                try:
+                    result = process_natural_language_query(query_to_run, api_key=active_llm_key)
+                except Exception as exc:
+                    result = {
+                        "success": False,
+                        "answer_summary": "",
+                        "sql_query": "",
+                        "table_name": "",
+                        "df": pd.DataFrame(),
+                        "insights": [],
+                        "error": f"Unable to process query: {str(exc)}",
+                    }
                 exec_ms = round((time.time() - start_time) * 1000, 1)
 
                 # Append to session history (keep last 5)
@@ -246,7 +276,7 @@ def show_historical_data_view():
                     df_out = res["df"]
                     if not df_out.empty:
                         st.dataframe(df_out, width="stretch", hide_index=True)
-                        
+
                         # Download CSV
                         csv_data = df_out.to_csv(index=False).encode("utf-8")
                         st.download_button(

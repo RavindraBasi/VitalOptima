@@ -470,7 +470,7 @@ def init_db():
 def log_decision(category, recommendation, decision, modified_details="", administrator="Admin (AD)", rationale=""):
     """Logs an administrator decision into Neon PostgreSQL, with fallback to SQLite."""
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
-    
+
     # Try PostgreSQL first
     pg_success = False
     if POSTGRES_AVAILABLE:
@@ -552,7 +552,7 @@ def get_recent_activities():
 def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json=""):
     """Saves a simulation scenario into PostgreSQL with SQLite fallback."""
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
-    
+
     # Try PostgreSQL first
     if POSTGRES_AVAILABLE:
         try:

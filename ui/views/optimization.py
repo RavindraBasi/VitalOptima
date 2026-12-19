@@ -55,7 +55,7 @@ def show_optimization():
             """)
 
             btn_col1, btn_col2, btn_col3, btn_col4 = st.columns([1, 1, 1, 3])
-            
+
             with btn_col1:
                 if st.button("✅ Accept", key=f"acc_{rec['id']}", width="stretch"):
                     log_decision(

@@ -120,7 +120,7 @@ def render_live_admission_workspace(user: dict):
                     in_gender = st.selectbox("Gender", ["Male", "Female", "Other"])
 
                 st.markdown("<div style='margin-top: 0.4rem; font-size: 0.88rem; font-weight: 700; color: #1E293B;'>Department & Admission Workflow</div>", unsafe_allow_html=True)
-                
+
                 a_c1, a_c2 = st.columns(2)
                 with a_c1:
                     sel_dept = st.selectbox("Admitting Department *", dept_names, key="admit_sel_dept")
@@ -170,7 +170,7 @@ def render_live_admission_workspace(user: dict):
         with col_f2:
             with st.container(border=True):
                 st.markdown(f"<div style='font-size: 0.88rem; font-weight: 700; color: #1E293B; margin-bottom: 0.4rem;'>🛏️ Real-Time Availability: {sel_dept}</div>", unsafe_allow_html=True)
-                
+
                 # Department stats
                 cur_dept_info = next((d for d in depts_info if d["department"].lower() == sel_dept.lower()), None)
                 if cur_dept_info:
@@ -189,7 +189,7 @@ def render_live_admission_workspace(user: dict):
                         st.metric("Offline / Cleaning", f"{unav_c} Beds")
 
                     st.progress(min(1.0, max(0.0, rate_c / 100.0)), text=f"Ward Occupancy: {rate_c}%")
-                
+
                 st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
                 st.markdown("""
                 <div style="background: #F1F5F9; border-radius: 6px; padding: 0.65rem; font-size: 0.76rem; color: #475569; line-height: 1.45;">
@@ -258,7 +258,7 @@ def render_live_admission_workspace(user: dict):
             st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
             with st.container(border=True):
                 st.markdown("<div style='font-size: 0.88rem; font-weight: 700; color: #1E293B; margin-bottom: 0.35rem;'>🚪 Clinical Discharge & Bed Release Console</div>", unsafe_allow_html=True)
-                
+
                 d_c1, d_c2 = st.columns([1.5, 2.5])
                 with d_c1:
                     discharge_options = {
