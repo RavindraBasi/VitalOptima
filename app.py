@@ -16,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 importlib.import_module("db.database")
 
 from ui.styles import get_custom_css
-from ui.components import escape_html
+from ui.components import escape_html, get_brand_logo_html
 from ui.views.login_view import show_login_view
 from services.auth_service import get_current_user, logout_user, has_permission
 
@@ -64,10 +64,10 @@ if building_path.exists():
 # --- Sidebar Layout ---
 with st.sidebar:
     # VitalOptima Brand & Pulse Logo
-    st.html("""
+    st.html(f"""
     <div class="sidebar-brand">
         <div class="brand-title">
-            <span class="brand-logo-mark">🫀</span>
+            {get_brand_logo_html(size_px=30, css_class="brand-logo-mark", dark_bg=True)}
             <span>Vital<span class="brand-optima">Optima</span></span>
         </div>
         <div class="brand-sub">Smarter Hospitals. Better Decisions.</div>

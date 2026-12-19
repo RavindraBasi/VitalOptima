@@ -15,6 +15,38 @@ def escape_html(value) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
+@st.cache_data(show_spinner=False)
+def get_brand_logo_base64() -> str:
+    """Return base64-encoded PNG data for the official VitalOptima heart logo."""
+    logo_path = Path(__file__).resolve().parent.parent / "assets" / "vitaloptima_logo.png"
+    if not logo_path.exists():
+        return ""
+    return base64.b64encode(logo_path.read_bytes()).decode()
+
+
+def get_brand_logo_html(
+    size_px: int = 24,
+    css_class: str = "",
+    dark_bg: bool = False,
+    alt: str = "VitalOptima",
+) -> str:
+    """Return an HTML <img> tag (or fallback symbol) for the VitalOptima logo."""
+    b64 = get_brand_logo_base64()
+    if not b64:
+        return f'<span class="{escape_html(css_class)}">🫀</span>'
+    bg_style = (
+        "background:#FFFFFF; border-radius:50%; padding:2px; box-sizing:border-box;"
+        if dark_bg
+        else "border-radius:50%; mix-blend-mode:multiply;"
+    )
+    cls_attr = f' class="{escape_html(css_class)}"' if css_class else ""
+    return (
+        f'<img src="data:image/png;base64,{b64}" alt="{escape_html(alt)}"{cls_attr} '
+        f'style="width:{int(size_px)}px; height:{int(size_px)}px; object-fit:contain; '
+        f'display:inline-block; vertical-align:middle; {bg_style}" />'
+    )
+
+
 def get_user_display_context() -> tuple[str, str]:
     """Return (initials, display_name) for the active user, falling back to config defaults."""
     from config import ADMIN_INITIALS, ADMIN_USER
@@ -1144,7 +1176,7 @@ def render_footer():
     st.html(f"""
     <div class="dashboard-footer">
         <div class="footer-brand">
-            <span style="color:#1E60F2; font-size:1.1rem;">🫀</span>
+            {get_brand_logo_html(size_px=22, dark_bg=False)}
             <b>VitalOptima</b> <span style="color:#94A3B8;">| AI-powered hospital resource optimization and decision support</span>
         </div>
         <div>
