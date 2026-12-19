@@ -63,25 +63,28 @@ with st.sidebar:
     st.html("""
     <div class="sidebar-brand">
         <div class="brand-title">
-            <span style="color:#1E60F2; font-size:1.6rem;">🫀</span> VitalOptima
+            <span class="brand-logo-mark">🫀</span>
+            <span>Vital<span class="brand-optima">Optima</span></span>
         </div>
         <div class="brand-sub">Smarter Hospitals. Better Decisions.</div>
     </div>
     """)
 
-    # User Profile & Role Card
-    role_badge_color = "#1E60F2" if current_user["role"] == "ADMIN" else "#10B981"
-    role_badge_bg = "#EFF6FF" if current_user["role"] == "ADMIN" else "#ECFDF5"
+    # User Profile & Role Card (Frosted Dark-Slate Glass)
+    role_badge_color = "#93C5FD" if current_user["role"] == "ADMIN" else "#6EE7B7"
+    role_badge_bg = "rgba(37, 99, 235, 0.24)" if current_user["role"] == "ADMIN" else "rgba(16, 185, 129, 0.20)"
+    role_badge_border = "rgba(96, 165, 250, 0.40)" if current_user["role"] == "ADMIN" else "rgba(52, 211, 153, 0.40)"
     st.html(f"""
-    <div style="background: #0F233D; border: 1px solid #1E3A5F; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 1rem;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.25rem;">
-            <div style="font-size: 0.82rem; font-weight: 700; color: #F8FAFC;">{escape_html(current_user.get('full_name'))}</div>
+    <div class="sidebar-user-card">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; margin-bottom: 0.3rem;">
+            <div style="font-size: 0.82rem; font-weight: 700; color: #F8FAFC; line-height: 1.25;">{escape_html(current_user.get('full_name'))}</div>
+            <span style="width: 7px; height: 7px; border-radius: 50%; background: #10B981; flex-shrink: 0;"></span>
         </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
-            <span style="font-size: 0.68rem; font-weight: 700; background: {role_badge_bg}; color: {role_badge_color}; padding: 0.1rem 0.45rem; border-radius: 4px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem;">
+            <span style="font-size: 0.65rem; font-weight: 700; background: {role_badge_bg}; color: {role_badge_color}; padding: 0.12rem 0.5rem; border-radius: 999px; border: 1px solid {role_badge_border}; flex-shrink: 0;">
                 {escape_html(current_user.get('role'))}
             </span>
-            <span style="font-size: 0.70rem; color: #94A3B8;">{escape_html(current_user.get('department', 'Hospital'))}</span>
+            <span style="font-size: 0.68rem; color: #94A3B8; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{escape_html(current_user.get('department', 'Hospital'))}</span>
         </div>
     </div>
     """)
@@ -110,45 +113,30 @@ with st.sidebar:
             "Settings"
         ]
 
-    icons = {
-        "Dashboard": "📊",
-        "Admission Workspace": "🏥",
-        "AI Insights & Agent": "🤖",
-        "Resource Management": "🛏️",
-        "Demand Forecasting": "📈",
-        "Optimization": "⚙️",
-        "What-if Simulator": "🎛️",
-        "Decision Log": "📋",
-        "Inventory Forecasting": "📦",
-        "Historical Data & Records": "🗄️",
-        "Settings": "⚙️"
-    }  
+    st.html('<div class="sidebar-nav-section">Workspace Modules</div>')
 
-    current_idx = 0
-    if st.session_state["current_page"] in nav_options:
-        current_idx = nav_options.index(st.session_state["current_page"])
-
-    selected_nav = st.radio(
-        label="Navigation Menu",
-        options=nav_options,
-        index=current_idx,
-        format_func=lambda x: f"{icons.get(x, '•')}  {x}",
-        label_visibility="collapsed"
-    )
-
-    if selected_nav != st.session_state["current_page"]:
-        st.session_state["current_page"] = selected_nav
-        st.rerun()
+    with st.container(key="sidebar_nav_menu"):
+        for idx, opt in enumerate(nav_options):
+            is_active = (opt == st.session_state["current_page"])
+            if st.button(
+                opt,
+                key=f"nav_btn_{idx}",
+                type="primary" if is_active else "secondary",
+                width="stretch",
+            ):
+                if not is_active:
+                    st.session_state["current_page"] = opt
+                    st.rerun()
 
     # Sign Out Button
-    st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
-    if st.button("🚪 Sign Out", width="stretch", type="secondary"):
+    st.markdown("<div style='height: 0.45rem; border-top: 1px solid rgba(148, 163, 184, 0.18); margin-top: 0.45rem;'></div>", unsafe_allow_html=True)
+    if st.button("🚪 Sign Out", key="btn_sidebar_signout", width="stretch", type="secondary"):
         logout_user()
         st.rerun()
 
     if b64_building:
         st.html(f"""
-        <div style="margin-top: 1.5rem; border-radius: 10px; overflow: hidden; border: 1px solid #1E293B;">
+        <div style="margin-top: 1.25rem; border-radius: 12px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.24); box-shadow: 0 8px 20px rgba(2, 6, 23, 0.28);">
             <img src="data:image/jpeg;base64,{b64_building}" style="width: 100%; height: 90px; object-fit: cover; display: block;" />
         </div>
         """)
