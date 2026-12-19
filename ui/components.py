@@ -206,6 +206,12 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     if st.session_state.get("vo_notif_dialog_open", False):
         show_notifications_dialog()
 
+    try:
+        from ui.alert_audio_panel import render_audio_bridge
+        render_audio_bridge(sorted_alerts)
+    except Exception:
+        pass
+
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """
     Renders the Command Center title and modern hospital exterior photo banner horizontally.
