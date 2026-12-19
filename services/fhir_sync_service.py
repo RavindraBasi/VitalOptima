@@ -856,32 +856,32 @@ def _execute_outbound_queue_item(client: FhirClient, item: Dict[str, Any]) -> st
         return enc_id
 
     if op == "UPDATE":
-        enc_id = item.get("fhir_resource_id")
-        if not enc_id:
+        target_enc_id: Optional[str] = item.get("fhir_resource_id")
+        if not target_enc_id:
             enc_map = _get_mapping("Encounter", local_id=admission_id)
             if enc_map:
-                enc_id = enc_map["fhir_id"]
-        if not enc_id:
+                target_enc_id = enc_map["fhir_id"]
+        if not target_enc_id:
             raise FhirPermanentError(f"No mapped FHIR Encounter ID found for local discharge {admission_id}.")
 
-        existing_enc = client.read_resource("Encounter", enc_id)
+        existing_enc = client.read_resource("Encounter", target_enc_id)
         existing_enc["status"] = "finished"
         period = dict(existing_enc.get("period") or {})
         period.setdefault("start", _iso_utc())
         period["end"] = _iso_utc()
         existing_enc["period"] = period
-        updated_enc = client.update_resource("Encounter", enc_id, existing_enc)
+        updated_enc = client.update_resource("Encounter", target_enc_id, existing_enc)
 
         _upsert_mapping(
             "Encounter",
-            enc_id,
+            target_enc_id,
             admission_id,
             last_origin="LOCAL",
             payload_hash=_hash_payload(updated_enc),
             sync_status="SYNCED",
         )
-        _update_admission_fhir_fields(admission_id, enc_id, "SYNCED")
-        return enc_id
+        _update_admission_fhir_fields(admission_id, target_enc_id, "SYNCED")
+        return target_enc_id
 
     raise FhirPermanentError(f"Unsupported outbound FHIR operation '{op}'.")
 
@@ -929,6 +929,7 @@ def process_fhir_sync_queue(
         max_retries = int(item.get("max_retries") or FHIR_MAX_RETRIES)
 
         try:
+            fhir_res_id: Optional[str] = None
             if item["sync_direction"] == "OUTBOUND":
                 fhir_res_id = _execute_outbound_queue_item(fhir_client, item)
             else:

@@ -9,6 +9,7 @@ import logging
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -854,7 +855,7 @@ def record_sync_outbox(
     operation: str,
     payload: dict,
     status: str = "PENDING",
-    error_msg: str = None
+    error_msg: Optional[str] = None
 ) -> str:
     """Records an operational event in the sync outbox journal."""
     import uuid
@@ -875,7 +876,7 @@ def record_sync_outbox(
     return event_id
 
 
-def get_pending_outbox_events(limit: int = 500, entity_id: str = None):
+def get_pending_outbox_events(limit: int = 500, entity_id: Optional[str] = None):
     """Retrieves pending outbox events awaiting synchronization."""
     try:
         conn = get_sqlite_connection()

@@ -185,7 +185,7 @@ class TestDatabaseReliability(unittest.TestCase):
         )
         self.assertTrue(test_evt_id.startswith("EVT-"))
 
-        pending = get_pending_outbox_events()
+        pending = get_pending_outbox_events(entity_id="ADM-RELIAB-TEST")
         found = [e for e in pending if e["event_id"] == test_evt_id]
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["entity_id"], "ADM-RELIAB-TEST")

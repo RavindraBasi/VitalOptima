@@ -496,7 +496,7 @@ def log_decision_pg(category, recommendation, decision, modified_details="", adm
             })
         return True
     except Exception as e:
-        print(f"[PostgreSQL] Failed to insert decision log: {e}")
+        logger.warning("[PostgreSQL] Failed to insert decision log: %s", e)
         return False
 
 def save_scenario_pg(name: str, surge_pct: float, icu_reduction: int, staff_loss: float, results_json: str = ""):
@@ -520,7 +520,7 @@ def save_scenario_pg(name: str, surge_pct: float, icu_reduction: int, staff_loss
             })
         return True
     except Exception as e:
-        print(f"[PostgreSQL] Failed to save scenario: {e}")
+        logger.warning("[PostgreSQL] Failed to save scenario: %s", e)
         return False
 
 def get_scenarios_pg(limit: int = 50):
