@@ -12,6 +12,7 @@ import streamlit as st
 from config import get_demo_credentials, is_demo_mode_enabled
 from localization import t
 from ui.components import escape_html
+from ui.navigation import ADMISSION_REGISTER_PAGE
 from services.auth_service import (
     authenticate_user,
     change_user_password,
@@ -45,7 +46,7 @@ def _login_as_user(user: dict):
     st.session_state.pop("login_revealed", None)
     st.session_state.pop("login_just_revealed", None)
     if user.get("role") == "ADMISSION_OFFICER":
-        st.session_state["current_page"] = "Admission Workspace"
+        st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
     else:
         st.session_state["current_page"] = "Dashboard"
     st.rerun()
