@@ -10,7 +10,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import render_top_nav, render_footer, get_user_display_context, enforce_view_permission
 from ui.views.r2_validation_panel import render_r2_validation_panel
 from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR
 from models.forecaster import DemandForecaster
@@ -22,6 +22,8 @@ def get_forecaster_instance() -> DemandForecaster:
 
 
 def show_demand_forecast():
+    if not enforce_view_permission("forecasting.view"):
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -119,6 +121,17 @@ def _render_operational_forecast():
         peak_val = fc_metrics["peak_value"]
         peak_text = f"{peak_val} / {capacity_val} {capacity_unit}"
         peak_time = fc_metrics["peak_hour"]
+        try:
+            from services.alert_manager import AlertManager
+            AlertManager().record_forecast_event(
+                peak_arrivals=float(peak_val),
+                baseline_avg_arrivals=float(df_24["Historical_Demand"].mean()),
+                peak_hour=str(peak_time),
+                completed=True,
+                source_module="Demand Forecasting",
+            )
+        except Exception:
+            pass
         y_axis_title = "Hourly Emergency Arrivals"
         y_range = [0, max(120, int(peak_val * 1.2))]
 
@@ -344,16 +357,17 @@ def _render_operational_forecast():
     )
 
     fig.update_layout(
-        margin=dict(l=40, r=20, t=15, b=35),
-        height=340,
+        autosize=True,
+        margin=dict(l=35, r=12, t=42, b=40),
+        height=300,
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
         legend=dict(
             orientation="h",
             yanchor="bottom",
             y=1.02,
-            xanchor="right",
-            x=1.0,
+            xanchor="left",
+            x=0.0,
             font=dict(size=10, color="#334155")
         ),
         xaxis=dict(
@@ -361,6 +375,7 @@ def _render_operational_forecast():
             showgrid=True,
             gridcolor="#F1F5F9",
             tickfont=dict(size=9.5, color="#475569"),
+            automargin=True,
             zeroline=False
         ),
         yaxis=dict(
@@ -369,17 +384,18 @@ def _render_operational_forecast():
             gridcolor="#F1F5F9",
             range=y_range,
             tickfont=dict(size=10, color="#475569"),
+            automargin=True,
             zeroline=False
         ),
         hovermode="x unified"
     )
 
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"responsive": True, "displayModeBar": False})
     st.caption("ℹ️ *Illustrative hourly demand distribution derived from the daily forecast using circadian harmonics (trough at 04:00, peak at 15:00-16:00). Prediction interval bounds calibrated independently on chronological calibration split.*")
 
     # Benchmark Comparison Section
     st.markdown(f"""
-    <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem; margin-top: 1rem; margin-bottom: 1rem;">
+    <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.05rem; margin-top: 1rem; margin-bottom: 1rem; overflow-wrap: anywhere;">
         <h4 style="color: #0F172A; font-weight: 800; font-size: 1.1rem; margin-bottom: 0.25rem;">
             🧪 {t("multi_model_benchmarks")}
         </h4>

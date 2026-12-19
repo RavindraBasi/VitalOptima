@@ -5,11 +5,14 @@ Legally auditable trail of all optimization approvals, human modifications, and 
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import render_top_nav, render_footer, get_user_display_context, enforce_view_permission
 from db.database import get_decision_logs
 from localization import t
 
 def show_decision_log():
+    user = enforce_view_permission("decisions.manage")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -20,7 +23,7 @@ def show_decision_log():
     </div>
     """, unsafe_allow_html=True)
 
-    rows = get_decision_logs()
+    rows = get_decision_logs(actor_user=user)
     
     # Compute summary metrics (support both Optimization and Dashboard action statuses)
     approved_statuses = {"Accepted", "Approved", "Resolved"}

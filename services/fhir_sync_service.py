@@ -318,7 +318,11 @@ def resolve_location_to_bed(fhir_location: Dict[str, Any]) -> Tuple[str, str]:
     return department, bed_number
 
 
-def validate_bed_for_fhir_admission(department: str, bed_number: str) -> None:
+def validate_bed_for_fhir_admission(
+    department: str,
+    bed_number: str,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> None:
     """
     Validate that the target bed exists, belongs to the mapped department,
     and is strictly available (not Occupied, Maintenance, EVS Cleaning, Blocked, or Surge-held).
@@ -367,7 +371,7 @@ def validate_bed_for_fhir_admission(department: str, bed_number: str) -> None:
     finally:
         conn.close()
 
-    avail_beds = get_available_beds_for_department(department)
+    avail_beds = get_available_beds_for_department(department, actor_user=actor_user)
     if norm_bed not in avail_beds:
         raise FhirPermanentError(
             f"Bed '{norm_bed}' is not in available capacity for '{department}' (occupied, unavailable, or surge-restricted)."
@@ -543,7 +547,7 @@ def sync_single_encounter(
     department, bed_number = resolve_location_to_bed(fhir_location)
 
     # Strict bed safety validation before calling admission_service
-    validate_bed_for_fhir_admission(department, bed_number)
+    validate_bed_for_fhir_admission(department, bed_number, actor_user=actor_user)
 
     adm_res = create_patient_admission(
         patient_id=local_patient_id,

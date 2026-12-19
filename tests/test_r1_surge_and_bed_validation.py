@@ -13,26 +13,33 @@ class TestR1SurgeAndBedValidation(unittest.TestCase):
 
         cls.temp_dir = tempfile.TemporaryDirectory()
         cls.db_path = Path(cls.temp_dir.name) / "r1_test.db"
+        cls.config_path_patch = patch.object(config, "DB_PATH", cls.db_path)
+        cls.config_path_patch.start()
         cls.database = importlib.import_module("db.database")
         cls.admissions = importlib.import_module("services.admission_service")
         cls.surge = importlib.import_module("services.surge_service")
         cls.bed_board = importlib.import_module("services.bed_board_service")
-        cls._patches = [
-            patch.object(config, "DB_PATH", cls.db_path),
-            patch.object(cls.database, "DB_PATH", cls.db_path),
-            patch.object(cls.admissions, "DB_PATH", cls.db_path),
-            patch.object(cls.surge, "DB_PATH", cls.db_path),
-            patch.object(cls.bed_board, "DB_PATH", cls.db_path),
-        ]
-        for p in cls._patches:
-            p.start()
+        cls._orig_db_paths = (
+            cls.database.DB_PATH,
+            cls.admissions.DB_PATH,
+            cls.surge.DB_PATH,
+            cls.bed_board.DB_PATH,
+        )
+        cls.database.DB_PATH = cls.db_path
+        cls.admissions.DB_PATH = cls.db_path
+        cls.surge.DB_PATH = cls.db_path
+        cls.bed_board.DB_PATH = cls.db_path
         cls.database.init_db()
         cls.admin = {"username": "r1-admin", "role": "ADMIN"}
 
     @classmethod
     def tearDownClass(cls):
-        for p in reversed(cls._patches):
-            p.stop()
+        orig_db, orig_adm, orig_surge, orig_bed = cls._orig_db_paths
+        cls.database.DB_PATH = orig_db
+        cls.admissions.DB_PATH = orig_adm
+        cls.surge.DB_PATH = orig_surge
+        cls.bed_board.DB_PATH = orig_bed
+        cls.config_path_patch.stop()
         cls.temp_dir.cleanup()
 
     def setUp(self):
@@ -116,7 +123,7 @@ class TestR1SurgeAndBedValidation(unittest.TestCase):
 
     def test_valid_admission_updates_bed_board_and_failed_update_rolls_back(self):
         result = self._admit("R1-VALID", "Medicine", "MED-B01")
-        board = self.bed_board.get_bed_board_data()
+        board = self.bed_board.get_bed_board_data(actor_user=self.admin)
         bed = next(item for item in board if item["bed_number"] == "MED-B01")
         self.assertEqual(result["bed_number"], "MED-B01")
         self.assertEqual(bed["status"], "Occupied")
@@ -171,7 +178,9 @@ class TestR1SurgeAndBedValidation(unittest.TestCase):
         context = self.surge.get_optimizer_operational_context()
         self.assertEqual(context["available_capacities"]["Internal Medicine"], initial - 2)
 
-        available_beds = self.admissions.get_available_beds_for_department("Medicine")
+        available_beds = self.admissions.get_available_beds_for_department(
+            "Medicine", actor_user=self.admin
+        )
         self.assertEqual(len(available_beds), 27)
         admission = self._admit("R1-DURING-SURGE", "Medicine", available_beds[0])
         self.assertTrue(admission["success"])
@@ -192,7 +201,7 @@ class TestR1SurgeAndBedValidation(unittest.TestCase):
         )
         self.assertFalse(deactivated["current"]["is_active"])
         self.assertEqual(
-            self.admissions.get_active_admissions()[0]["patient_id"],
+            self.admissions.get_active_admissions(actor_user=self.admin)[0]["patient_id"],
             "R1-DURING-SURGE",
         )
         events = self.surge.get_surge_book()["events"]

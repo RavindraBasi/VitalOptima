@@ -9,7 +9,14 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer, escape_html, get_user_display_context
+from ui.components import (
+    enforce_view_permission,
+    escape_html,
+    format_safe_ui_error,
+    get_user_display_context,
+    render_footer,
+    render_top_nav,
+)
 from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
@@ -24,6 +31,9 @@ from models.scenario_optimizer import (
 
 
 def show_simulator():
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -479,17 +489,21 @@ def show_simulator():
                                 "critical_departments": r.get("crit_depts", 0),
                                 "nlq_prompt": q_text
                             }
-                            ok = save_scenario(
-                                name=f"AI: {scen_title} (+{p_surge}%, {p_icu}%, {p_staff}%)",
-                                surge_pct=p_surge,
-                                icu_reduction=p_icu,
-                                staff_loss=p_staff,
-                                results_json=json.dumps(sim_payload)
-                            )
-                            if ok:
-                                st.success(t("sim_logged_ok"))
-                            else:
-                                st.error(t("sim_logged_err"))
+                            try:
+                                ok = save_scenario(
+                                    name=f"AI: {scen_title} (+{p_surge}%, {p_icu}%, {p_staff}%)",
+                                    surge_pct=p_surge,
+                                    icu_reduction=p_icu,
+                                    staff_loss=p_staff,
+                                    results_json=json.dumps(sim_payload),
+                                    actor_user=user,
+                                )
+                                if ok:
+                                    st.success(t("sim_logged_ok"))
+                                else:
+                                    st.error(t("sim_logged_err"))
+                            except Exception as exc:
+                                st.error(format_safe_ui_error(exc))
 
                 else:
                     st.error(f"⚠️ {r.get('error', 'Could not parse simulation query.')}")
@@ -873,18 +887,22 @@ def show_simulator():
         current_admin = current_user.get("full_name") or ADMIN_USER
 
         if st.button(t("sim_commit_btn"), type="primary", key="btn_commit_decision"):
-            success = sim_runner.save_and_log_simulation(
-                sim_result=opt_crisis,
-                decision=decision_choice,
-                administrator=current_admin,
-                rationale=admin_rat
-            )
-            if success:
-                st.success(f"✅ Operational decision '{decision_choice}' successfully recorded by {current_admin} with SHA-256 cryptographic audit chaining!")
-                time.sleep(1)
-                st.rerun()
-            else:
-                st.error(t("sim_commit_err"))
+            try:
+                success = sim_runner.save_and_log_simulation(
+                    sim_result=opt_crisis,
+                    decision=decision_choice,
+                    administrator=current_admin,
+                    rationale=admin_rat,
+                    actor_user=current_user,
+                )
+                if success:
+                    st.success(f"✅ Operational decision '{decision_choice}' successfully recorded by {current_admin} with SHA-256 cryptographic audit chaining!")
+                    time.sleep(1)
+                    st.rerun()
+                else:
+                    st.error(t("sim_commit_err"))
+            except Exception as exc:
+                st.error(format_safe_ui_error(exc))
 
         st.markdown("</div>", unsafe_allow_html=True)
 

@@ -560,6 +560,201 @@ Only return valid JSON.
         return None
 
 
+def _run_blood_bank_what_if(q: str, q_raw: str, surge_pct: float = 0.0) -> Dict[str, Any]:
+    """Answer blood bank runway / stockout what-if queries using real blood_bank_inventory data."""
+    from db.nlp_query import _extract_blood_group
+    from db.postgres import load_blood_bank_dataset
+
+    b_df = load_blood_bank_dataset()
+    target_bg = _extract_blood_group(q)
+    sub = b_df[b_df["blood_group"].str.upper() == target_bg.upper()].copy() if (target_bg and not b_df.empty) else b_df.copy()
+
+    if sub.empty:
+        return {
+            "success": False,
+            "error": f"No blood bank inventory records found for {target_bg or 'blood components'}.",
+            "answer_summary": "Blood bank inventory data unavailable.",
+            "query": q_raw,
+        }
+
+    mult = max(0.5, 1.0 + float(surge_pct) / 100.0)
+    rows = []
+    min_total_days = 999.0
+    min_net_days = 999.0
+    total_avail = 0
+    total_net = 0
+    crit_count = 0
+
+    for _, r in sub.iterrows():
+        avail = int(r.get("units_available", 0) or 0)
+        reserved = int(r.get("units_reserved", 0) or 0)
+        net = int(r.get("net_available_units", max(0, avail - reserved)) or 0)
+        daily = max(0.1, float(r.get("daily_consumption", 1.0) or 1.0) * mult)
+        crit_thresh = int(r.get("critical_threshold", 0) or 0)
+        d_total = round(avail / daily, 1)
+        d_net = round(net / daily, 1)
+        min_total_days = min(min_total_days, d_total)
+        min_net_days = min(min_net_days, d_net)
+        total_avail += avail
+        total_net += net
+        is_crit = avail <= crit_thresh or d_total <= 3.0
+        if is_crit:
+            crit_count += 1
+        rows.append({
+            "Blood Group": str(r.get("blood_group", "")),
+            "Component": str(r.get("component_type", "")),
+            "Available Units": avail,
+            "Reserved Units": reserved,
+            "Net Unreserved": net,
+            "Daily Burn (Units/Day)": round(daily, 2),
+            "Days Lasting (Total)": d_total,
+            "Days Lasting (Net)": d_net,
+            "Status": "🚨 Critical" if is_crit else "✅ Adequate",
+        })
+
+    df_blood = pd.DataFrame(rows)
+    scope_label = f"Blood Group {target_bg}" if target_bg else "All Blood Groups"
+    max_total_days = round(float(df_blood["Days Lasting (Total)"].max()), 1)
+    health_idx = round(max(10.0, min(98.0, min_total_days * 12.0)), 1)
+    surge_note = f" under a +{int(surge_pct)}% demand surge" if surge_pct > 0 else " at current daily consumption without reordering"
+
+    comp_bullets = " | ".join(
+        f"{rw['Component']}: **{rw['Days Lasting (Total)']} days** ({rw['Available Units']} units @ {rw['Daily Burn (Units/Day)']}/day)"
+        for rw in rows[:4]
+    )
+    answer_summary = (
+        f"### 🩸 Blood Bank Runway Analysis: **{scope_label}**\n\n"
+        f"Stock of **{scope_label}** will last **{min_total_days} to {max_total_days} days**{surge_note} "
+        f"(**{total_avail} total units**, **{total_net} unreserved net units**; net unreserved runway: **{min_net_days} days**).\n\n"
+        f"**Component Breakdown:** {comp_bullets}"
+    )
+
+    bottlenecks = []
+    if crit_count > 0:
+        bottlenecks.append({
+            "severity": "Critical",
+            "unit": f"Blood Bank ({scope_label})",
+            "message": f"{crit_count} component(s) at or below critical threshold / <= 3.0 days runway.",
+        })
+
+    mitigations = [
+        f"🩸 **Trigger Regional Blood Center Replenishment**: Schedule emergency restock for {scope_label} before reaching the {min_total_days}-day depletion point.",
+        "🔒 **Audit Reserved Crossmatch Holds**: Release expired reserved units back into net unreserved trauma stock.",
+    ]
+
+    table_title = f"🩸 {scope_label} Stock & Days-Remaining Runway"
+    return {
+        "success": True,
+        "query": q_raw,
+        "matched_intent": "blood_bank",
+        "table_title": table_title,
+        "scenario_name": f"Blood Bank Runway ({scope_label})",
+        "parameters": {"surge": int(surge_pct), "icu_outage": 0, "staff_loss": 0},
+        "answer_summary": answer_summary,
+        "health_idx": health_idx,
+        "total_crisis_occ": total_avail,
+        "total_effective_cap": total_net,
+        "total_bed_deficit": 0,
+        "nursing_deficit": 0,
+        "crit_depts": crit_count,
+        "primary_df": df_blood,
+        "available_views": {table_title: df_blood},
+        "dept_stats_df": df_blood,
+        "bottlenecks": bottlenecks,
+        "mitigations": mitigations,
+        "insights": [
+            f"🩸 **Minimum Runway ({scope_label})**: **{min_total_days} days** (total stock) / **{min_net_days} days** (unreserved stock).",
+            f"📦 **Total Reserve**: {total_avail} units on hand ({total_net} unreserved).",
+        ],
+    }
+
+
+def _run_inventory_what_if(q: str, q_raw: str, surge_pct: float = 0.0) -> Dict[str, Any]:
+    """Answer medical supply / inventory stockout & runway queries using inventory_supplies data."""
+    from db.postgres import load_inventory_supplies_dataset
+
+    inv_df = load_inventory_supplies_dataset()
+    if inv_df is None or inv_df.empty:
+        return {
+            "success": False,
+            "error": "No inventory supply records found.",
+            "answer_summary": "Inventory supply data unavailable.",
+            "query": q_raw,
+        }
+
+    latest_df = inv_df.sort_values("date").groupby("item_id", as_index=False).tail(1).copy()
+    item_filters = [
+        (("n95", "respirator", "mask"), "MSK-N95"),
+        (("gauze",), "OTC-GAUZE"),
+        (("saline", "iv "), "IV-NS500"),
+        (("glove",), "PPE-GLOVE"),
+        (("syringe",), "SYR-5ML"),
+    ]
+    matched_id = None
+    for kws, item_code in item_filters:
+        if any(k in q for k in kws):
+            matched_id = item_code
+            break
+    if matched_id:
+        sub = latest_df[latest_df["item_id"].str.upper() == matched_id]
+        if not sub.empty:
+            latest_df = sub
+
+    mult = max(0.5, 1.0 + float(surge_pct) / 100.0)
+    rows = []
+    min_days = 999.0
+    stockout_count = 0
+    for _, r in latest_df.iterrows():
+        stock = int(r.get("closing_stock", 0) or 0)
+        burn = max(1.0, float(r.get("daily_consumption", 1.0) or 1.0) * mult)
+        thresh = int(r.get("reorder_threshold", 0) or 0)
+        days_left = round(stock / burn, 1)
+        min_days = min(min_days, days_left)
+        if stock == 0 or stock <= thresh:
+            stockout_count += 1
+        rows.append({
+            "Item ID": str(r.get("item_id", "")),
+            "Item Name": str(r.get("item_name", "")),
+            "Closing Stock": stock,
+            "Daily Burn": round(burn, 1),
+            "Reorder Threshold": thresh,
+            "Days Lasting": days_left,
+            "Status": "🚨 Stockout" if stock == 0 else ("⚠️ Below Reorder" if stock <= thresh else "✅ Adequate"),
+        })
+
+    df_inv = pd.DataFrame(rows)
+    scope = matched_id or "Hospital Medical Supplies"
+    health_idx = round(max(10.0, min(98.0, min_days * 10.0)), 1)
+    summary_items = " | ".join(f"{rw['Item Name']}: **{rw['Days Lasting']} days** ({rw['Closing Stock']} units)" for rw in rows[:4])
+    answer_summary = (
+        f"### 📦 Inventory Runway Analysis: **{scope}**\n\n"
+        f"Minimum runway without reordering is **{min_days} days** ({stockout_count} item(s) at stockout or below reorder threshold).\n\n"
+        f"**Item Breakdown:** {summary_items}"
+    )
+    table_title = f"📦 {scope} Supply Runway Matrix"
+    return {
+        "success": True,
+        "query": q_raw,
+        "matched_intent": "inventory",
+        "table_title": table_title,
+        "scenario_name": f"Inventory Runway ({scope})",
+        "parameters": {"surge": int(surge_pct), "icu_outage": 0, "staff_loss": 0},
+        "answer_summary": answer_summary,
+        "health_idx": health_idx,
+        "total_crisis_occ": int(df_inv["Closing Stock"].sum()),
+        "total_effective_cap": int(df_inv["Reorder Threshold"].sum()),
+        "total_bed_deficit": 0,
+        "nursing_deficit": 0,
+        "crit_depts": stockout_count,
+        "primary_df": df_inv,
+        "available_views": {table_title: df_inv},
+        "dept_stats_df": df_inv,
+        "bottlenecks": [],
+        "mitigations": ["📦 Issue immediate purchase orders for items at 0 stock or below reorder threshold."],
+        "insights": [f"📦 **Minimum Supply Runway**: **{min_days} days** ({stockout_count} alert item(s))."],
+    }
+
+
 # =============================================================================
 # MAIN NLP ENGINE PARSER & ORCHESTRATOR
 # =============================================================================
@@ -628,6 +823,25 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
             staff_loss = float(data["staff"])
             detected_preset_name = data["name"]
             break
+
+    # Step 1b: Route Blood Bank & Medical Inventory Runway queries directly to real datasets
+    is_blood_query = bool(
+        re.search(r'\b(?:blood|blood\s*bank|transfusion|prbc|ffp|plasma|platelet|platelets|whole\s*blood|rh)\b', q)
+        or re.search(r'(?<![a-z0-9])(?:ab|a|b|o)[+-](?![a-z0-9])', q)
+    )
+    if is_blood_query:
+        m_pct_b = re.search(r'(\d+(?:\.\d+)?)\s*(?:%|percent(?:age)?|pct)', q)
+        b_surge = min(100.0, float(m_pct_b.group(1))) if m_pct_b else 0.0
+        return _run_blood_bank_what_if(q, q_raw, surge_pct=b_surge)
+
+    is_inventory_query = bool(
+        re.search(r'\b(?:inventory|supply|supplies|consumables?|reorder|reordering|stockout|stock|n95|respirator|gauze|saline|glove|gloves|syringe|syringes|mask|masks)\b', q)
+        and not re.search(r'\b(?:bed|beds|icu|ward|wards|nurse|nurses|staff|staffing)\b', q)
+    )
+    if is_inventory_query:
+        m_pct_i = re.search(r'(\d+(?:\.\d+)?)\s*(?:%|percent(?:age)?|pct)', q)
+        i_surge = min(100.0, float(m_pct_i.group(1))) if m_pct_i else 0.0
+        return _run_inventory_what_if(q, q_raw, surge_pct=i_surge)
 
     # Step 2: Extract explicit Surge percentages or keywords (supports %, percent, percentage, pct)
     PCT = r'(?:%|percent(?:age)?|pct)'
@@ -701,9 +915,26 @@ def parse_what_if_query(query: str, api_key: str = None) -> Dict[str, Any]:
         elif "resilience" in q or "break" in q or "fail" in q or "collapse" in q:
             surge, icu_outage, staff_loss = 70.0, 20.0, 20.0
             detected_preset_name = "Catastrophic Stress Vulnerability Scan"
-        else:
+        elif any(w in q for w in (
+            "what if", "simulate", "simulation", "stress", "surge", "bed", "beds",
+            "icu", "ed", "er", "emergency", "ward", "hospital", "patient", "patients",
+            "admission", "admissions", "capacity", "protocol", "mitigation", "hics",
+            "shortage", "outage", "loss", "deficit", "occupancy", "or ", "theatre",
+        )):
             surge, icu_outage, staff_loss = 50.0, 20.0, 10.0
             detected_preset_name = "Standard 50% Stress Simulation"
+        else:
+            return {
+                "success": False,
+                "error": (
+                    "Your question does not specify a recognized hospital simulation scenario. "
+                    "Try asking about patient surges (e.g., '+40% emergency surge'), ICU/bed outages, "
+                    "nurse staffing shortages, blood bank runway (e.g., 'how many days will B+ blood last?'), "
+                    "or medical inventory stockouts."
+                ),
+                "answer_summary": "Unrecognized simulation query.",
+                "query": q_raw,
+            }
 
     validated_det = WhatIfParameters.validate(surge=surge, icu_outage=icu_outage, staff_loss=staff_loss)
     surge = validated_det.surge

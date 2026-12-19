@@ -1,26 +1,49 @@
 """
 VitalOptima Authentication Session & Brute-Force Throttling Module.
-Handles persistent login attempt recording, account/IP lockout evaluation,
-and server-side session lifecycle management.
+Handles persistent login attempt recording, account/IP/global-fallback lockout evaluation,
+and HMAC-bound server-side session lifecycle management.
 """
+import os
 import secrets
 import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from config import get_logger
+from config import (
+    RATE_LIMIT_LOGIN_ATTEMPTS,
+    RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS,
+    RATE_LIMIT_LOGIN_IP_ATTEMPTS,
+    RATE_LIMIT_LOGIN_WINDOW_SECONDS,
+    get_logger,
+)
 from services.auth_audit import log_audit_event
 
 logger = get_logger(__name__)
 
+_LOGIN_THROTTLE_LOCK = threading.RLock()
+
 # Login attempt throttling tracker: {username: [timestamp1, timestamp2, ...]}
 _FAILED_LOGINS: Dict[str, List[float]] = {}
 _FAILED_LOGIN_LOCK = threading.Lock()
-MAX_FAILED_ATTEMPTS = 5
-LOCKOUT_WINDOW_SECONDS = 900  # 15 minutes
-MAX_FAILED_IP_ATTEMPTS = 15
+MAX_FAILED_ATTEMPTS = RATE_LIMIT_LOGIN_ATTEMPTS
+LOCKOUT_WINDOW_SECONDS = RATE_LIMIT_LOGIN_WINDOW_SECONDS
+MAX_FAILED_IP_ATTEMPTS = RATE_LIMIT_LOGIN_IP_ATTEMPTS
+MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS = RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS
+GLOBAL_FALLBACK_BUCKET_ID = "__global_no_ip__"
+GLOBAL_FALLBACK_ATTEMPT_TYPE = "global_fallback"
 SESSION_IDLE_TIMEOUT_SECONDS = 1800       # 30 minutes
 SESSION_ABSOLUTE_LIFETIME_SECONDS = 28800  # 8 hours
+
+
+def _read_positive_int_override(env_name: str, fallback: int) -> int:
+    raw = os.getenv(env_name)
+    if raw is None or not str(raw).strip():
+        return int(fallback)
+    try:
+        parsed = int(str(raw).strip())
+        return parsed if parsed > 0 else int(fallback)
+    except (TypeError, ValueError):
+        return int(fallback)
 
 
 def _get_conn():
@@ -41,7 +64,7 @@ def record_login_attempt(
 ) -> None:
     """
     Records a login attempt persistently in SQLite and PostgreSQL.
-    Tracks both username and client IP for persistent brute-force mitigation.
+    Tracks username, client IP, or unattributed global fallback buckets without storing secrets.
     """
     if not identifier:
         return
@@ -49,20 +72,27 @@ def record_login_attempt(
     now_ts = time.time()
     suc_int = 1 if success else 0
 
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (clean_id, attempt_type, now_ts, suc_int, ip_address),
-        )
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        logger.warning("Warning recording login attempt to SQLite: %s", e)
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (clean_id, attempt_type, now_ts, suc_int, ip_address),
+            )
+            conn.commit()
+        except Exception as e:
+            logger.warning("Warning recording login attempt to SQLite: %s", e)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _pg_attempt() -> None:
         try:
@@ -106,21 +136,28 @@ def is_account_locked(username: str) -> tuple[bool, int]:
     cutoff_ts = now_ts - LOCKOUT_WINDOW_SECONDS
 
     recent_failures: List[float] = []
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT attempt_time FROM login_attempts
-            WHERE LOWER(identifier) = ? AND attempt_type = 'username' AND success = 0 AND attempt_time >= ?
-            ORDER BY attempt_time ASC
-            """,
-            (clean_user, cutoff_ts),
-        )
-        recent_failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-        conn.close()
-    except Exception:
-        pass
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT attempt_time FROM login_attempts
+                WHERE LOWER(identifier) = ? AND attempt_type = 'username' AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+                """,
+                (clean_user, cutoff_ts),
+            )
+            recent_failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     with _FAILED_LOGIN_LOCK:
         in_mem = [ts for ts in _FAILED_LOGINS.get(clean_user, []) if ts >= cutoff_ts]
@@ -144,55 +181,147 @@ def is_ip_locked(ip_address: Optional[str]) -> tuple[bool, int]:
     Checks if an IP address is throttled due to excessive failed attempts across accounts.
     Returns (is_locked, remaining_lockout_seconds).
     """
-    if not ip_address:
+    if not ip_address or not str(ip_address).strip():
         return False, 0
-    clean_ip = ip_address.strip()
+    clean_ip = str(ip_address).strip()
     now_ts = time.time()
     cutoff_ts = now_ts - LOCKOUT_WINDOW_SECONDS
 
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT attempt_time FROM login_attempts
-            WHERE identifier = ? AND attempt_type = 'ip' AND success = 0 AND attempt_time >= ?
-            ORDER BY attempt_time ASC
-            """,
-            (clean_ip, cutoff_ts),
-        )
-        failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-        conn.close()
-        if len(failures) >= MAX_FAILED_IP_ATTEMPTS:
-            remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - failures[0]))
-            return True, max(1, remaining)
-    except Exception:
-        pass
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT attempt_time FROM login_attempts
+                WHERE identifier = ? AND attempt_type = 'ip' AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+                """,
+                (clean_ip, cutoff_ts),
+            )
+            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+            if len(failures) >= MAX_FAILED_IP_ATTEMPTS:
+                remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - failures[0]))
+                return True, max(1, remaining)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
     return False, 0
 
 
-def clear_failed_login_attempts(username: str, ip_address: Optional[str] = None) -> None:
-    """Resets failed attempt counters upon successful authentication."""
+def is_global_fallback_locked() -> tuple[bool, int]:
+    """
+    Checks the persistent global fallback throttle bucket used ONLY when client IP is unavailable.
+    Returns (is_locked, remaining_lockout_seconds).
+    """
+    max_attempts = _read_positive_int_override(
+        "RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS",
+        MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS,
+    )
+    window_secs = _read_positive_int_override(
+        "RATE_LIMIT_LOGIN_WINDOW_SECONDS",
+        LOCKOUT_WINDOW_SECONDS,
+    )
+    now_ts = time.time()
+    cutoff_ts = now_ts - window_secs
+
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT attempt_time FROM login_attempts
+                WHERE identifier = ? AND attempt_type = ? AND success = 0 AND attempt_time >= ?
+                ORDER BY attempt_time ASC
+                """,
+                (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE, cutoff_ts),
+            )
+            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
+            if len(failures) >= max_attempts:
+                remaining = int(window_secs - (now_ts - failures[0]))
+                return True, max(1, remaining)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return False, 0
+
+
+def clear_global_fallback_lockout() -> None:
+    """Explicitly clears the unattributed global fallback login throttle bucket (admin/test reset)."""
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
+                (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
+            )
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def clear_failed_login_attempts(
+    username: str,
+    ip_address: Optional[str] = None,
+    clear_global: bool = False,
+) -> None:
+    """
+    Resets failed attempt counters upon successful authentication for username and explicit IP.
+    Never clears the global fallback security throttle unless explicitly requested via clear_global=True.
+    """
     clean_user = username.strip().lower()
     with _FAILED_LOGIN_LOCK:
         _FAILED_LOGINS.pop(clean_user, None)
 
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        cursor.execute(
-            "DELETE FROM login_attempts WHERE LOWER(identifier) = ? AND attempt_type = 'username'",
-            (clean_user,),
-        )
-        if ip_address:
+    with _LOGIN_THROTTLE_LOCK:
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
             cursor.execute(
-                "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = 'ip'",
-                (ip_address.strip(),),
+                "DELETE FROM login_attempts WHERE LOWER(identifier) = ? AND attempt_type = 'username'",
+                (clean_user,),
             )
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
+            if ip_address and str(ip_address).strip():
+                cursor.execute(
+                    "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = 'ip'",
+                    (str(ip_address).strip(),),
+                )
+            if clear_global:
+                cursor.execute(
+                    "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
+                    (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
+                )
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def create_server_session(
@@ -343,7 +472,7 @@ def validate_server_session(
         )
         return None
 
-    from services.auth_service import get_user_by_username
+    from services.auth_service import _compute_session_binding, get_user_by_username
 
     user = get_user_by_username(session_row["username"], raise_on_error=True)
     if not user or not user.get("is_active"):
@@ -372,6 +501,7 @@ def validate_server_session(
         "login_timestamp": session_created,
         "must_change_password": bool(user.get("must_change_password", 0)),
         "session_token": session_token,
+        "_session_sig": _compute_session_binding(session_token, user["username"], user["role"]),
     }
 
 
@@ -387,6 +517,23 @@ def revoke_server_session(session_token: str) -> None:
         conn.close()
     except Exception:
         pass
+
+    def _pg_revoke() -> None:
+        try:
+            from db.postgres import get_engine
+            from sqlalchemy import text
+
+            engine = get_engine()
+            if engine is not None:
+                with engine.begin() as pg_conn:
+                    pg_conn.execute(
+                        text("UPDATE active_sessions SET is_revoked = true WHERE session_id = :sid;"),
+                        {"sid": session_token},
+                    )
+        except Exception:
+            pass
+
+    _dispatch_pg_sync(_pg_revoke)
 
 
 def revoke_all_user_sessions(username: str) -> None:

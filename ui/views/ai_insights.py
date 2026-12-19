@@ -6,7 +6,6 @@ Redesigned for visual excellence, concise key points, and zero KeyError resilien
 """
 from __future__ import annotations
 
-import html
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -15,21 +14,20 @@ from datetime import datetime
 
 from config import HOSPITAL_NAME, get_system_timestamp
 from localization import get_current_language, t
-from ui.components import get_user_display_context, render_footer, render_metric_card, render_top_nav
+from ui.components import (
+    enforce_view_permission,
+    get_user_display_context,
+    render_footer,
+    render_top_nav,
+)
 from src.ai_analytics import (
     load_daily_census,
     load_forecast_outputs,
-    build_evidence_package,
-    run_deterministic_what_if,
 )
 from src.grok_client import (
-    get_api_key,
-    get_gemini_api_key,
     is_grok_available,
     is_gemini_available,
-    generate_grok_insights,
     generate_deterministic_insights,
-    answer_agent_question,
     DEFAULT_MODEL,
 )
 
@@ -55,6 +53,8 @@ def _init_ai_session_state():
 
 def show_ai_insights():
     """Main view renderer for Grok-Powered AI Insights & Improvement Agent."""
+    if not enforce_view_permission("analytics.view"):
+        return
     _init_ai_session_state()
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
@@ -63,7 +63,6 @@ def show_ai_insights():
     override_key = st.session_state["runtime_xai_key"] or None
     has_grok = is_grok_available(override_key)
     has_gemini = is_gemini_available(override_key)
-    current_key = get_api_key(override_key) if has_grok else get_gemini_api_key(override_key)
 
     # Top Brand / Header Section
     st.html(f"""
@@ -144,274 +143,14 @@ def show_ai_insights():
                 st.rerun()
 
     # Section Tabs (Concise, Visual, Action-Driven)
-    tab_a, tab_b, tab_c, tab_d, tab_e, tab_f = st.tabs([
-        t("ai_tab_briefing"),
+    tab_b, tab_c, tab_d, tab_e = st.tabs([
         t("ai_tab_trends"),
         t("ai_tab_ml"),
         t("ai_tab_risks"),
         t("ai_tab_actions"),
-        t("ai_tab_agent"),
     ])
 
     insights = st.session_state.get("ai_insights_data", {})
-
-    # =========================================================================
-    # TAB A: EXECUTIVE BRIEFING (KEY POINTS & VISUAL STAT PILLS)
-    # =========================================================================
-    with tab_a:
-        # Action Row
-        col_act1, col_act2 = st.columns([3, 1])
-        with col_act1:
-            st.html(f"""
-            <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 0.65rem;">
-                <strong>{t('ai_last_updated')}:</strong> {st.session_state.get('ai_insights_timestamp', 'Live')} • 
-                <strong>{t('ai_engine_lbl')}:</strong> {st.session_state.get('ai_insights_source', 'Deterministic Engine')}
-            </div>
-            """)
-        with col_act2:
-            if st.button(t("ai_refresh_btn"), type="primary", width="stretch"):
-                with st.spinner(t("ai_refreshing")):
-                    ev = build_evidence_package()
-                    cur_lang = get_current_language()
-                    if has_grok or has_gemini:
-                        new_data, err = generate_grok_insights(
-                            evidence=ev,
-                            api_key=current_key,
-                            model_name=st.session_state["selected_xai_model"],
-                            language=cur_lang,
-                        )
-                        if err:
-                            st.warning(f"AI note: {err}")
-                            st.session_state["ai_insights_source"] = "Deterministic Engine (Fallback)"
-                        else:
-                            provider_lbl = "Grok" if has_grok else "Gemini"
-                            st.session_state["ai_insights_source"] = f"{provider_lbl} ({st.session_state['selected_xai_model']})"
-                        st.session_state["ai_insights_data"] = new_data
-                    else:
-                        st.session_state["ai_insights_data"] = generate_deterministic_insights(ev, language=cur_lang)
-                        st.session_state["ai_insights_source"] = "Deterministic Engine (Verified CSV Telemetry)"
-                    st.session_state["ai_insights_lang"] = cur_lang
-
-                    st.session_state["ai_insights_timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    st.success(t("ai_refreshed_ok"))
-                    st.rerun()
-
-        # Top Executive KPI Cards Row (live telemetry from build_evidence_package)
-        @st.cache_data(ttl=120, show_spinner=False)
-        def _load_live_insights_evidence() -> dict:
-            return build_evidence_package()
-
-        ev_live = _load_live_insights_evidence()
-        hist_ev = ev_live.get("historical_census", {})
-        cap_ev = ev_live.get("current_capacity_and_bottlenecks", {})
-        staff_ev = ev_live.get("staffing_roster_shortages", {})
-        inv_ev = ev_live.get("inventory_and_stockouts", {})
-        fc_ev = ev_live.get("ml_forecasting_and_benchmarks", {})
-
-        mean_occ_pct = hist_ev.get("mean_occupancy_pct", 77.7)
-        mean_occ_pts = hist_ev.get("mean_occupancy_patients", 256.6)
-        obs_days = hist_ev.get("total_days_observed", 365)
-
-        understaffed = cap_ev.get("understaffed_units") or []
-        top_under = understaffed[0] if understaffed else {}
-        unit_short_val = (
-            f"-{top_under.get('staffing_deficit_patients', 0)} Beds ({top_under.get('resource_id', 'Unit')})"
-            if top_under else "0 Deficit"
-        )
-        unit_short_sub = (
-            f"{top_under.get('occupied_capacity', 0)} pts vs {top_under.get('staffed_capacity', 0)} staffed beds"
-            if top_under else "All units adequately staffed"
-        )
-
-        bottlenecks = cap_ev.get("demand_bottlenecks") or []
-        top_bn = bottlenecks[0] if bottlenecks else {}
-        bn_dem = int(top_bn.get("forecast_demand", 0) or 0)
-        bn_cap = max(1, int(top_bn.get("usable_capacity", 1) or 1))
-        bn_pct = round((bn_dem / bn_cap) * 100) if top_bn else 0
-        bn_val = (
-            f"-{top_bn.get('capacity_shortfall', 0)} Beds ({top_bn.get('resource_id', 'ICU')})"
-            if top_bn else "0 Deficit"
-        )
-        bn_sub = (
-            f"{bn_dem} demand vs {bn_cap} beds ({bn_pct}%)"
-            if top_bn else "No acute unit bottleneck"
-        )
-
-        stockouts = inv_ev.get("stockout_items") or []
-        top_stk = stockouts[0] if stockouts else {}
-        stk_count = len(stockouts)
-        stk_val = (
-            f"{stk_count} Item ({top_stk.get('item_id', 'SKU')})"
-            if stk_count > 0 else "0 Stockouts"
-        )
-        stk_sub = (
-            f"{top_stk.get('closing_stock', 0)} units in stock ({inv_ev.get('snapshot_date', 'latest')})"
-            if stk_count > 0 else f"All {inv_ev.get('total_tracked_skus', 0)} SKUs stocked"
-        )
-
-        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-        with kpi1:
-            render_metric_card(
-                t("ai_kpi_hist_baseline"),
-                f"{mean_occ_pct}% Occ",
-                f"{obs_days}-day mean ({mean_occ_pts} pts)",
-                card_type="default",
-                icon="🏥",
-            )
-        with kpi2:
-            render_metric_card(
-                t("ai_kpi_unit_shortage"),
-                unit_short_val,
-                unit_short_sub,
-                card_type="alert" if top_under else "success",
-                icon="🚨",
-            )
-        with kpi3:
-            render_metric_card(
-                t("ai_kpi_crit_deficit"),
-                bn_val,
-                bn_sub,
-                card_type="warning" if top_bn else "success",
-                icon="🩺",
-            )
-        with kpi4:
-            render_metric_card(
-                t("ai_kpi_stockout"),
-                stk_val,
-                stk_sub,
-                card_type="alert" if stk_count > 0 else "success",
-                icon="📦",
-            )
-
-        st.html("<div style='height: 0.65rem;'></div>")
-
-        peak_fc_pct = fc_ev.get("peak_projected_occupancy_pct", 79.3)
-        shortage_events = staff_ev.get("shortage_events") or []
-        top_shift = shortage_events[0] if shortage_events else {}
-        cap_desc = (
-            f"Hospital-wide census holds at <strong>{mean_occ_pct}%</strong> "
-            f"({mean_occ_pts} pts baseline across {obs_days} days). "
-            f"7-day forward ML forecast peaks at <strong>{peak_fc_pct}%</strong>."
-        )
-        bn_desc = (
-            f"{top_under.get('department', 'Medicine')} (<strong>{top_under.get('resource_id', 'GB-MED')}</strong>) "
-            f"reports -{top_under.get('staffing_deficit_patients', 0)} staffed capacity deficit; "
-            f"{top_bn.get('department', 'Critical Care')} (<strong>{top_bn.get('resource_id', 'ICU-SICU')}</strong>) is at <strong>{bn_pct}%</strong> demand."
-            if (top_under or top_bn) else t("ai_kt_bn_desc")
-        )
-        shift_desc = (
-            f"7-day roster detects <strong>{staff_ev.get('total_shortage_shifts_count', 0)} shortage shifts</strong> "
-            f"(top gap: {top_shift.get('department', 'Unit')} {top_shift.get('shift', '')} — "
-            f"{top_shift.get('available_count', 0)} available vs {top_shift.get('required_count', 0)} required)."
-            if shortage_events else "All scheduled shifts meet minimum staffing ratios."
-        )
-        stock_desc = (
-            f"<strong>{top_stk.get('item_name', 'Critical Item')} ({top_stk.get('item_id', '')})</strong> "
-            f"at <strong>{top_stk.get('closing_stock', 0)} {top_stk.get('unit', 'units')}</strong> "
-            f"(reorder threshold: {top_stk.get('reorder_threshold', 0)}). Immediate replenishment advised."
-            if stk_count > 0 else f"All {inv_ev.get('total_tracked_skus', 0)} tracked inventory SKUs are above safety thresholds."
-        )
-
-        # Executive Summary: Live Telemetry Key Points
-        st.html(f"""
-        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #1E60F2; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.65rem;">
-                <div style="font-weight: 700; font-size: 0.96rem; color: #0F172A; display: flex; align-items: center; gap: 0.45rem;">
-                    <span>📋</span> {t('ai_takeaways_hdr')}
-                </div>
-                <span style="font-size: 0.72rem; background: #EEF2FF; color: #1E60F2; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 4px;">
-                    {t('ai_evidence_grounded')}
-                </span>
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.65rem;">
-                <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; padding: 0.65rem 0.85rem;">
-                    <div style="font-size: 0.76rem; font-weight: 700; color: #1E60F2; margin-bottom: 0.2rem;">
-                        {t('ai_kt_cap_hdr')}
-                    </div>
-                    <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {cap_desc}
-                    </div>
-                </div>
-
-                <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 6px; padding: 0.65rem 0.85rem;">
-                    <div style="font-size: 0.76rem; font-weight: 700; color: #DC2626; margin-bottom: 0.2rem;">
-                        {t('ai_kt_bn_hdr')}
-                    </div>
-                    <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {bn_desc}
-                    </div>
-                </div>
-
-                <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 6px; padding: 0.65rem 0.85rem;">
-                    <div style="font-size: 0.76rem; font-weight: 700; color: #D97706; margin-bottom: 0.2rem;">
-                        {t('ai_kt_shift_hdr')}
-                    </div>
-                    <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {shift_desc}
-                    </div>
-                </div>
-
-                <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 6px; padding: 0.65rem 0.85rem;">
-                    <div style="font-size: 0.76rem; font-weight: 700; color: #DC2626; margin-bottom: 0.2rem;">
-                        {t('ai_kt_stock_hdr')}
-                    </div>
-                    <div style="font-size: 0.84rem; color: #1E293B; line-height: 1.4;">
-                        {stock_desc}
-                    </div>
-                </div>
-            </div>
-        </div>
-        """)
-
-        with st.expander(t("ai_expand_narrative"), expanded=False):
-            st.html(f"""
-            <div style="font-size: 0.88rem; color: #334155; line-height: 1.6; padding: 0.5rem 0;">
-                {insights.get('executive_summary', 'Detailed executive narrative currently loaded from repository telemetry.')}
-            </div>
-            """)
-
-        # Core Evidence-Supported Findings (Cards)
-        st.markdown(t("ai_core_findings_hdr"))
-        findings = (insights.get("critical_findings") or insights.get("key_findings") or [])[:3]
-
-        col_f1, col_f2, col_f3 = st.columns(3)
-        cols = [col_f1, col_f2, col_f3]
-
-        for idx, item in enumerate(findings):
-            with cols[idx % 3]:
-                risk_lvl = item.get("risk_level", "Medium")
-                badge_bg = "#FEE2E2" if risk_lvl == "High" else "#FEF3C7"
-                badge_fg = "#991B1B" if risk_lvl == "High" else "#92400E"
-
-                st.html(f"""
-                <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem; height: 100%; box-shadow: 0 1px 3px rgba(0,0,0,0.02); display: flex; flex-direction: column; justify-content: space-between;">
-                    <div>
-                        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.4rem;">
-                            <span style="font-size: 0.7rem; font-weight: 700; background: {badge_bg}; color: {badge_fg}; padding: 0.15rem 0.5rem; border-radius: 4px;">
-                                {t('high_priority_badge') if risk_lvl == 'High' else t('medium_priority_badge')}
-                            </span>
-                            <span style="font-size: 0.74rem; color: #64748B; font-weight: 600;">
-                                {item.get('department', 'General')}
-                            </span>
-                        </div>
-                        <div style="font-weight: 700; font-size: 0.92rem; color: #0F172A; margin-bottom: 0.35rem;">
-                            {item.get('title', 'Operational Finding')}
-                        </div>
-                        <div style="font-size: 0.82rem; color: #475569; margin-bottom: 0.55rem; line-height: 1.4;">
-                            {item.get('explanation', '')}
-                        </div>
-                    </div>
-                    <div>
-                        <div style="background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 5px; padding: 0.4rem 0.6rem; font-size: 0.73rem; color: #334155; font-family: monospace; margin-bottom: 0.5rem;">
-                            📊 {item.get('supporting_evidence', '')}
-                        </div>
-                        <div style="font-size: 0.78rem; color: #1E60F2; font-weight: 600;">
-                            👉 {t('ai_directive_lbl')}: <span style="color: #334155; font-weight: normal;">{item.get('suggested_next_step', '')}</span>
-                        </div>
-                    </div>
-                </div>
-                """)
 
     # =========================================================================
     # TAB B: HISTORICAL TREND ANALYSIS (ZERO KEYERROR RESILIENT)
@@ -754,185 +493,5 @@ def show_ai_insights():
                 </div>
             </div>
             """)
-
-    # =========================================================================
-    # TAB F: INTERACTIVE AGENT & WHAT-IF SIMULATOR
-    # =========================================================================
-    with tab_f:
-        st.markdown(t("ai_agent_hdr"))
-        st.html(f"""
-        <div style="font-size: 0.84rem; color: #64748B; margin-bottom: 0.75rem;">
-            {t('ai_agent_desc')}
-        </div>
-        """)
-
-        # Quick Inquiries Chips (execute immediately on click)
-        st.html(f"<div style='font-size: 0.78rem; font-weight: 700; color: #475569; margin-bottom: 0.35rem;'>{t('ai_quick_chips_lbl')}</div>")
-        clicked_chip_prompt = None
-        col_q1, col_q2, col_q3 = st.columns(3)
-        with col_q1:
-            if st.button(t("ai_chip_1"), key="ai_chip_1", width="stretch"):
-                clicked_chip_prompt = "What are the most important risks over the next seven days?"
-            if st.button(t("ai_chip_2"), key="ai_chip_2", width="stretch"):
-                clicked_chip_prompt = "Which department has the most recurring capacity pressure?"
-        with col_q2:
-            if st.button(t("ai_chip_3"), key="ai_chip_3", width="stretch"):
-                clicked_chip_prompt = "Where does our forecasting model make the largest errors?"
-            if st.button(t("ai_chip_4"), key="ai_chip_4", width="stretch"):
-                clicked_chip_prompt = "Which inventory items need closer monitoring?"
-        with col_q3:
-            if st.button(t("ai_chip_5"), key="ai_chip_5", width="stretch"):
-                clicked_chip_prompt = "What happens if demand increases by 15%?"
-            if st.button(t("ai_chip_6"), key="ai_chip_6", width="stretch"):
-                clicked_chip_prompt = "What improvements could reduce the risk of ED overload?"
-
-        st.html("<div style='height: 0.65rem;'></div>")
-
-        # Interactive What-If Scenario Modeler Panel
-        with st.expander(t("ai_whatif_expander"), expanded=False):
-            st.html(f"""
-            <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 0.65rem;">
-                {t('ai_whatif_desc')}
-            </div>
-            """)
-
-            col_w1, col_w2, col_w3 = st.columns(3)
-            with col_w1:
-                surge_pct = st.slider(t("ai_surge_vol_lbl"), min_value=0, max_value=50, value=15, step=5)
-            with col_w2:
-                surge_dur = st.slider(t("ai_surge_dur_lbl"), min_value=1, max_value=7, value=3)
-            with col_w3:
-                beds_offline = st.slider(t("ai_icu_offline_lbl"), min_value=0, max_value=10, value=0)
-
-            if st.button(t("ai_run_sim_btn"), type="secondary"):
-                multiplier = 1.0 + (surge_pct / 100.0)
-                sim_res = run_deterministic_what_if(
-                    surge_multiplier=multiplier,
-                    surge_days=surge_dur,
-                    icu_beds_lost=beds_offline
-                )
-                sim_df = pd.DataFrame(sim_res.get("simulated_daily_trajectory", []))
-
-                peak_pct = sim_res.get("peak_simulated_occupancy_pct", 0)
-                peak_occ = sim_res.get("peak_simulated_occupancy", 0)
-                days_above = sim_res.get("days_above_risk_threshold", 0)
-                breached = sim_res.get("breach_occurred", False)
-
-                st.html(f"""
-                <div style="background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 0.75rem 0.95rem; margin-top: 0.45rem; margin-bottom: 0.65rem;">
-                    <strong>Simulation Result:</strong> Peak Occupancy: <strong>{peak_pct}%</strong> ({peak_occ} patients) • 
-                    Days Above 90% Barrier: <strong>{days_above}</strong> • 
-                    Status: <span style="color: {'#DC2626' if breached else '#059669'}; font-weight: 700;">
-                        {'⚠️ CAPACITY BREACH TRIGGERED' if breached else '✅ OPERATING WITHIN SAFE LIMITS'}
-                    </span>
-                </div>
-                """)
-
-                if not sim_df.empty and "date" in sim_df.columns and "simulated_occupancy_pct" in sim_df.columns:
-                    fig_sim = px.line(
-                        sim_df,
-                        x="date",
-                        y="simulated_occupancy_pct",
-                        title=f"Projected Occupancy Under +{surge_pct}% Surge ({surge_dur} days)",
-                        labels={"simulated_occupancy_pct": "Simulated Bed Occupancy (%)", "date": "Date"},
-                        markers=True,
-                        template="plotly_white"
-                    )
-                    fig_sim.add_hline(y=90.0, line_dash="dash", line_color="#DC2626", annotation_text="90% Capacity Risk Threshold")
-                    fig_sim.update_layout(height=260, margin=dict(l=10, r=10, t=30, b=10))
-                    st.plotly_chart(fig_sim, width="stretch")
-
-        st.html("<div style='height: 0.45rem;'></div>")
-
-        from ui.voice_input import render_voice_query_widget
-
-        if st.session_state.pop("ai_insights_clear_flag", False):
-            st.session_state["ai_insights_query_box"] = ""
-
-        # Question Input Container with Voice symbol positioned cleanly above Clear Chat
-        with st.container(border=True):
-            in_col, voice_col = st.columns([4.2, 0.8], gap="small")
-            with in_col:
-                user_prompt = st.text_input(
-                    t("ai_enter_inquiry_lbl"),
-                    placeholder=t("ai_inquiry_placeholder"),
-                    key="ai_insights_query_box"
-                )
-            with voice_col:
-                st.html("<div style='height: 1.55rem;'></div>")
-                voice_prompt = render_voice_query_widget(
-                    key_prefix="agent",
-                    language=get_current_language(),
-                )
-
-            col_sub1, _, col_sub2 = st.columns([1.4, 2.8, 0.8], gap="small")
-            with col_sub1:
-                send_btn = st.button(t("ai_ask_ai_btn"), key="btn_send_ai_insights", type="primary", width="stretch")
-            with col_sub2:
-                clear_btn = st.button(t("ai_clear_chat_btn"), key="btn_clear_ai_insights", width="stretch")
-
-        if st.session_state.get("agent_voice_msg"):
-            st.warning(st.session_state.pop("agent_voice_msg"))
-
-        if clear_btn:
-            st.session_state["ai_chat_history"] = []
-            st.session_state["ai_insights_clear_flag"] = True
-            st.rerun()
-
-        clean_prompt = clicked_chip_prompt or voice_prompt or ((user_prompt or "").strip() if send_btn else "")
-        if send_btn and not clean_prompt:
-            st.warning(t("ai_empty_question_warn"))
-        elif clean_prompt:
-            with st.spinner(t("ai_agent_thinking")):
-                    try:
-                        ans, tools_trace = answer_agent_question(
-                            question=clean_prompt,
-                            conversation_history=st.session_state["ai_chat_history"],
-                            api_key=current_key,
-                            model_name=st.session_state["selected_xai_model"],
-                            language=get_current_language(),
-                        )
-                    except Exception as exc:
-                        ans = f"⚠️ Unable to process inquiry: {str(exc)}"
-                        tools_trace = []
-                    st.session_state["ai_chat_history"].append({
-                        "role": "user",
-                        "content": clean_prompt
-                    })
-                    st.session_state["ai_chat_history"].append({
-                        "role": "assistant",
-                        "content": ans,
-                        "tools": tools_trace
-                    })
-                    st.session_state["ai_insights_clear_flag"] = True
-                    st.rerun()
-
-        # Display Chat History
-        if st.session_state.get("ai_chat_history"):
-            st.markdown(t("ai_chat_history_hdr"))
-            for msg in reversed(st.session_state["ai_chat_history"]):
-                if msg["role"] == "user":
-                    safe_msg = html.escape(str(msg.get("content", "")), quote=True)
-                    st.html(f"""
-                    <div style="background: #EEF2FF; border-radius: 8px; padding: 0.65rem 0.95rem; margin-bottom: 0.45rem; border-left: 4px solid #1E60F2;">
-                        <strong>{t('ai_user_lbl')}:</strong> {safe_msg}
-                    </div>
-                    """)
-                else:
-                    tools = msg.get("tools", [])
-                    tools_html = ""
-                    if tools:
-                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{html.escape(str(tool_item.get('tool', 'tool')), quote=True)}</code>" for tool_item in tools])
-                        tools_html = f"<div style='font-size:0.73rem; color:#64748B; margin-bottom:0.4rem;'><strong>{t('ai_tools_exec_lbl')}:</strong> {tool_badges}</div>"
-
-                    with st.container(border=True):
-                        st.html(f"""
-                        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem;">
-                            <span style="font-weight: 700; color: #1E60F2; font-size: 0.88rem;">🤖 {t('app_title')} AI:</span>
-                            <span style="font-size: 0.7rem; color: #94A3B8;">{t('ai_grounded_resp_lbl')}</span>
-                        </div>
-                        {tools_html}
-                        """)
-                        st.markdown(msg['content'])
 
     render_footer()

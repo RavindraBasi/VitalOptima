@@ -81,7 +81,6 @@ ALLOWED_SQL_TABLES: Set[str] = {
     "decision_log",
     "scenarios",
     "scenario_simulations",
-    "patient_admissions",
     "demand_forecast_hourly",
 }
 

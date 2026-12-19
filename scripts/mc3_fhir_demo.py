@@ -48,7 +48,7 @@ def main() -> int:
         print("ERROR: Could not authenticate demo admission officer.")
         return 1
 
-    avail = get_available_beds_for_department("Medicine")
+    avail = get_available_beds_for_department("Medicine", actor_user=officer)
     if not avail:
         print("ERROR: No available Medicine beds for demonstration.")
         return 1
@@ -91,12 +91,12 @@ def main() -> int:
     print(f"      Sync result: {sync_res}")
 
     print("[6/8] Verifying admission and Live Bed Board data source = FHIR ...")
-    active = [a for a in get_active_admissions() if a.get("fhir_encounter_id") == enc["id"]]
+    active = [a for a in get_active_admissions(actor_user=officer) if a.get("fhir_encounter_id") == enc["id"]]
     if not active:
         print("ERROR: Admission not found in VitalOptima.")
         return 1
     adm = active[0]
-    board_match = [b for b in get_bed_board_data() if b["bed_number"] == target_bed]
+    board_match = [b for b in get_bed_board_data(actor_user=officer) if b["bed_number"] == target_bed]
     print(f"      Admission: {adm['admission_id']} | Source={adm['data_source']} | Bed={adm['bed_number']}")
     print(f"      Live Bed Board: {board_match[0]['bed_number']} -> {board_match[0]['status']} (source={board_match[0]['data_source']})")
 

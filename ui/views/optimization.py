@@ -5,13 +5,16 @@ Mixed-Integer Linear Programming recommendations with Human-in-the-Loop decision
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import enforce_view_permission, format_safe_ui_error, get_user_display_context, render_footer, render_top_nav
 from ui.views.r2_rostering_panel import render_r2_rostering_panel
 from models.optimizer import ResourceOptimizer
 from db.database import log_decision
 from localization import t
 
 def show_optimization():
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -33,6 +36,15 @@ def show_optimization():
     with tab_beds:
         optimizer = ResourceOptimizer()
         recommendations, opt_res = optimizer.generate_recommendations()
+        try:
+            from services.alert_manager import AlertManager
+            AlertManager().record_optimization_result({
+                "status": opt_res.get("status", "Optimal"),
+                "unmet_demand": sum((opt_res.get("unmet_demand") or {}).values()),
+                "total_reallocated": opt_res.get("total_allocated", 0),
+            })
+        except Exception:
+            pass
 
         # Solver metrics banner
         m1, m2, m3, m4 = st.columns(4)
@@ -51,14 +63,14 @@ def show_optimization():
         for _i, rec in enumerate(recommendations):
             with st.container():
                 st.html(f"""
-                <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-                        <div>
+                <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.05rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.65rem;">
+                        <div style="flex:1 1 210px; min-width:0; overflow-wrap:anywhere;">
                             <span style="background: #EFF6FF; color: #2563EB; font-weight: 700; font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px;">{rec['category']}</span>
                             <h4 style="margin: 0.5rem 0 0.25rem 0; color: #0F172A; font-weight: 700;">{rec['id']}: {rec['title']}</h4>
                             <p style="color: #64748B; font-size: 0.85rem; margin: 0;"><b>Expected Operational Impact:</b> {rec['impact']}</p>
                         </div>
-                        <div style="text-align:right;">
+                        <div style="text-align:right; flex-shrink:0;">
                             <span style="font-size: 0.8rem; color: #64748B;">Model Confidence</span>
                             <div style="font-weight: 800; color: #10B981; font-size: 1.1rem;">{rec['confidence']}</div>
                         </div>
@@ -70,14 +82,18 @@ def show_optimization():
 
                 with btn_col1:
                     if st.button(t("accept_btn"), key=f"acc_{rec['id']}", width="stretch"):
-                        log_decision(
-                            category=rec["category"],
-                            recommendation=rec["title"],
-                            decision="Accepted",
-                            administrator=f"{u_name} ({u_initials})",
-                            rationale="Approved as formulated by OR-Tools."
-                        )
-                        st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        try:
+                            log_decision(
+                                category=rec["category"],
+                                recommendation=rec["title"],
+                                decision="Accepted",
+                                administrator=f"{u_name} ({u_initials})",
+                                rationale="Approved as formulated by OR-Tools.",
+                                actor_user=user,
+                            )
+                            st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        except Exception as exc:
+                            st.error(format_safe_ui_error(exc))
 
                 with btn_col2:
                     modify_clicked = st.button(t("modify_btn"), key=f"mod_btn_{rec['id']}", width="stretch")

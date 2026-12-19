@@ -7,14 +7,16 @@ import pandas as pd
 import streamlit as st
 
 from config import DATA_DIR, HOSPITAL_NAME, get_system_timestamp
+from ui.components import enforce_view_permission, get_user_display_context, render_footer, render_top_nav
 from db.postgres import load_department_resources_dataset, load_staffing_roster_dataset
 from localization import t
 from services.auth_service import get_current_user
 from services.resource_service import upsert_department_resource, upsert_staffing_roster_entry
-from ui.components import get_user_display_context, render_footer, render_top_nav
 
 
 def show_resource_mgmt():
+    if not enforce_view_permission("analytics.view"):
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
     active_user = get_current_user()

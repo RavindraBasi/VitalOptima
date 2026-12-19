@@ -9,7 +9,13 @@ import time
 import pandas as pd
 import streamlit as st
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import get_user_display_context, render_footer, render_top_nav
+from ui.components import (
+    enforce_view_permission,
+    format_safe_ui_error,
+    get_user_display_context,
+    render_footer,
+    render_top_nav,
+)
 from localization import t
 from db.postgres import (
     test_connection, get_table_summary, fetch_table_df,
@@ -22,6 +28,9 @@ def show_postgres_explorer():
     show_historical_data_view()
 
 def show_historical_data_view():
+    user = enforce_view_permission("audit.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -113,11 +122,11 @@ def show_historical_data_view():
             with k_col1:
                 entered_key = st.text_input(
                     "xAI Grok or Gemini API Key:",
-                    value=active_llm_key if has_llm else "",
+                    value="",
                     type="password",
-                    placeholder="xai-... or AIzaSy...",
+                    placeholder="Configured via server environment (or enter session override)",
                     key="pe_gemini_key_input",
-                    help="Supports xAI Grok (XAI_API_KEY) and Google Gemini (GEMINI_API_KEY). Keys entered here are shared across the system."
+                    help="Supports xAI Grok (XAI_API_KEY) and Google Gemini (GEMINI_API_KEY). Stored in memory for this session only."
                 )
             with k_col2:
                 if st.button(t("pe_save_key"), width="stretch", key="pe_save_gemini_key_btn"):
@@ -353,12 +362,14 @@ def show_historical_data_view():
             if st.button(t("pe_sync_btn"), width="stretch"):
                 with st.spinner("Re-syncing all records to PostgreSQL..."):
                     try:
-                        res = sync_csvs_to_postgres()
+                        res = sync_csvs_to_postgres(actor_user=user)
                         st.success(f"Synced {sum(res.values())} records across {len(res)} tables!")
                         time.sleep(1)
                         st.rerun()
                     except Exception as e:
-                        st.error(f"Sync error: {e}")
+                        st.error(
+                            f"Sync error: {format_safe_ui_error(e, fallback='Failed to synchronize datasets to PostgreSQL.')}"
+                        )
 
         # Fetch and show selected table
         with st.spinner(f"Loading '{selected_table}' records..."):

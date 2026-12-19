@@ -57,10 +57,10 @@ class TestAdmissionConcurrencyAndSecurity(unittest.TestCase):
     def test_concurrent_admissions_for_same_bed(self):
         """
         Concurrency Invariant Test:
-        Two simultaneous admission attempts targeting the exact same bed (e.g. 'TEST-BED-999')
+        Two simultaneous admission attempts targeting the exact same valid Medicine bed ('MED-B119')
         must never result in double occupancy. Exactly one must succeed and the other must fail cleanly.
         """
-        bed_id = "TEST-BED-999"
+        bed_id = "MED-B119"
         results = []
         errors = []
 

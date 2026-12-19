@@ -513,11 +513,14 @@ def render_voice_query_widget(
     if err_key not in st.session_state:
         st.session_state[err_key] = ""
 
-    result = _VOICE_BUTTON_COMPONENT(
-        key=f"{key_prefix}_voice_ctrl",
-        data={"language": (language or "en").lower()},
-        on_voice_payload_change=lambda: None,
-    )
+    try:
+        result = _VOICE_BUTTON_COMPONENT(
+            key=f"{key_prefix}_voice_ctrl",
+            data={"language": (language or "en").lower()},
+            on_voice_payload_change=lambda: None,
+        )
+    except Exception:
+        result = None
 
     raw_payload = getattr(result, "voice_payload", None)
     if raw_payload:
