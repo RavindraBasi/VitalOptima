@@ -183,7 +183,7 @@ def show_alert_center_dialog(user_role: Optional[str] = None) -> None:
                         <span style="font-size:0.66rem; font-weight:700; color:{sty['badge_fg']}; background:{sty['badge_bg']}; padding:0.1rem 0.45rem; border-radius:999px;">{sev_lbl} · {state_lbl}</span>
                     </div>
                     <div style="font-size:0.76rem; color:#475569; margin-top:0.15rem;">{desc}</div>
-                    <div style="font-size:0.68rem; color:#94A3B8; margin-top:0.15rem;">{cat_lbl} • {item.get('source_module', '')} • {item.get('timestamp', '')}</div>
+                    <div style="font-size:0.68rem; color:#475569; margin-top:0.15rem;">{cat_lbl} • {item.get('source_module', '')} • {item.get('timestamp', '')}</div>
                 </div>
                 """)
 

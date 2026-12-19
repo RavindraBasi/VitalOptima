@@ -486,7 +486,15 @@ def get_custom_css(theme="Light Mode"):
     }
 
     div[class*="st-key-btn_top_nav_notifications"] button p {
-        display: none !important;
+        position: absolute !important;
+        width: 1px !important;
+        height: 1px !important;
+        padding: 0 !important;
+        margin: -1px !important;
+        overflow: hidden !important;
+        clip: rect(0, 0, 0, 0) !important;
+        white-space: nowrap !important;
+        border: 0 !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {
@@ -1481,6 +1489,37 @@ def get_custom_css(theme="Light Mode"):
         border: none !important;
         box-shadow: none !important;
         padding: 0 !important;
+    }
+
+    /* Global Keyboard Accessibility: High-contrast visible focus indicators */
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [role="button"]:focus-visible,
+    [role="tab"]:focus-visible,
+    [tabindex]:focus-visible {
+        outline: 3px solid #1E60F2 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(30, 96, 242, 0.25) !important;
+    }
+
+    [data-testid="stSidebar"] button:focus-visible,
+    [data-testid="stSidebar"] a:focus-visible,
+    [data-testid="stSidebar"] [tabindex]:focus-visible {
+        outline: 3px solid #93C5FD !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(147, 197, 253, 0.35) !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+            scroll-behavior: auto !important;
+        }
     }
 
     /* Responsive Design System across Desktop, Laptop, Tablet, Mobile */
