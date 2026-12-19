@@ -9,6 +9,7 @@ import base64
 import html
 from datetime import timedelta
 from pathlib import Path
+from localization import t
 
 def escape_html(value) -> str:
     """Safely escape dynamic values before embedding into HTML templates."""
@@ -95,6 +96,7 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_user = escape_html(user_name)
     safe_shift_icon = escape_html(shift["icon"])
     safe_shift_name = escape_html(shift["name"])
+    safe_search_txt = escape_html(t("search_placeholder"))
 
     st.markdown(f"""
     <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
@@ -114,8 +116,8 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             </div>
         </div>
         <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.3rem 0.75rem; color: {text_sec}; font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; width: 240px;">
-                <span>🔍</span> Search resources, patients...
+            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.3rem 0.75rem; color: {text_sec}; font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; width: 210px;">
+                <span>🔍</span> {safe_search_txt}
             </div>
             <div style="position: relative; cursor: pointer; display: flex; align-items: center;">
                 <span style="font-size: 1.1rem;">🔔</span>
@@ -123,10 +125,7 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             </div>
             <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
                 <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
-                <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
-            </div>
-            <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
-                <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
+                <span>{safe_user}</span>
             </div>
         </div>
     </div>
@@ -577,19 +576,19 @@ def render_whatif_simulator_card():
     """
     Renders the What-if Simulator quick trigger card.
     """
-    return """
+    return f"""
     <div class="dashboard-panel" style="margin-bottom:0.75rem;">
         <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>
-            <a href="#" style="font-size:0.78rem; color:#2563EB; font-weight:600; text-decoration:none;">Run Simulation →</a>
+            <div class="panel-title"><span style="color:#2563EB;">🔬</span> {t('nav_simulator')}</div>
+            <a href="#" style="font-size:0.78rem; color:#2563EB; font-weight:600; text-decoration:none;">{t('run_simulation_arrow')}</a>
         </div>
         <div style="display:flex; flex-direction:column; gap:0.45rem;">
             <div style="display:flex; justify-content:space-between; align-items:center; background:#FEF2F2; border:1px solid #FEE2E2; border-radius:8px; padding:0.5rem 0.75rem; cursor:pointer;">
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">🚨</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#DC2626;">+20% Emergency Arrivals</div>
-                        <div style="font-size:0.7rem; color:#64748B;">See impact on resources and shortages</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#DC2626;">{t('whatif_20_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_20_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -599,8 +598,8 @@ def render_whatif_simulator_card():
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">⚠️</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#D97706;">ICU Capacity Reduction</div>
-                        <div style="font-size:0.7rem; color:#64748B;">Simulate temporary loss of ICU beds</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#D97706;">{t('whatif_icu_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_icu_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -610,8 +609,8 @@ def render_whatif_simulator_card():
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">👥</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#7C3AED;">Staff Shortage</div>
-                        <div style="font-size:0.7rem; color:#64748B;">Model reduced staff availability</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#7C3AED;">{t('whatif_staff_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_staff_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -631,17 +630,17 @@ def render_recent_forecasts_table():
     return f"""
     <div class="dashboard-panel" style="margin-top:0;">
         <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">📈</span> Recent Forecasts</div>
-            <span style="font-size:0.7rem; color:#64748B;">Telemetry sync: <b style="color:#0F172A;">{telemetry_time} IST</b></span>
+            <div class="panel-title"><span style="color:#2563EB;">📈</span> {t('recent_forecasts_hdr')}</div>
+            <span style="font-size:0.7rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{telemetry_time} IST</b></span>
         </div>
         <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
             <thead>
                 <tr style="border-bottom:1px solid #E2E8F0; color:#64748B; text-align:left;">
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Target</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Model</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Next 24h (±)</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Confidence</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Last Telemetry</th>
+                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_target')}</th>
+                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_model')}</th>
+                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_next_24h')}</th>
+                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_confidence')}</th>
+                    <th style="padding:0.4rem 0.5rem; font-weight:600;">{t('col_last_telemetry')}</th>
                 </tr>
             </thead>
             <tbody>
@@ -943,16 +942,17 @@ def render_footer():
     Renders the official footer with disclaimer and live IST timestamp.
     """
     from config import get_system_timestamp
+    from localization import t
     ist_time = get_system_timestamp()
 
     st.html(f"""
     <div class="dashboard-footer">
         <div class="footer-brand">
             <span style="color:#10B981; font-size:1.1rem;">🌱</span>
-            <b>VitalOptima</b> <span style="color:#94A3B8;">| AI-powered hospital resource optimization and decision support</span>
+            <b>{t('app_title')}</b> <span style="color:#94A3B8;">| {t('footer_tagline')}</span>
         </div>
         <div>
-            <span class="footer-dot"></span> Last updated: {ist_time} (IST)
+            <span class="footer-dot"></span> {t('footer_last_updated', ist_time=ist_time)}
         </div>
     </div>
     """)

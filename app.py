@@ -19,6 +19,7 @@ from ui.styles import get_custom_css
 from ui.components import escape_html
 from ui.views.login_view import show_login_view
 from services.auth_service import get_current_user, logout_user, has_permission
+from localization import t
 
 # Page configuration
 st.set_page_config(
@@ -64,13 +65,13 @@ if building_path.exists():
 # --- Sidebar Layout ---
 with st.sidebar:
     # VitalOptima Brand & Pulse Logo
-    st.html("""
+    st.html(f"""
     <div class="sidebar-brand">
         <div class="brand-title">
             <span class="brand-logo-mark">🫀</span>
             <span>Vital<span class="brand-optima">Optima</span></span>
         </div>
-        <div class="brand-sub">Smarter Hospitals. Better Decisions.</div>
+        <div class="brand-sub">{escape_html(t("app_tagline"))}</div>
     </div>
     """)
 
@@ -117,13 +118,28 @@ with st.sidebar:
             "Settings"
         ]
 
-    st.html('<div class="sidebar-nav-section">Workspace Modules</div>')
+    nav_label_keys = {
+        "Dashboard": "nav_dashboard",
+        "Admission Workspace": "nav_admission_workspace",
+        "AI Insights & Agent": "nav_ai_insights",
+        "Resource Management": "nav_resource_mgmt",
+        "Demand Forecasting": "nav_demand_forecast",
+        "Optimization": "nav_optimization",
+        "What-if Simulator": "nav_simulator",
+        "Decision Log": "nav_decision_log",
+        "Inventory Forecasting": "nav_inventory",
+        "Historical Data & Records": "nav_historical",
+        "Settings": "nav_settings",
+    }
+
+    st.html(f'<div class="sidebar-nav-section">{escape_html(t("workspace_modules"))}</div>')
 
     with st.container(key="sidebar_nav_menu"):
         for idx, opt in enumerate(nav_options):
             is_active = (opt == st.session_state["current_page"])
+            display_label = t(nav_label_keys.get(opt, opt))
             if st.button(
-                opt,
+                display_label,
                 key=f"nav_btn_{idx}",
                 type="primary" if is_active else "secondary",
                 width="stretch",
@@ -134,7 +150,7 @@ with st.sidebar:
 
     # Sign Out Button
     st.markdown("<div style='height: 0.45rem; border-top: 1px solid rgba(148, 163, 184, 0.18); margin-top: 0.45rem;'></div>", unsafe_allow_html=True)
-    if st.button("🚪 Sign Out", key="btn_sidebar_signout", width="stretch", type="secondary"):
+    if st.button(t("sign_out"), key="btn_sidebar_signout", width="stretch", type="secondary"):
         logout_user()
         st.rerun()
 
@@ -150,7 +166,7 @@ active_view = st.session_state["current_page"]
 
 if active_view == "Admission Workspace":
     if current_user.get("role") != "ADMISSION_OFFICER":
-        st.warning("ℹ️ Admission Workspace is restricted to Admission Officers. Redirecting to Executive Dashboard...")
+        st.warning(t("admission_restricted_notice"))
         st.session_state["current_page"] = "Dashboard"
         st.rerun()
     else:
@@ -158,55 +174,55 @@ if active_view == "Admission Workspace":
         show_admission_workspace()
 elif active_view == "Dashboard":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied: Administrator role required to view the Hospital Operations Dashboard.")
+        st.error(t("access_denied_dashboard"))
     else:
         from ui.views.dashboard import show_dashboard
         show_dashboard()
 elif active_view == "AI Insights & Agent":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied: Administrator role required to view AI Insights.")
+        st.error(t("access_denied_ai"))
     else:
         from ui.views.ai_insights import show_ai_insights
         show_ai_insights()
 elif active_view == "Resource Management":
     if not has_permission(current_user, "analytics.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.resource_mgmt import show_resource_mgmt
         show_resource_mgmt()
 elif active_view == "Demand Forecasting":
     if not has_permission(current_user, "forecasting.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.demand_forecast import show_demand_forecast
         show_demand_forecast()
 elif active_view == "Optimization":
     if not has_permission(current_user, "optimization.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.optimization import show_optimization
         show_optimization()
 elif active_view == "What-if Simulator":
     if not has_permission(current_user, "simulator.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.simulator import show_simulator
         show_simulator()
 elif active_view == "Decision Log":
     if not has_permission(current_user, "decisions.manage"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.decision_log import show_decision_log
         show_decision_log()
 elif active_view in ["Historical Data & Records", "PostgreSQL Explorer"]:
     if not has_permission(current_user, "audit.view"):
-        st.error("⛔ Access Denied.")
+        st.error(t("access_denied"))
     else:
         from ui.views.postgres_explorer import show_historical_data_view
         show_historical_data_view()
 elif active_view in ["Settings", "Settings & Access Management"]:
     if not has_permission(current_user, "users.manage"):
-        st.error("⛔ Access Denied: Administrator role required.")
+        st.error(t("access_denied"))
     else:
         from ui.views.settings_view import show_settings_view
         show_settings_view()
@@ -221,10 +237,10 @@ elif active_view == "Inventory Forecasting":
         u_initials, u_name = get_user_display_context()
         render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
-        st.markdown("""
+        st.markdown(f"""
         <div style="margin-bottom: 1.5rem;">
-            <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">📦 Critical Supplies & Inventory Forecasting</h2>
-            <p style="color: #64748B;">Predictive restocking triggers and burn rates derived from 30-day clinical consumable telemetry.</p>
+            <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">{t("inventory_title")}</h2>
+            <p style="color: #64748B;">{t("inventory_subtitle")}</p>
         </div>
         """, unsafe_allow_html=True)
 

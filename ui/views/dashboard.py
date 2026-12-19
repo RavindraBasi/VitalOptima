@@ -31,6 +31,7 @@ from services.auth_service import get_current_user, require_permission
 from services.admission_service import get_live_bed_metrics
 from ui.bed_board import render_bed_board
 from ui.surge_book import render_surge_book
+from localization import t
 
 
 @st.dialog("🚨 Hospital Incident Alerts & Active Constraints", width="large")
@@ -75,12 +76,12 @@ def show_all_alerts_dialog():
     c1, c2 = st.columns(2)
 
     with c1:
-        if st.button("📊 Open Resource Management & Capacity", key="dlg_btn_res_mgmt", width="stretch", type="primary"):
+        if st.button(t("open_res_mgmt_btn"), key="dlg_btn_res_mgmt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Resource Management"
             st.rerun()
 
     with c2:
-        if st.button("💬 Search Alerts in Hospital Records (AI)", key="dlg_btn_db_search", width="stretch"):
+        if st.button(t("search_alerts_ai_btn"), key="dlg_btn_db_search", width="stretch"):
             st.session_state["current_page"] = "Historical Data & Records"
             st.session_state["last_nlp_query"] = "List all active high severity hospital alerts"
             st.rerun()
@@ -108,13 +109,13 @@ def show_recommendation_details_dialog():
     k1, k2, k3 = st.columns(3)
 
     with k1:
-        st.metric("Expected Improvement", "+18%", "Throughput gain")
+        st.metric(t("expected_improvement"), "+18%", "Throughput gain")
 
     with k2:
-        st.metric("ED Boarding Queue", "-42 Min", "Wait reduction")
+        st.metric(t("ed_boarding_queue"), "-42 Min", "Wait reduction")
 
     with k3:
-        st.metric("Surgery Buffer Impact", "0 Overtime", "Block preserved")
+        st.metric(t("surgery_buffer_impact"), "0 Overtime", "Block preserved")
 
     st.html("""
     <div style="margin-top: 0.75rem;">
@@ -132,12 +133,12 @@ def show_recommendation_details_dialog():
     c1, c2 = st.columns(2)
 
     with c1:
-        if st.button("⚙️ Open Optimization View ➔", key="dlg_btn_goto_opt", width="stretch", type="primary"):
+        if st.button(t("open_opt_view_btn"), key="dlg_btn_goto_opt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Optimization"
             st.rerun()
 
     with c2:
-        if st.button("📋 Open Decision Log Audit Trail ➔", key="dlg_btn_goto_declog", width="stretch"):
+        if st.button(t("open_decision_log_btn"), key="dlg_btn_goto_declog", width="stretch"):
             st.session_state["current_page"] = "Decision Log"
             st.rerun()
 
@@ -155,7 +156,7 @@ def render_interactive_active_alerts():
             st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
 
         with hdr2:
-            if st.button("View all →", key="btn_view_all_alerts_link", type="tertiary"):
+            if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
                 show_all_alerts_dialog()
 
         st.html(f"""
@@ -382,34 +383,34 @@ def render_live_dashboard_kpis():
 
     with k1:
         st.html(render_kpi_card_compact(
-            "🛏️", "General Beds",
-            gen_occ, gen_tot, "Occupied",
+            "🛏️", t("general_beds"),
+            gen_occ, gen_tot, t("occupied"),
             gen_rate, "#3B82F6",
-            gen_avail, "available", "#10B981"
+            gen_avail, t("available"), "#10B981"
         ))
 
     with k2:
         st.html(render_kpi_card_compact(
-            "🫀", "ICU Beds",
-            icu_occ, icu_tot, "Occupied",
+            "🫀", t("icu_beds"),
+            icu_occ, icu_tot, t("occupied"),
             icu_rate, "#8B5CF6",
-            icu_avail, "available", "#10B981"
+            icu_avail, t("available"), "#10B981"
         ))
 
     with k3:
         st.html(render_kpi_card_compact(
-            "👥", "Staff Availability",
-            STAFF_AVAILABLE, STAFF_TOTAL, "On Duty",
+            "👥", t("staff_available"),
+            STAFF_AVAILABLE, STAFF_TOTAL, t("available"),
             STAFF_RATE, "#10B981",
-            STAFF_TOTAL - STAFF_AVAILABLE, "off duty", "#3B82F6"
+            STAFF_TOTAL - STAFF_AVAILABLE, t("off_day"), "#3B82F6"
         ))
 
     with k4:
         st.html(render_kpi_card_compact(
-            "🩺", "Operating Rooms",
-            or_occ, or_tot, "In Use",
+            "🩺", t("operating_suites"),
+            or_occ, or_tot, t("occupied"),
             or_rate, "#06B6D4",
-            or_avail, "available", "#10B981"
+            or_avail, t("available"), "#10B981"
         ))
 
 
@@ -428,20 +429,20 @@ def render_quick_actions():
         qa1, qa2 = st.columns(2)
 
         with qa1:
-            if st.button("📈 Run Forecast", width="stretch", key="qa_run_forecast"):
+            if st.button(f"📈 {t('nav_demand_forecast')}", width="stretch", key="qa_run_forecast"):
                 st.session_state["current_page"] = "Demand Forecasting"
                 st.rerun()
 
-            if st.button("🎛️ Simulator", width="stretch", key="qa_simulator"):
+            if st.button(f"🎛️ {t('nav_simulator')}", width="stretch", key="qa_simulator"):
                 st.session_state["current_page"] = "What-if Simulator"
                 st.rerun()
 
         with qa2:
-            if st.button("⚙️ Optimize", width="stretch", key="qa_optimize"):
+            if st.button(f"⚙️ {t('nav_optimization')}", width="stretch", key="qa_optimize"):
                 st.session_state["current_page"] = "Optimization"
                 st.rerun()
 
-            if st.button("📋 Decision Log", width="stretch", key="qa_decision_log"):
+            if st.button(f"📋 {t('nav_decision_log')}", width="stretch", key="qa_decision_log"):
                 st.session_state["current_page"] = "Decision Log"
                 st.rerun()
 
