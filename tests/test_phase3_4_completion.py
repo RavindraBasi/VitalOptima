@@ -246,3 +246,30 @@ def test_gemini_provider_answer_question_signature():
     ans, tools = provider.answer_question("What is ICU occupancy?", chat_history=[])
     assert isinstance(ans, str) and len(ans) > 0
     assert isinstance(tools, list)
+
+
+def test_storage_mode_routing_and_auth_audit_modularization(tmp_path, monkeypatch):
+    """Verify storage mode routing, centralized logger, and extracted auth_audit re-exports."""
+    _setup_isolated_db(tmp_path, monkeypatch)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DB_PRIMARY_ENGINE", "auto")
+    assert config.is_postgres_primary() is False
+
+    status = db_mod.get_storage_status()
+    assert status["primary_engine"] == "sqlite"
+    assert status["postgres_configured"] is False
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/vitaloptima")
+    assert config.is_postgres_primary() is True
+    monkeypatch.setenv("DB_PRIMARY_ENGINE", "sqlite")
+    assert config.is_postgres_primary() is False
+
+    logger = config.get_logger("vitaloptima.test")
+    assert logger.name == "vitaloptima.test"
+
+    import services.auth_audit as auth_audit
+    import services.auth_service as auth_svc
+
+    assert auth_svc.log_audit_event is auth_audit.log_audit_event
+    assert auth_svc.verify_audit_log_chain is auth_audit.verify_audit_log_chain
+    assert auth_svc.export_audit_chain_checkpoint is auth_audit.export_audit_chain_checkpoint

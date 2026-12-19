@@ -267,7 +267,7 @@ def _build_icu_table(surge: float, icu_outage: float) -> pd.DataFrame:
         ("PACU ICU Surge Annex (Emergency Buffer)", 0, 8, 0.0, 8)
     ]
     rows = []
-    for unit_name, base_beds, cap_beds, share, vents in subunits:
+    for unit_name, base_beds, cap_beds, _share, vents in subunits:
         outage_loss = int(round(cap_beds * (icu_outage / 100.0))) if base_beds > 0 else 0
         eff_cap = max(1, cap_beds - outage_loss) if base_beds > 0 else cap_beds
         add_demand = int(round(base_beds * (surge * 0.8939 / 100.0))) if base_beds > 0 else 0

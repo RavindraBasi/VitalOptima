@@ -136,4 +136,59 @@ def show_optimization():
         df_alloc = pd.DataFrame(opt_res["allocations"])
         st.dataframe(df_alloc, width="stretch", hide_index=True)
 
+        st.markdown("---")
+        with st.expander("🎯 Two-Stage Stochastic & Tail-Risk (CVaR) Surge Hedging", expanded=False):
+            from models.scenario_optimizer import ScenarioGenerator, StochasticResourceOptimizer
+
+            cvar_w = st.slider(
+                "Tail-Risk Aversion Weight (CVaR α=80%)",
+                min_value=0.0,
+                max_value=1.0,
+                value=0.35,
+                step=0.05,
+                key="opt_cvar_weight",
+            )
+            base_demands = {
+                "General_Medical": 25,
+                "Emergency_Trauma": 12,
+                "ICU_Critical": 5,
+                "Surgery_PostOp": 8,
+                "Pediatric": 6,
+            }
+            live_caps = opt_res.get("capacities") or {
+                "Internal Medicine": 22,
+                "Emergency": 15,
+                "ICU": 6,
+                "Surgery": 12,
+                "Pediatrics": 10,
+            }
+            scenarios = ScenarioGenerator.generate_scenarios_from_forecast(base_demands, conformal_halfwidth=24.0)
+            stoch_res = StochasticResourceOptimizer().optimize_stochastic(
+                scenarios=scenarios,
+                available_capacities=live_caps,
+                total_regular_nurses=28,
+                cvar_weight=float(cvar_w),
+            )
+            if stoch_res.get("status") in ("Optimal", "Feasible"):
+                em = stoch_res["expected_metrics"]
+                fs = stoch_res["first_stage_decisions"]
+                sc1, sc2, sc3, sc4 = st.columns(4)
+                sc1.metric("Committed Base Nurses", f"{fs['total_committed_nurses']} / {fs['regular_nurse_budget']}")
+                sc2.metric("Expected Unmet Demand", f"{em['expected_unmet_demand']}")
+                sc3.metric("Worst-Scenario Unmet", f"{em['worst_scenario_unmet']}")
+                sc4.metric("CVaR Recourse Cost", f"${em['cvar_recourse_cost']:,.0f}")
+
+                sc_rows = [
+                    {
+                        "Scenario": s["scenario_name"],
+                        "Probability": f"{s['probability'] * 100:.0f}%",
+                        "Total Demand": s["total_demand"],
+                        "Allocated": s["allocated"],
+                        "Unmet": s["unmet_count"],
+                        "Supplemental Nurses": s["total_supplemental_nurses"],
+                    }
+                    for s in stoch_res["scenarios_evaluated"]
+                ]
+                st.dataframe(pd.DataFrame(sc_rows), width="stretch", hide_index=True)
+
     render_footer()

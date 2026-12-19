@@ -1578,7 +1578,7 @@ class NurseRosterOptimizer:
         for n_idx, nurse in enumerate(nurses):
             gk = (nurse.home_department, nurse.employment_type, nurse.contracted_hours)
             groups.setdefault(gk, []).append(n_idx)
-        for gk_idx, (gk, idxs) in enumerate(groups.items()):
+        for gk_idx, (_gk, idxs) in enumerate(groups.items()):
             if len(idxs) > 1 and max(nurse_max_shifts_list[i] for i in idxs) > 0:
                 ub_g = max(nurse_max_shifts_list[i] for i in idxs)
                 g_max = model.NewIntVar(0, ub_g, f"gmax_{gk_idx}")
