@@ -80,6 +80,7 @@ class FhirClient:
         self._headers = {
             "Accept": "application/fhir+json, application/json",
             "Content-Type": "application/fhir+json",
+            "Cache-Control": "no-cache",
         }
         bearer = os.getenv("FHIR_AUTH_TOKEN", "").strip()
         if bearer:
