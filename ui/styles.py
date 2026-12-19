@@ -15,14 +15,22 @@ def get_custom_css(theme="Light Mode"):
 
     css = """
     <style>
-    /* Google Fonts */
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    /* Google Fonts (Latin + Telugu + Devanagari/Hindi Unicode support) */
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Telugu:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
 
     /* Global resets & typography */
     html, body, [class*="css"], .stApp {
-        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+        font-family: 'Plus Jakarta Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', 'Nirmala UI', 'Mangal', 'Gautami', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
         background-color: VAR_BODY_BG !important;
         color: VAR_TEXT_PRIMARY !important;
+    }
+
+    /* Ensure longer Telugu/Hindi button & tab labels wrap cleanly without clipping */
+    .stButton > button, button[data-baseweb="tab"] {
+        white-space: normal !important;
+        word-break: break-word !important;
+        line-height: 1.3 !important;
+        min-height: 2.3rem;
     }
 
     /* Global container text */
