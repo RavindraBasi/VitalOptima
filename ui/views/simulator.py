@@ -9,10 +9,16 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer, escape_html, get_user_display_context, enforce_view_permission, format_safe_ui_error
+from ui.components import (
+    enforce_view_permission,
+    escape_html,
+    format_safe_ui_error,
+    get_user_display_context,
+    render_footer,
+    render_top_nav,
+)
 from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
-from services.auth_service import get_current_user
 from models.simulator import ScenarioSimulator
 from models.simulator_nlp import parse_what_if_query, SIMULATOR_PROMPT_CHIPS
 from localization import t
@@ -25,7 +31,7 @@ from models.scenario_optimizer import (
 
 
 def show_simulator():
-    user = enforce_view_permission("simulator.view")
+    user = enforce_view_permission("analytics.view")
     if not user:
         return
     u_initials, u_name = get_user_display_context()
@@ -98,9 +104,9 @@ def show_simulator():
             with k_col1:
                 entered_key = st.text_input(
                     "Enter xAI Grok or Gemini API Key:",
-                    value="",
+                    value=active_gemini_key if has_key else "",
                     type="password",
-                    placeholder="Server key active (enter session override if needed)" if has_key else "xai-... or AIzaSy...",
+                    placeholder="xai-... or AIzaSy...",
                     label_visibility="collapsed",
                     key="sim_gemini_key_input"
                 )
@@ -877,7 +883,7 @@ def show_simulator():
                 key=f"sim_dec_rat_{selected_preset}"
             )
 
-        current_user = get_current_user() or user
+        current_user = st.session_state.get("authenticated_user", {})
         current_admin = current_user.get("full_name") or ADMIN_USER
 
         if st.button(t("sim_commit_btn"), type="primary", key="btn_commit_decision"):
@@ -901,7 +907,7 @@ def show_simulator():
         st.markdown("</div>", unsafe_allow_html=True)
 
         # Saved Scenarios History
-        saved_scenarios = get_scenarios(limit=10, actor_user=user)
+        saved_scenarios = get_scenarios(limit=10)
         if saved_scenarios:
             with st.expander(f"📜 View Saved Scenarios in PostgreSQL ({len(saved_scenarios)} recorded)", expanded=False):
                 sc_data = []

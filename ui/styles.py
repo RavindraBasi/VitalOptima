@@ -214,6 +214,55 @@ def get_custom_css(theme="Light Mode"):
     /* Main background */
     .stApp {
         background-color: VAR_BODY_BG !important;
+        max-width: 100% !important;
+        overflow-x: clip !important;
+    }
+
+    html, body,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"] {
+        max-width: 100% !important;
+        overflow-x: clip !important;
+    }
+
+    /* Fluid flex/grid children prevent horizontal overflow across all viewports */
+    [data-testid="stHorizontalBlock"],
+    [data-testid="stColumn"],
+    [data-testid="stVerticalBlock"],
+    .element-container,
+    div[class*="st-key-panel_"] {
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+
+    /* Wide tables, charts, and tab strips scroll internally rather than overflowing the page */
+    [data-testid="stDataFrame"],
+    [data-testid="stTable"],
+    [data-testid="stPlotlyChart"],
+    .js-plotly-plot {
+        max-width: 100% !important;
+        overflow-x: auto !important;
+    }
+
+    [data-baseweb="tab-list"] {
+        overflow-x: auto !important;
+        flex-wrap: nowrap !important;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+        max-width: 100% !important;
+    }
+
+    [data-baseweb="tab"] {
+        flex-shrink: 0 !important;
+        white-space: nowrap !important;
+    }
+
+    /* Keep sidebar collapse/expand control comfortably clickable on touch devices */
+    [data-testid="stSidebarCollapsedControl"],
+    [data-testid="collapsedControl"] {
+        min-width: 44px !important;
+        min-height: 44px !important;
+        z-index: 1000 !important;
     }
 
     /* Transparent Streamlit Header */
@@ -437,7 +486,15 @@ def get_custom_css(theme="Light Mode"):
     }
 
     div[class*="st-key-btn_top_nav_notifications"] button p {
-        display: none !important;
+        position: absolute !important;
+        width: 1px !important;
+        height: 1px !important;
+        padding: 0 !important;
+        margin: -1px !important;
+        overflow: hidden !important;
+        clip: rect(0, 0, 0, 0) !important;
+        white-space: nowrap !important;
+        border: 0 !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {
@@ -1434,6 +1491,37 @@ def get_custom_css(theme="Light Mode"):
         padding: 0 !important;
     }
 
+    /* Global Keyboard Accessibility: High-contrast visible focus indicators */
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    [role="button"]:focus-visible,
+    [role="tab"]:focus-visible,
+    [tabindex]:focus-visible {
+        outline: 3px solid #1E60F2 !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(30, 96, 242, 0.25) !important;
+    }
+
+    [data-testid="stSidebar"] button:focus-visible,
+    [data-testid="stSidebar"] a:focus-visible,
+    [data-testid="stSidebar"] [tabindex]:focus-visible {
+        outline: 3px solid #93C5FD !important;
+        outline-offset: 2px !important;
+        box-shadow: 0 0 0 4px rgba(147, 197, 253, 0.35) !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+            scroll-behavior: auto !important;
+        }
+    }
+
     /* Responsive Design System across Desktop, Laptop, Tablet, Mobile */
     @media (max-width: 1280px) {
         .block-container {
@@ -1480,15 +1568,20 @@ def get_custom_css(theme="Light Mode"):
 
     @media (max-width: 768px) {
         .block-container {
-            padding-top: 0.65rem !important;
+            padding-top: 2.75rem !important;
             padding-left: 0.65rem !important;
             padding-right: 0.65rem !important;
+            padding-bottom: 5rem !important;
         }
-        .top-nav-container {
+        .top-nav-container,
+        div[class*="st-key-top_nav_bar"] > div {
             flex-direction: column !important;
             gap: 0.5rem !important;
-            align-items: flex-start !important;
-            padding: 0.65rem 0.85rem !important;
+            align-items: stretch !important;
+        }
+        div[class*="st-key-top_nav_bar"] div {
+            flex-wrap: wrap !important;
+            max-width: 100% !important;
         }
         .welcome-header-container {
             flex-direction: column !important;
@@ -1502,6 +1595,94 @@ def get_custom_css(theme="Light Mode"):
             flex-direction: column !important;
             gap: 0.5rem !important;
             text-align: center !important;
+            padding-right: 1rem !important;
+            padding-bottom: 4.5rem !important;
+        }
+        /* Comfortable touch targets (>= 44px) for buttons, tabs, and inputs on mobile/tablet */
+        .stButton > button,
+        [data-baseweb="tab"],
+        [data-baseweb="select"] > div,
+        [data-testid="stDateInput"] input,
+        [data-testid="stTextInput"] input,
+        [data-testid="stNumberInput"] input,
+        [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button,
+        [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {
+            min-height: 44px !important;
+        }
+        [data-testid="stForm"],
+        [data-testid="stDateInput"],
+        [data-testid="stMultiSelect"],
+        [data-testid="stTextInput"],
+        [data-testid="stNumberInput"],
+        [data-testid="stSelectbox"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+        }
+        [data-testid="stMetric"] {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            overflow-wrap: anywhere !important;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: clamp(1.15rem, 4.5vw, 1.65rem) !important;
+            white-space: normal !important;
+        }
+        [data-testid="stDataFrame"],
+        [data-testid="stTable"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            overflow-x: auto !important;
+            -webkit-overflow-scrolling: touch;
+        }
+        [data-testid="stSidebar"] {
+            max-width: 85vw !important;
+        }
+        [data-testid="stSidebar"] div[class*="st-key-sidebar_nav_menu"] button p {
+            white-space: normal !important;
+            line-height: 1.25 !important;
+        }
+        [data-testid="stDialog"] > div,
+        [role="dialog"] {
+            max-width: calc(100vw - 16px) !important;
+            width: calc(100vw - 16px) !important;
+            max-height: 90vh !important;
+            overflow-y: auto !important;
+            margin: 8px auto !important;
+        }
+        [data-baseweb="popover"] {
+            max-width: calc(100vw - 16px) !important;
+        }
+        h1 { font-size: clamp(1.3rem, 5vw, 1.75rem) !important; overflow-wrap: anywhere !important; }
+        h2 { font-size: clamp(1.15rem, 4.4vw, 1.5rem) !important; overflow-wrap: anywhere !important; }
+        h3 { font-size: clamp(1.0rem, 3.8vw, 1.25rem) !important; overflow-wrap: anywhere !important; }
+    }
+
+    @media (max-width: 480px) {
+        .block-container {
+            padding-top: 2.6rem !important;
+            padding-left: 0.45rem !important;
+            padding-right: 0.45rem !important;
+            padding-bottom: 5.25rem !important;
+        }
+        .kpi-card-mockup {
+            padding: 0.65rem 0.75rem !important;
+        }
+        .kpi-mockup-num {
+            font-size: 1.2rem !important;
+        }
+        div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
+            padding: 0.65rem 0.7rem !important;
+            border-radius: 10px !important;
+        }
+        div[class*="st-key-btn_floating_ai_trigger"] button,
+        div[data-testid*="btn_floating_ai_trigger"] button {
+            bottom: 14px !important;
+            right: 14px !important;
+            width: 48px !important;
+            height: 48px !important;
+            min-height: 48px !important;
+            font-size: 1.2rem !important;
         }
     }
     /* Floating AI Assistant Trigger & Insights Drawer */

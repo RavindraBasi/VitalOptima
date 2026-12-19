@@ -393,12 +393,14 @@ def render_r2_rostering_panel() -> None:
         if (agg["Shortage"] > 0).any():
             fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Shortage"], name=t("shortage"), marker_color="#DC2626"))
         fig_cov.update_layout(
-            barmode="group", height=280, margin=dict(l=30, r=20, t=20, b=30),
+            autosize=True,
+            barmode="group", height=280, margin=dict(l=32, r=12, t=44, b=36),
             paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-            yaxis=dict(title=t("nurse_shifts_axis"), gridcolor="#F1F5F9"),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+            xaxis=dict(automargin=True),
+            yaxis=dict(title=t("nurse_shifts_axis"), gridcolor="#F1F5F9", automargin=True),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
         )
-        st.plotly_chart(fig_cov, width="stretch", config={"displayModeBar": False})
+        st.plotly_chart(fig_cov, width="stretch", config={"responsive": True, "displayModeBar": False})
 
     with sub_tab_whatif:
         st.markdown(f"#### {t('what_if_header')}")
@@ -468,13 +470,14 @@ def render_r2_rostering_panel() -> None:
             )
             fig_sw.add_hline(y=100, line_dash="dot", line_color="#94A3B8")
             fig_sw.update_layout(
-                height=300, margin=dict(l=40, r=20, t=25, b=35),
+                autosize=True,
+                height=300, margin=dict(l=32, r=12, t=44, b=36),
                 paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-                xaxis=dict(title=t("total_certified_nurses_axis"), gridcolor="#F1F5F9"),
-                yaxis=dict(title=t("coverage_compliance_axis"), range=[0, 108], gridcolor="#F1F5F9"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                xaxis=dict(title=t("total_certified_nurses_axis"), gridcolor="#F1F5F9", automargin=True),
+                yaxis=dict(title=t("coverage_compliance_axis"), range=[0, 108], gridcolor="#F1F5F9", automargin=True),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
             )
-            st.plotly_chart(fig_sw, width="stretch", config={"displayModeBar": False})
+            st.plotly_chart(fig_sw, width="stretch", config={"responsive": True, "displayModeBar": False})
             st.dataframe(sweep_df, width="stretch", hide_index=True)
         else:
             st.caption("Enable the toggle above to run the 7-point CP-SAT capacity sweep.")

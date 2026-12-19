@@ -5,14 +5,14 @@ Mixed-Integer Linear Programming recommendations with Human-in-the-Loop decision
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, get_user_display_context, enforce_view_permission, format_safe_ui_error
+from ui.components import enforce_view_permission, format_safe_ui_error, get_user_display_context, render_footer, render_top_nav
 from ui.views.r2_rostering_panel import render_r2_rostering_panel
 from models.optimizer import ResourceOptimizer
 from db.database import log_decision
 from localization import t
 
 def show_optimization():
-    user = enforce_view_permission("optimization.view")
+    user = enforce_view_permission("analytics.view")
     if not user:
         return
     u_initials, u_name = get_user_display_context()
@@ -63,14 +63,14 @@ def show_optimization():
         for _i, rec in enumerate(recommendations):
             with st.container():
                 st.html(f"""
-                <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-                        <div>
+                <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.05rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.65rem;">
+                        <div style="flex:1 1 210px; min-width:0; overflow-wrap:anywhere;">
                             <span style="background: #EFF6FF; color: #2563EB; font-weight: 700; font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px;">{rec['category']}</span>
                             <h4 style="margin: 0.5rem 0 0.25rem 0; color: #0F172A; font-weight: 700;">{rec['id']}: {rec['title']}</h4>
                             <p style="color: #64748B; font-size: 0.85rem; margin: 0;"><b>Expected Operational Impact:</b> {rec['impact']}</p>
                         </div>
-                        <div style="text-align:right;">
+                        <div style="text-align:right; flex-shrink:0;">
                             <span style="font-size: 0.8rem; color: #64748B;">Model Confidence</span>
                             <div style="font-weight: 800; color: #10B981; font-size: 1.1rem;">{rec['confidence']}</div>
                         </div>
@@ -106,38 +106,30 @@ def show_optimization():
                     mod_text = st.text_input(f"Specify modification for {rec['id']}:", key=f"mod_in_{rec['id']}", placeholder="e.g. Reduce count to 3, route remaining 2 to surgical annex...")
                     mod_reason = st.text_input("Clinical or operational justification:", key=f"mod_rs_{rec['id']}", placeholder="e.g. Attending physician requested extra isolation buffer...")
                     if st.button("Save Modified Allocation", key=f"save_mod_{rec['id']}"):
-                        try:
-                            log_decision(
-                                category=rec["category"],
-                                recommendation=rec["title"],
-                                decision="Modified",
-                                modified_details=mod_text,
-                                administrator=f"{u_name} ({u_initials})",
-                                rationale=mod_reason,
-                                actor_user=user,
-                            )
-                            st.session_state[f"show_mod_{rec['id']}"] = False
-                            st.success(f"Recommendation {rec['id']} modified and logged.")
-                        except Exception as exc:
-                            st.error(format_safe_ui_error(exc))
+                        log_decision(
+                            category=rec["category"],
+                            recommendation=rec["title"],
+                            decision="Modified",
+                            modified_details=mod_text,
+                            administrator=f"{u_name} ({u_initials})",
+                            rationale=mod_reason
+                        )
+                        st.session_state[f"show_mod_{rec['id']}"] = False
+                        st.success(f"Recommendation {rec['id']} modified and logged.")
 
                 if reject_clicked or st.session_state.get(f"show_rej_{rec['id']}", False):
                     st.session_state[f"show_rej_{rec['id']}"] = True
                     rej_reason = st.text_input(f"State rationale for rejecting {rec['id']}:", key=f"rej_rs_{rec['id']}", placeholder="e.g. Incoming emergency flight from regional hospital requires beds...")
                     if st.button("Confirm Rejection", key=f"save_rej_{rec['id']}"):
-                        try:
-                            log_decision(
-                                category=rec["category"],
-                                recommendation=rec["title"],
-                                decision="Rejected",
-                                administrator=f"{u_name} ({u_initials})",
-                                rationale=rej_reason,
-                                actor_user=user,
-                            )
-                            st.session_state[f"show_rej_{rec['id']}"] = False
-                            st.warning(f"Recommendation {rec['id']} rejected. Decision logged to audit history.")
-                        except Exception as exc:
-                            st.error(format_safe_ui_error(exc))
+                        log_decision(
+                            category=rec["category"],
+                            recommendation=rec["title"],
+                            decision="Rejected",
+                            administrator=f"{u_name} ({u_initials})",
+                            rationale=rej_reason
+                        )
+                        st.session_state[f"show_rej_{rec['id']}"] = False
+                        st.warning(f"Recommendation {rec['id']} rejected. Decision logged to audit history.")
 
         st.markdown("---")
         st.markdown(f"### {t('milp_matrix_title')}")
