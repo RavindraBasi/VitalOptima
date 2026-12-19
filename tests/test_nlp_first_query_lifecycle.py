@@ -203,6 +203,21 @@ class TestNLPFirstQueryLifecycle(unittest.TestCase):
         self.assertEqual(res_beds["status"], "success")
         self.assertIn("General Beds", res_beds["answer"])
 
+        res_dept_wise = handle_dashboard_qa_request(self.admin_auth, "total beds available department wise")
+        self.assertEqual(res_dept_wise["status"], "success")
+        self.assertIn("Medicine", res_dept_wise["answer"])
+        self.assertIn("Orthopedics", res_dept_wise["answer"])
+        self.assertIn("Medical ICU", res_dept_wise["answer"])
+
+        res_ortho = handle_dashboard_qa_request(self.admin_auth, "how many beds are available in Orthopedics?")
+        self.assertEqual(res_ortho["status"], "success")
+        self.assertIn("Orthopedics", res_ortho["answer"])
+
+        res_icu_nurses = handle_dashboard_qa_request(self.admin_auth, "how many nurses are currently active in ICU section")
+        self.assertEqual(res_icu_nurses["status"], "success")
+        self.assertIn("ICU Nurses", res_icu_nurses["answer"])
+        self.assertNotIn("ICU Utilization:", res_icu_nurses["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()
