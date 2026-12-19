@@ -1,15 +1,24 @@
 """
 VitalOptima Configuration and Constants
 """
+import os
 from pathlib import Path
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 PROJECT_ROOT = BASE_DIR
 DATA_DIR = BASE_DIR / "data"
 ASSETS_DIR = BASE_DIR / "assets"
 DB_DIR = BASE_DIR / "db"
 DB_PATH = DB_DIR / "vitaloptima.db"
 ML_OUTPUTS_DIR = BASE_DIR / "ml_outputs"
+
+# HL7 FHIR R4 Configuration (overridable via environment variables)
+FHIR_BASE_URL = os.getenv("FHIR_BASE_URL", "http://localhost:8080/fhir").rstrip("/")
+FHIR_VERSION = os.getenv("FHIR_VERSION", "R4")
+FHIR_TIMEOUT_SECONDS = float(os.getenv("FHIR_TIMEOUT_SECONDS", "10.0"))
+FHIR_MAX_RETRIES = int(os.getenv("FHIR_MAX_RETRIES", "3"))
 
 from datetime import datetime, timezone, timedelta
 

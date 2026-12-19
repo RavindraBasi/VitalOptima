@@ -237,12 +237,23 @@ def render_live_admission_workspace(user: dict):
         </div>
         """, unsafe_allow_html=True)
 
-        f_col1, f_col2 = st.columns([1.5, 2.5])
+        f_col1, f_col2, f_col3 = st.columns([1.4, 2.2, 1.0])
         with f_col1:
             all_dept_filters = ["All Departments"] + sorted(list(set([a["department"] for a in active_admissions])))
             chosen_dept = st.selectbox("Filter Roster by Department", all_dept_filters, key="roster_filter_dept")
         with f_col2:
             search_query = st.text_input("🔍 Search Active Patient (Name, ID, Bed)", placeholder="Search by name, PAT-ID or bed...")
+        with f_col3:
+            st.markdown("<div style='height: 1.65rem;'></div>", unsafe_allow_html=True)
+            if st.button("🔄 Sync FHIR", key="roster_sync_fhir_btn", width="stretch"):
+                from services.fhir_sync_service import process_fhir_sync_queue, sync_incoming_encounters
+                in_res = sync_incoming_encounters(actor_user=user)
+                out_res = process_fhir_sync_queue()
+                if in_res.get("success"):
+                    st.toast(f"FHIR Sync: {in_res['imported']} admitted, {in_res['discharged']} discharged, {out_res['synced']} outbound synced.")
+                else:
+                    st.warning(f"FHIR sync notice: {'; '.join(in_res.get('errors') or ['Server unreachable'])}")
+                st.rerun()
 
         filtered_roster = active_admissions
         if chosen_dept != "All Departments":
@@ -261,6 +272,14 @@ def render_live_admission_workspace(user: dict):
             st.info("No active admissions found matching the selected criteria.")
         else:
             # Display roster table
+            def _fmt_sync(val: str) -> str:
+                s = str(val or "PENDING").upper()
+                if s == "SYNCED":
+                    return "SYNCED"
+                if s == "FAILED":
+                    return "SYNC FAILED"
+                return "SYNC PENDING"
+
             roster_df = pd.DataFrame([{
                 "Admission ID": a["admission_id"],
                 "Patient ID": a["patient_id"],
@@ -268,9 +287,11 @@ def render_live_admission_workspace(user: dict):
                 "Age/Sex": f"{a.get('age', '-')} / {a.get('gender', '-')}",
                 "Department": a["department"],
                 "Bed Assigned": a.get("bed_number") or "Unassigned",
+                "Source": str(a.get("data_source") or "LOCAL").upper(),
+                "FHIR Encounter": a.get("fhir_encounter_id") or "—",
+                "Sync Status": _fmt_sync(a.get("fhir_sync_status")),
                 "Admission Type": a["admission_type"],
                 "Admitted At": a["admitted_at"],
-                "Admitted By": a.get("admitted_by", "Officer"),
                 "Status": a["status"]
             } for a in filtered_roster])
 
