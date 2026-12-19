@@ -186,15 +186,45 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
         )
 
         status = html.escape(str(status_value))
+        data_source = str(bed.get("data_source") or "LOCAL").upper()
+        fhir_sync_status = str(bed.get("fhir_sync_status") or "").upper()
+        fhir_enc_id = bed.get("fhir_encounter_id") or ""
+        sync_label = (
+            "SYNC FAILED" if fhir_sync_status == "FAILED"
+            else "SYNC PENDING" if fhir_sync_status in ("PENDING", "RETRYING")
+            else "SYNCED" if fhir_sync_status == "SYNCED"
+            else ""
+        )
+        source_line = (
+            f"\nSource: {data_source}" + (f" ({sync_label})" if sync_label else "") + (f"\nFHIR Encounter: {fhir_enc_id}" if fhir_enc_id else "")
+            if status_value == "Occupied" and bed.get("admission_id")
+            else ""
+        )
 
         tooltip = html.escape(
             f"Bed: {bed_number}\n"
             f"Department: {department}\n"
             f"Status: {status_value}\n"
             f"Patient: {bed.get('patient_name') or 'No active patient'}\n"
-            f"Patient ID: {bed.get('patient_id') or 'N/A'}",
+            f"Patient ID: {bed.get('patient_id') or 'N/A'}{source_line}",
             quote=True
         )
+
+        source_badge = ""
+        if status_value == "Occupied" and bed.get("admission_id"):
+            if data_source == "FHIR":
+                source_badge = (
+                    "<div style=\"font-size:9px;font-weight:700;color:#0F766E;background:#CCFBF1;"
+                    "padding:1px 5px;border-radius:4px;width:fit-content;\">🔗 FHIR"
+                    + (f" · {sync_label}" if sync_label else "")
+                    + "</div>"
+                )
+            elif fhir_sync_status in ("FAILED", "PENDING", "RETRYING", "SYNCED"):
+                fg, bg = ("#991B1B", "#FEE2E2") if fhir_sync_status == "FAILED" else (("#92400E", "#FEF3C7") if fhir_sync_status in ("PENDING", "RETRYING") else ("#334155", "#E2E8F0"))
+                source_badge = (
+                    f"<div style=\"font-size:9px;font-weight:700;color:{fg};background:{bg};"
+                    f"padding:1px 5px;border-radius:4px;width:fit-content;\">LOCAL · {sync_label}</div>"
+                )
 
         if is_surge_held:
             card_border = "2px solid #9333EA"
@@ -257,6 +287,7 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
                     {status}
                 </div>
                 {freeing_badge}
+                {source_badge}
 
                 <div style="
                     font-size:10px;
@@ -479,6 +510,7 @@ def _render_compact_bed_board(beds):
         </div>
     """)
 
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
     # Show a limited number of beds in the dashboard.
     preview_limit = 18
 
@@ -497,6 +529,12 @@ def _render_compact_bed_board(beds):
         if k not in seen_keys:
             featured.append(b)
             seen_keys.add(k)
+    for b in beds:
+        if b.get("status") == "Occupied" and str(b.get("data_source") or "").upper() == "FHIR":
+            k = (b.get("department"), b.get("bed_number"))
+            if k not in seen_keys:
+                featured.append(b)
+                seen_keys.add(k)
     for target_status in ("EVS Cleaning", "Maintenance", "Blocked", "Unavailable"):
         matches = [b for b in beds if b.get("status") == target_status]
         for b in matches[:2]:
@@ -728,7 +766,7 @@ def _render_full_bed_board(
         </div>
     """)
 
-    st.divider()
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
     # Complete hospital bed visualization
     st.markdown("#### Individual Bed Status")
@@ -751,7 +789,7 @@ def _render_full_bed_board(
         freeing_bed_ids=full_freeing_ids
     )
 
-    st.divider()
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
     _render_bed_legend(
         last_read=f"{get_bed_board_last_updated()} | Use Refresh to retrieve updated records."

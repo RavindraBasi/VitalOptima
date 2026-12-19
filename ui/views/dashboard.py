@@ -31,6 +31,7 @@ from services.auth_service import get_current_user, require_permission
 from services.admission_service import get_live_bed_metrics
 from ui.bed_board import render_bed_board
 from ui.surge_book import render_surge_book
+from localization import t
 
 
 @st.dialog("🚨 Hospital Incident Alerts & Active Constraints", width="large")
@@ -75,12 +76,12 @@ def show_all_alerts_dialog():
     c1, c2 = st.columns(2)
 
     with c1:
-        if st.button("📊 Open Resource Management & Capacity", key="dlg_btn_res_mgmt", width="stretch", type="primary"):
+        if st.button(t("open_res_mgmt_btn"), key="dlg_btn_res_mgmt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Resource Management"
             st.rerun()
 
     with c2:
-        if st.button("💬 Search Alerts in Hospital Records (AI)", key="dlg_btn_db_search", width="stretch"):
+        if st.button(t("search_alerts_ai_btn"), key="dlg_btn_db_search", width="stretch"):
             st.session_state["current_page"] = "Historical Data & Records"
             st.session_state["last_nlp_query"] = "List all active high severity hospital alerts"
             st.rerun()
@@ -108,13 +109,13 @@ def show_recommendation_details_dialog():
     k1, k2, k3 = st.columns(3)
 
     with k1:
-        st.metric("Expected Improvement", "+18%", "Throughput gain")
+        st.metric(t("expected_improvement"), "+18%", "Throughput gain")
 
     with k2:
-        st.metric("ED Boarding Queue", "-42 Min", "Wait reduction")
+        st.metric(t("ed_boarding_queue"), "-42 Min", "Wait reduction")
 
     with k3:
-        st.metric("Surgery Buffer Impact", "0 Overtime", "Block preserved")
+        st.metric(t("surgery_buffer_impact"), "0 Overtime", "Block preserved")
 
     st.html("""
     <div style="margin-top: 0.75rem;">
@@ -132,12 +133,12 @@ def show_recommendation_details_dialog():
     c1, c2 = st.columns(2)
 
     with c1:
-        if st.button("⚙️ Open Optimization View ➔", key="dlg_btn_goto_opt", width="stretch", type="primary"):
+        if st.button(t("open_opt_view_btn"), key="dlg_btn_goto_opt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Optimization"
             st.rerun()
 
     with c2:
-        if st.button("📋 Open Decision Log Audit Trail ➔", key="dlg_btn_goto_declog", width="stretch"):
+        if st.button(t("open_decision_log_btn"), key="dlg_btn_goto_declog", width="stretch"):
             st.session_state["current_page"] = "Decision Log"
             st.rerun()
 
@@ -149,13 +150,13 @@ def render_interactive_active_alerts():
     t_bed = (now - timedelta(hours=3, minutes=10)).strftime("%H:%M")
 
     with st.container(border=True, key="panel_active_alerts"):
-        hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
 
         with hdr2:
-            if st.button("View all →", key="btn_view_all_alerts_link", type="tertiary"):
+            if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
                 show_all_alerts_dialog()
 
         st.html(f"""
@@ -207,13 +208,13 @@ def render_interactive_active_alerts():
 
 def render_interactive_ai_recommendation():
     with st.container(border=True, key="panel_ai_recommendation"):
-        hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
 
         with hdr2:
-            if st.button("View details →", key="btn_view_rec_details_link", type="tertiary"):
+            if st.button("Details →", key="btn_view_rec_details_link", type="tertiary"):
                 show_recommendation_details_dialog()
 
         rec_status = st.session_state.get("rec_decision_status")
@@ -312,13 +313,13 @@ def render_interactive_ai_recommendation():
 
 def render_interactive_whatif_simulator_card():
     with st.container(border=True, key="panel_whatif_simulator"):
-        hdr1, hdr2 = st.columns([2.5, 1.5], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
 
         with hdr2:
-            if st.button("Run Simulation →", key="btn_run_sim_trigger_link", type="tertiary"):
+            if st.button("Simulate →", key="btn_run_sim_trigger_link", type="tertiary"):
                 st.session_state["current_page"] = "What-if Simulator"
                 st.rerun()
 
@@ -382,34 +383,34 @@ def render_live_dashboard_kpis():
 
     with k1:
         st.html(render_kpi_card_compact(
-            "🛏️", "General Beds",
-            gen_occ, gen_tot, "Occupied",
+            "🛏️", t("general_beds"),
+            gen_occ, gen_tot, t("occupied"),
             gen_rate, "#3B82F6",
-            gen_avail, "available", "#10B981"
+            gen_avail, t("available"), "#10B981"
         ))
 
     with k2:
         st.html(render_kpi_card_compact(
-            "🫀", "ICU Beds",
-            icu_occ, icu_tot, "Occupied",
+            "🫀", t("icu_beds"),
+            icu_occ, icu_tot, t("occupied"),
             icu_rate, "#8B5CF6",
-            icu_avail, "available", "#10B981"
+            icu_avail, t("available"), "#10B981"
         ))
 
     with k3:
         st.html(render_kpi_card_compact(
-            "👥", "Staff Availability",
-            STAFF_AVAILABLE, STAFF_TOTAL, "On Duty",
+            "👥", t("staff_available"),
+            STAFF_AVAILABLE, STAFF_TOTAL, t("available"),
             STAFF_RATE, "#10B981",
-            STAFF_TOTAL - STAFF_AVAILABLE, "off duty", "#3B82F6"
+            STAFF_TOTAL - STAFF_AVAILABLE, t("off_day"), "#3B82F6"
         ))
 
     with k4:
         st.html(render_kpi_card_compact(
-            "🩺", "Operating Rooms",
-            or_occ, or_tot, "In Use",
+            "🩺", t("operating_suites"),
+            or_occ, or_tot, t("occupied"),
             or_rate, "#06B6D4",
-            or_avail, "available", "#10B981"
+            or_avail, t("available"), "#10B981"
         ))
 
 
@@ -428,20 +429,20 @@ def render_quick_actions():
         qa1, qa2 = st.columns(2)
 
         with qa1:
-            if st.button("📈 Run Forecast", width="stretch", key="qa_run_forecast"):
+            if st.button(f"📈 {t('nav_demand_forecast')}", width="stretch", key="qa_run_forecast"):
                 st.session_state["current_page"] = "Demand Forecasting"
                 st.rerun()
 
-            if st.button("🎛️ Simulator", width="stretch", key="qa_simulator"):
+            if st.button(f"🎛️ {t('nav_simulator')}", width="stretch", key="qa_simulator"):
                 st.session_state["current_page"] = "What-if Simulator"
                 st.rerun()
 
         with qa2:
-            if st.button("⚙️ Optimize", width="stretch", key="qa_optimize"):
+            if st.button(f"⚙️ {t('nav_optimization')}", width="stretch", key="qa_optimize"):
                 st.session_state["current_page"] = "Optimization"
                 st.rerun()
 
-            if st.button("📋 Decision Log", width="stretch", key="qa_decision_log"):
+            if st.button(f"📋 {t('nav_decision_log')}", width="stretch", key="qa_decision_log"):
                 st.session_state["current_page"] = "Decision Log"
                 st.rerun()
 
@@ -500,25 +501,22 @@ def show_dashboard():
     # 3. Live KPI Cards
     render_live_dashboard_kpis()
 
-    # 4. Main Dashboard Layout
+    # 4. Main Dashboard Grid (tight adjacent columns)
     col_main_left, col_main_right = st.columns(
-        [6.7, 3.3],
-        gap="medium"
+        [6.4, 3.6],
+        gap="small"
     )
 
-    # LEFT COLUMN:
-    # Predicted vs Actual -> Optimization -> Recent Forecasts -> Live Bed Management
     with col_main_left:
-
         # Chart 1: Predicted vs Actual Arrivals
         with st.container(border=True, key="panel_arrivals_chart"):
             st.html("""
-            <div class="panel-header" style="margin-bottom: 0.15rem;">
+            <div class="panel-header" style="display: block; margin-bottom: 0.25rem;">
                 <div class="panel-title" style="font-size: 0.90rem;">
                     <span style="color:#2563EB;">📈</span>
                     Predicted vs Actual Patient Arrivals
                 </div>
-                <div style="font-size: 0.72rem; color: #64748B;">
+                <div style="font-size: 0.72rem; color: #64748B; margin-top: 0.1rem;">
                     Hourly emergency arrival volume with 95% forecast confidence interval
                 </div>
             </div>
@@ -535,20 +533,18 @@ def show_dashboard():
         # Panel 2: Before vs After Optimization
         with st.container(border=True, key="panel_opt_comparison"):
             st.html("""
-            <div class="panel-header" style="margin-bottom: 0.35rem;">
-                <div>
-                    <div class="panel-title" style="font-size: 0.90rem;">
-                        <span style="color:#2563EB;">🔄</span>
-                        Before vs After Optimization
-                    </div>
-                    <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B;">
-                        Comparative allocation efficiency and resource impact
-                    </div>
+            <div class="panel-header" style="display: block; margin-bottom: 0.35rem;">
+                <div class="panel-title" style="font-size: 0.90rem;">
+                    <span style="color:#2563EB;">🔄</span>
+                    Before vs After Optimization
+                </div>
+                <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B; margin-top: 0.1rem;">
+                    Comparative allocation efficiency and resource impact
                 </div>
             </div>
             """)
 
-            opt_c1, opt_c2 = st.columns([1.18, 1.0])
+            opt_c1, opt_c2 = st.columns([1.15, 1.0], gap="small")
 
             with opt_c1:
                 st.html(render_before_after_cards())
@@ -564,10 +560,7 @@ def show_dashboard():
                     config={"displayModeBar": False}
                 )
 
-        # Panel 3: Recent Forecasts (now in the left column)
-        st.html(render_recent_forecasts_table())
-
-        # Panel 4: Live Bed Management (directly below Recent Forecasts)
+        # Panel 3: Live Bed Management (directly under Before vs After Optimization)
         with st.container(border=True, key="panel_live_bed_board"):
             render_bed_board(
                 compact=True,
@@ -584,9 +577,13 @@ def show_dashboard():
         # Card 3: What-if Simulator
         render_interactive_whatif_simulator_card()
 
-        # Card 4: Quick Actions (aligned horizontally with Live Bed Management)
+        # Card 4: Quick Actions
         render_quick_actions()
 
+        # Card 5: Recent Forecasts
+        st.html(render_recent_forecasts_table())
+
+        # Card 6: Operational Surge Book
         with st.container(border=True, key="panel_operational_surge_book"):
             render_surge_book(compact=True, user=user)
 

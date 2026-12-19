@@ -14,17 +14,17 @@ from models.public_forecast_validator import (
     load_r2_validation_report,
     run_full_r2_validation,
 )
+from localization import t
 
 
 def render_r2_validation_panel() -> None:
-    st.markdown("""
+    st.markdown(f"""
     <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.1rem 1.35rem; margin-bottom: 1rem;">
         <h3 style="color: #0F172A; font-weight: 800; font-size: 1.2rem; margin: 0 0 0.25rem 0;">
-            🔬 R2 Public Dataset Forecast Validation Report
+            🔬 {t("r2_val_title")}
         </h3>
         <p style="color: #64748B; font-size: 0.88rem; margin: 0; line-height: 1.45;">
-            Independent chronological validation (70% Train / 15% Calibration / 15% Untouched Test, zero leakage)
-            against a real public NHS Emergency Department daily time-series dataset.
+            {t("r2_val_subtitle")}
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -32,7 +32,7 @@ def render_r2_validation_panel() -> None:
     loaded = load_r2_validation_report(R2_EVAL_DIR)
     col_btn, col_info = st.columns([1.4, 3.6])
     with col_btn:
-        rerun = st.button("🔄 Re-run Public Validation", key="r2_rerun_val_btn", width="stretch")
+        rerun = st.button(t("rerun_validation_btn"), key="r2_rerun_val_btn", width="stretch")
 
     if rerun or loaded is None:
         with st.spinner("Running chronological validation across 6 models and 4 interval calibrators..."):
@@ -61,35 +61,35 @@ def render_r2_validation_panel() -> None:
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         st.metric(
-            "Daily MAPE (Test Set)",
+            t("daily_mape_test"),
             f"{sel_m['mape_pct']:.2f}%",
-            delta="PASS (<= 15%)" if c1_pass else "ABOVE 15%",
+            delta=f"{t('pass_badge')} (<= 15%)" if c1_pass else "ABOVE 15%",
             delta_color="normal" if c1_pass else "inverse",
         )
     with k2:
         st.metric(
-            "90% PI Test Coverage",
+            t("pi_90_coverage"),
             f"{rec_iv['observed_coverage_pct']:.1f}%",
-            delta=f"{rec_iv['coverage_gap_pp']:+.1f} pp vs 90% ({'PASS' if c2_pass else 'CHECK'})",
+            delta=f"{rec_iv['coverage_gap_pp']:+.1f} pp vs 90% ({t('pass_badge') if c2_pass else 'CHECK'})",
             delta_color="normal" if c2_pass else "inverse",
         )
     with k3:
         st.metric(
-            "Selected Model (Cal MAE)",
+            t("selected_model_cal"),
             report["selected_model"].replace(" (LightGBM-style)", ""),
             delta=f"MAE {sel_m['mae']:.2f} | R² {sel_m['r2']:.3f}",
         )
     with k4:
         st.metric(
-            "Recommended Calibrator",
+            t("recommended_calibrator"),
             rec_iv_name.split("(")[0].strip(),
-            delta=f"Width {rec_iv['mean_interval_width']:.1f} | {rec_iv['hits']}/{rec_iv['total']} hits",
+            delta=f"Width {rec_iv['mean_interval_width']:.1f} | {rec_iv['hits']}/{rec_iv['total']}",
         )
 
     # Interactive Actual vs Forecast + 90% PI chart
-    st.markdown("#### Untouched Test Set: Actual vs Forecast with 90% Prediction Interval")
+    st.markdown(f"#### {t('test_set_actual_vs_forecast')}")
     band_choice = st.radio(
-        "Prediction Interval Method:",
+        t("pi_method_label"),
         options=[
             "Adaptive Conformal Inference (ACI)",
             "Rolling-Window Conformal (W=60)",
@@ -127,18 +127,18 @@ def render_r2_validation_panel() -> None:
     fig.add_trace(go.Scatter(
         x=dates, y=actual, mode="lines",
         line=dict(color="#0F172A", width=1.6),
-        name="Actual ED Reattendances",
+        name=t("actual_ed_reattendances"),
     ))
     fig.add_trace(go.Scatter(
         x=dates, y=pred, mode="lines",
         line=dict(color="#2563EB", width=2.0),
-        name=f"Forecast ({report['selected_model']})",
+        name=f"{t('forecasted_demand')} ({report['selected_model']})",
     ))
     if misses.any():
         fig.add_trace(go.Scatter(
             x=dates[misses], y=actual[misses], mode="markers",
             marker=dict(color="#DC2626", size=6, symbol="x"),
-            name=f"Outside 90% PI ({int(misses.sum())} days)",
+            name=t("outside_pi_90", count=int(misses.sum())),
         ))
 
     fig.update_layout(
@@ -147,8 +147,8 @@ def render_r2_validation_panel() -> None:
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0, font=dict(size=10)),
-        xaxis=dict(title="Test Date", gridcolor="#F1F5F9"),
-        yaxis=dict(title=ds.get("unit", "Daily Count"), gridcolor="#F1F5F9"),
+        xaxis=dict(title=t("test_date_axis"), gridcolor="#F1F5F9"),
+        yaxis=dict(title=t("patients_axis"), gridcolor="#F1F5F9"),
         hovermode="x unified",
     )
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
@@ -156,7 +156,7 @@ def render_r2_validation_panel() -> None:
     # Tables side-by-side
     t1, t2 = st.columns(2)
     with t1:
-        st.markdown("#### Model Accuracy (Check 1: MAPE <= 15%)")
+        st.markdown(f"#### {t('model_accuracy_header')}")
         mc_df = pd.DataFrame([
             {
                 "Model": m["model"],
@@ -173,7 +173,7 @@ def render_r2_validation_panel() -> None:
         st.dataframe(mc_df, width="stretch", hide_index=True)
 
     with t2:
-        st.markdown("#### Interval Coverage (Check 2: ~90%)")
+        st.markdown(f"#### {t('interval_coverage_header')}")
         iv_df = pd.DataFrame([
             {
                 "Method": name,
@@ -191,7 +191,7 @@ def render_r2_validation_panel() -> None:
     # Rolling-origin CV & internal cross-check
     cv_summary = report.get("rolling_origin_cv", {}).get("summary", {})
     if cv_summary:
-        with st.expander("📊 5-Fold Expanding-Window Rolling-Origin Cross-Validation & Provenance", expanded=False):
+        with st.expander(t("cv_expander_title"), expanded=False):
             cv_df = pd.DataFrame([
                 {"Model": name, **stats}
                 for name, stats in sorted(cv_summary.items(), key=lambda kv: kv[1]["mape_mean"])

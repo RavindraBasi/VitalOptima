@@ -7,15 +7,16 @@ import pandas as pd
 from config import DATA_DIR, HOSPITAL_NAME, get_system_timestamp
 from ui.components import render_top_nav, render_footer, get_user_display_context
 from db.postgres import load_department_resources_dataset, load_staffing_roster_dataset
+from localization import t, translate_value
 
 def show_resource_mgmt():
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
     
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 1.5rem;">
-        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">Resource Management</h2>
-        <p style="color: #64748B;">Official capacity matrix, department bed allocations, and clinical shift rosters.</p>
+        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">{t("res_mgmt_title")}</h2>
+        <p style="color: #64748B;">{t("res_mgmt_subtitle")}</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -26,7 +27,7 @@ def show_resource_mgmt():
         if res_csv.exists():
             df_resources = pd.read_csv(res_csv)
 
-    tab1, tab2, tab3 = st.tabs(["🛏️ Bed Capacity & Wards", "👥 Nursing & Staff Roster", "🏥 Operating Suites"])
+    tab1, tab2, tab3 = st.tabs([t("tab_bed_capacity"), t("tab_nursing_roster"), t("tab_operating_suites")])
 
     with tab1:
         st.markdown("#### Inpatient Ward & Critical Care Capacity Matrix")
@@ -41,13 +42,13 @@ def show_resource_mgmt():
         
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            st.metric("Total Licensed Beds", f"{total_beds}", delta="300 Gen + 30 ICU")
+            st.metric(t("total_licensed_beds"), f"{total_beds}", delta="300 Gen + 30 ICU")
         with c2:
-            st.metric("Occupied Inpatients", f"{occupied_beds}", delta=f"{occ_rate}% Census", delta_color="inverse")
+            st.metric(t("occupied_inpatients"), f"{occupied_beds}", delta=f"{occ_rate}%", delta_color="inverse")
         with c3:
-            st.metric("Available Clean Beds", f"{avail_beds}", delta="Buffer Available", delta_color="normal")
+            st.metric(t("available_clean_beds"), f"{avail_beds}", delta=t("available"), delta_color="normal")
         with c4:
-            st.metric("Unavailable / Maint.", f"{unavail_beds}", delta="Sanitization Hold", delta_color="inverse")
+            st.metric(t("unavailable_maint"), f"{unavail_beds}", delta_color="inverse")
 
         st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
         
@@ -73,7 +74,7 @@ def show_resource_mgmt():
         )
 
     with tab2:
-        st.markdown("#### Clinical Staffing Allocation by Shift")
+        st.markdown(f"#### {t('clinical_staffing_by_shift')}")
         df_roster = load_staffing_roster_dataset()
         if not df_roster.empty:
             df_roster["date"] = df_roster["date"].astype(str)
@@ -81,7 +82,7 @@ def show_resource_mgmt():
             
             sc1, sc2 = st.columns([1.5, 3.5])
             with sc1:
-                selected_date = st.selectbox("Select Roster Schedule Date:", options=dates, index=0)
+                selected_date = st.selectbox(t("select_roster_date"), options=dates, index=0)
                 
             day_roster = df_roster[df_roster["date"] == selected_date]
             
@@ -96,14 +97,14 @@ def show_resource_mgmt():
             
             s1, s2, s3 = st.columns(3)
             with s1:
-                delta_m = f"{m_avail - m_req} Deficit" if m_avail < m_req else "Full Coverage"
-                st.metric("Morning Shift (07:00 - 15:00)", f"{m_avail} / {m_req} Staff", delta=delta_m, delta_color="normal" if m_avail >= m_req else "inverse")
+                delta_m = f"{m_avail - m_req} {t('deficit')}" if m_avail < m_req else t("full_coverage")
+                st.metric(f"{t('morning_shift')} (06:00 - 14:00)", f"{m_avail} / {m_req}", delta=delta_m, delta_color="normal" if m_avail >= m_req else "inverse")
             with s2:
-                delta_e = f"{e_avail - e_req} Deficit" if e_avail < e_req else "Full Coverage"
-                st.metric("Evening Shift (15:00 - 23:00)", f"{e_avail} / {e_req} Staff", delta=delta_e, delta_color="normal" if e_avail >= e_req else "inverse")
+                delta_e = f"{e_avail - e_req} {t('deficit')}" if e_avail < e_req else t("full_coverage")
+                st.metric(f"{t('evening_shift')} (14:00 - 22:00)", f"{e_avail} / {e_req}", delta=delta_e, delta_color="normal" if e_avail >= e_req else "inverse")
             with s3:
-                delta_n = f"{n_avail - n_req} Deficit" if n_avail < n_req else "Full Coverage"
-                st.metric("Night Shift (23:00 - 07:00)", f"{n_avail} / {n_req} Staff", delta=delta_n, delta_color="normal" if n_avail >= n_req else "inverse")
+                delta_n = f"{n_avail - n_req} {t('deficit')}" if n_avail < n_req else t("full_coverage")
+                st.metric(f"{t('night_shift')} (22:00 - 06:00)", f"{n_avail} / {n_req}", delta=delta_n, delta_color="normal" if n_avail >= n_req else "inverse")
             
             st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
             

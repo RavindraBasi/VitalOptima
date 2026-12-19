@@ -14,6 +14,7 @@ from config import HOSPITAL_NAME, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
 from models.simulator_nlp import parse_what_if_query, SIMULATOR_PROMPT_CHIPS
+from localization import t
 from models.scenario_optimizer import (
     ScenarioGenerator,
     StochasticResourceOptimizer,
@@ -27,13 +28,13 @@ def show_simulator():
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Top Subtitle matching Light Mode
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 1rem; margin-top: -0.25rem;">
         <h2 style="font-weight: 800; font-size: 1.55rem; color: #0F172A; margin-bottom: 0.25rem;">
-            <span style="display:inline-block; vertical-align:middle; margin-right: 0.4rem;">🎛️</span>What-if Scenario Simulator
+            <span style="display:inline-block; vertical-align:middle; margin-right: 0.4rem;">🎛️</span>{t("sim_title")}
         </h2>
         <p style="color: #64748B; font-size: 0.92rem; margin: 0; line-height: 1.4;">
-            Stress-test hospital operational resilience against mass casualties, contamination events, and sudden staffing outbreaks.
+            {t("sim_subtitle")}
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -46,23 +47,23 @@ def show_simulator():
 
     # Two Main Tabs: 1. AI Conversational Stress NLQ | 2. Manual Interactive Workbench
     tab_nlp, tab_workbench, tab_stochastic = st.tabs([
-        "💬 Ask Simulation Assistant (AI Stress NLQ)",
-        "🎛️ Interactive Stress Workbench & Sliders",
-        "📊 Conformal Stochastic MILP (Uncertainty-Aware)"
+        t("sim_tab_nlq"),
+        t("sim_tab_wb"),
+        t("sim_tab_stoch")
     ])
 
     # =========================================================================
     # TAB 1: AI CONVERSATIONAL STRESS NLQ ASSISTANT
     # =========================================================================
     with tab_nlp:
-        st.markdown("""
+        st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.15rem 1.4rem; margin-top: 0.4rem; margin-bottom: 1.15rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
             <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
                 <span style="font-size: 1.25rem;">🤖</span>
-                <h4 style="color: #0F172A; font-weight: 800; margin: 0;">What-If AI Simulation Assistant</h4>
+                <h4 style="color: #0F172A; font-weight: 800; margin: 0;">{t('sim_nlq_hdr')}</h4>
             </div>
             <p style="color: #64748B; font-size: 0.88rem; margin: 0; line-height: 1.45;">
-                Ask hypothetical emergency questions in plain English (e.g. surges, bio-contaminations, nurse shortages, bed deficits, or HICS protocols). The AI will interpret the stress parameters, calculate departmental deficits, and recommend action protocols.
+                {t('sim_nlq_desc')}
             </p>
         </div>
         """, unsafe_allow_html=True)
@@ -100,14 +101,14 @@ def show_simulator():
                     key="sim_gemini_key_input"
                 )
             with k_col2:
-                if st.button("💾 Save Key", width="stretch", key="save_gemini_key_btn"):
+                if st.button(t("pe_save_key"), width="stretch", key="save_gemini_key_btn"):
                     st.session_state["gemini_api_key"] = entered_key.strip()
-                    st.success("API Key saved!")
+                    st.success(t("pe_key_saved"))
                     st.rerun()
             st.markdown("<div style='font-size: 0.78rem; color: #64748B; margin-top: 0.25rem;'>Add <code>XAI_API_KEY</code> to <code>.env</code> to activate xAI Grok. Zero-key mode runs our local hospital model.</div>", unsafe_allow_html=True)
 
         # Quick Example Inquiries Chips
-        st.markdown("<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>💡 Recommended Stress Test Questions:</p>", unsafe_allow_html=True)
+        st.markdown(f"<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>{t('sim_quick_chips')}</p>", unsafe_allow_html=True)
 
         chip_cols = st.columns(4)
         clicked_sim_query = None
@@ -130,9 +131,9 @@ def show_simulator():
                     key="sim_nlp_text_input"
                 )
             with btn_col:
-                run_nlp = st.form_submit_button("🚀 Run Scenario", type="primary", width="stretch")
+                run_nlp = st.form_submit_button(t("sim_run_btn"), type="primary", width="stretch")
             with clr_col:
-                clear_nlp = st.form_submit_button("🧹 Clear", width="stretch")
+                clear_nlp = st.form_submit_button(t("sim_clear_btn"), width="stretch")
 
         if clear_nlp:
             st.session_state["sim_nlp_history"] = []
@@ -147,7 +148,7 @@ def show_simulator():
             if (query_input or "").strip():
                 target_query = query_input.strip()
             else:
-                st.warning("Please enter a hypothetical scenario before running.")
+                st.warning(t("sim_empty_warn"))
         elif st.session_state.get("sim_active_query"):
             target_query = st.session_state.pop("sim_active_query")
 
@@ -407,7 +408,7 @@ def show_simulator():
                         if avail_views:
                             view_keys = list(avail_views.keys())
                             selected_lens = st.selectbox(
-                                "Switch Analytical Lens:",
+                                t("sim_switch_lens"),
                                 options=view_keys,
                                 index=0,
                                 key=f"sim_lens_{idx}"
@@ -427,17 +428,17 @@ def show_simulator():
                     # Dual Action Buttons: Apply to Workbench & Save to PostgreSQL
                     act_col1, act_col2, _ = st.columns([2, 2, 2.5])
                     with act_col1:
-                        if st.button("⚡ Apply to Interactive Workbench", key=f"apply_wb_{idx}", width="stretch", type="primary"):
+                        if st.button(t("sim_apply_wb"), key=f"apply_wb_{idx}", width="stretch", type="primary"):
                             p_dict = r.get("parameters", {})
                             st.session_state["sim_surge_slider"] = p_dict.get("surge", 0)
                             st.session_state["sim_icu_slider"] = p_dict.get("icu_outage", 0)
                             st.session_state["sim_staff_slider"] = p_dict.get("staff_loss", 0)
                             st.session_state["sim_preset_select"] = "Custom Scenario"
-                            st.success("✅ Parameters applied to workbench sliders! Check the 'Interactive Stress Workbench' tab.")
+                            st.success(t("sim_applied_ok"))
                             st.rerun()
 
                     with act_col2:
-                        if st.button("💾 Log AI Simulation to PostgreSQL", key=f"save_pg_{idx}", width="stretch"):
+                        if st.button(t("sim_save_pg"), key=f"save_pg_{idx}", width="stretch"):
                             p_dict = r.get("parameters", {})
                             p_surge = p_dict.get("surge", 0)
                             p_icu = p_dict.get("icu_outage", 0)
@@ -458,9 +459,9 @@ def show_simulator():
                                 results_json=json.dumps(sim_payload)
                             )
                             if ok:
-                                st.success("Simulation scenario logged to Neon PostgreSQL!")
+                                st.success(t("sim_logged_ok"))
                             else:
-                                st.error("Failed to log scenario to database.")
+                                st.error(t("sim_logged_err"))
 
                 else:
                     st.error(f"⚠️ {r.get('error', 'Could not parse simulation query.')}")
@@ -513,7 +514,7 @@ def show_simulator():
 
         # Preset Dropdown
         selected_preset = st.selectbox(
-            "Select Emergency Preset Scenario:",
+            t("sim_sel_preset"),
             options=list(preset_details.keys()),
             index=0,
             key="sim_preset_select"
@@ -531,11 +532,11 @@ def show_simulator():
         # 3 Stress Sliders in a row
         c1, c2, c3 = st.columns(3)
         with c1:
-            surge = st.slider("🚨 Surge Volume (%):", min_value=0, max_value=100, value=preset_data["surge"], key="sim_surge_slider")
+            surge = st.slider(t("sim_surge_slider"), min_value=0, max_value=100, value=preset_data["surge"], key="sim_surge_slider")
         with c2:
-            icu_outage = st.slider("🛑 ICU Bed Outage (%):", min_value=0, max_value=100, value=preset_data["icu"], key="sim_icu_slider")
+            icu_outage = st.slider(t("sim_icu_slider"), min_value=0, max_value=100, value=preset_data["icu"], key="sim_icu_slider")
         with c3:
-            staff_absenteeism = st.slider("📉 Staff Absenteeism (%):", min_value=0, max_value=50, value=preset_data["staff"], key="sim_staff_slider")
+            staff_absenteeism = st.slider(t("sim_staff_slider"), min_value=0, max_value=50, value=preset_data["staff"], key="sim_staff_slider")
 
         # Accurate departmental mathematical calculations
         base_ed, cap_ed = 45, 45
@@ -827,7 +828,7 @@ def show_simulator():
         d_col1, d_col2 = st.columns([1.5, 3])
         with d_col1:
             decision_choice = st.selectbox(
-                "Review Determination:",
+                t("sim_rev_det"),
                 options=["Accepted", "Modified", "Rejected"],
                 index=0,
                 key=f"sim_dec_choice_{selected_preset}"
@@ -835,7 +836,7 @@ def show_simulator():
         with d_col2:
             default_rat = f"Approved OR-Tools reallocation for {selected_preset} (Surge: +{surge}%, ICU Outage: {icu_outage}%)."
             admin_rat = st.text_input(
-                "Clinical & Operational Rationale:",
+                t("sim_rat_lbl"),
                 value=default_rat,
                 key=f"sim_dec_rat_{selected_preset}"
             )
@@ -843,7 +844,7 @@ def show_simulator():
         current_user = st.session_state.get("authenticated_user", {})
         current_admin = current_user.get("full_name") or ADMIN_USER
 
-        if st.button("🔐 Sign & Commit Decision to Tamper-Evident Audit Trail", type="primary", key="btn_commit_decision"):
+        if st.button(t("sim_commit_btn"), type="primary", key="btn_commit_decision"):
             success = sim_runner.save_and_log_simulation(
                 sim_result=opt_crisis,
                 decision=decision_choice,
@@ -855,7 +856,7 @@ def show_simulator():
                 time.sleep(1)
                 st.rerun()
             else:
-                st.error("Failed to commit decision record.")
+                st.error(t("sim_commit_err"))
 
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -905,37 +906,37 @@ def show_simulator():
         col_stoch_l, col_stoch_r = st.columns([1, 1], gap="large")
 
         with col_stoch_l:
-            st.markdown("##### 1. Forecast Uncertainty & Demand Configuration")
-            conf_q_slider = st.slider("Calibrated Conformal Half-Width (± Patients)", min_value=5.0, max_value=35.0, value=25.2, step=0.5, help="Derived empirically from held-out split conformal prediction intervals.")
-            nurses_budget = st.slider("Total Regular Nurse Staffing Budget (Shift Base)", min_value=15, max_value=40, value=26, step=1)
+            st.markdown(t("sim_stoch_sec1"))
+            conf_q_slider = st.slider(t("sim_conf_hw"), min_value=5.0, max_value=35.0, value=25.2, step=0.5, help="Derived empirically from held-out split conformal prediction intervals.")
+            nurses_budget = st.slider(t("sim_nurse_budget"), min_value=15, max_value=40, value=26, step=1)
 
-            st.caption("Baseline Expected Clinical Demands (Patients):")
+            st.caption(t("sim_base_dem_cap"))
             col_d1, col_d2 = st.columns(2)
             with col_d1:
-                dem_gen = st.number_input("General Medical", min_value=5, max_value=80, value=28)
-                dem_trauma = st.number_input("Emergency Trauma", min_value=2, max_value=50, value=16)
-                dem_icu = st.number_input("ICU Critical", min_value=1, max_value=30, value=6)
+                dem_gen = st.number_input(t("sim_dem_gen"), min_value=5, max_value=80, value=28)
+                dem_trauma = st.number_input(t("sim_dem_trauma"), min_value=2, max_value=50, value=16)
+                dem_icu = st.number_input(t("sim_dem_icu"), min_value=1, max_value=30, value=6)
             with col_d2:
-                dem_surg = st.number_input("Surgery PostOp", min_value=2, max_value=40, value=10)
-                dem_peds = st.number_input("Pediatric", min_value=2, max_value=40, value=8)
+                dem_surg = st.number_input(t("sim_dem_surg"), min_value=2, max_value=40, value=10)
+                dem_peds = st.number_input(t("sim_dem_peds"), min_value=2, max_value=40, value=8)
 
         with col_stoch_r:
-            st.markdown("##### 2. Departmental Licensed Bed Capacities")
+            st.markdown(t("sim_stoch_sec2"))
             col_c1, col_c2 = st.columns(2)
             with col_c1:
-                cap_im = st.number_input("Internal Medicine Beds", min_value=10, max_value=80, value=45)
-                cap_er = st.number_input("Emergency Beds", min_value=5, max_value=50, value=30)
-                cap_icu = st.number_input("ICU Licensed Beds", min_value=4, max_value=30, value=16)
+                cap_im = st.number_input(t("sim_cap_im"), min_value=10, max_value=80, value=45)
+                cap_er = st.number_input(t("sim_cap_er"), min_value=5, max_value=50, value=30)
+                cap_icu = st.number_input(t("sim_cap_icu"), min_value=4, max_value=30, value=16)
             with col_c2:
-                cap_surg = st.number_input("Surgery Beds", min_value=5, max_value=40, value=25)
-                cap_peds = st.number_input("Pediatrics Beds", min_value=5, max_value=40, value=20)
+                cap_surg = st.number_input(t("sim_cap_surg"), min_value=5, max_value=40, value=25)
+                cap_peds = st.number_input(t("sim_cap_peds"), min_value=5, max_value=40, value=20)
 
-            st.markdown("##### 3. Economic Recourse Weights")
+            st.markdown(t("sim_stoch_sec3"))
             col_w1, col_w2 = st.columns(2)
             with col_w1:
-                base_wage = st.number_input("Regular Nurse Cost ($/Shift)", min_value=20.0, max_value=150.0, value=50.0)
+                base_wage = st.number_input(t("sim_base_wage"), min_value=20.0, max_value=150.0, value=50.0)
             with col_w2:
-                overtime_wage = st.number_input("Emergency Overtime Cost ($/Shift)", min_value=50.0, max_value=300.0, value=120.0)
+                overtime_wage = st.number_input(t("sim_ot_wage"), min_value=50.0, max_value=300.0, value=120.0)
 
         stoch_demands = {
             "General_Medical": dem_gen,
@@ -952,7 +953,7 @@ def show_simulator():
             "Pediatrics": cap_peds
         }
 
-        if st.button("🚀 Solve Two-Stage Stochastic Program (OR-Tools SCIP)", type="primary", key="btn_solve_stochastic"):
+        if st.button(t("sim_solve_stoch"), type="primary", key="btn_solve_stochastic"):
             with st.spinner("Formulating two-stage stochastic program and solving across scenarios..."):
                 try:
                     from services.surge_service import apply_active_surge_capacity_reductions
@@ -981,43 +982,43 @@ def show_simulator():
                     st.markdown(f"""
                     <div style="display: flex; gap: 1rem; margin-bottom: 1.25rem;">
                         <div style="flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem; text-align: center;">
-                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">Solver Status</div>
-                            <div style="font-size: 1.25rem; font-weight: 800; color: #059669;">{stoch_res.get('status')} (Proven Optimal)</div>
+                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">{t('sim_solver_status_lbl')}</div>
+                            <div style="font-size: 1.25rem; font-weight: 800; color: #059669;">{stoch_res.get('status')}</div>
                             <div style="font-size: 0.75rem; color: #94A3B8;">{stoch_res.get('execution_time_ms', 0)} ms | {stoch_res.get('solver_backend', '')}</div>
                         </div>
                         <div style="flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem; text-align: center;">
-                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">Expected Operational Cost</div>
+                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">{t('sim_exp_op_cost')}</div>
                             <div style="font-size: 1.25rem; font-weight: 800; color: #0F172A;">${stoch_res.get('objective_value', 0):,.2f}</div>
                             <div style="font-size: 0.75rem; color: #94A3B8;">Base Wages + Expected Penalties</div>
                         </div>
                         <div style="flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem; text-align: center;">
-                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">Expected Unmet Demand</div>
-                            <div style="font-size: 1.25rem; font-weight: 800; color: #0284C7;">{stoch_res.get('expected_metrics', {}).get('expected_unmet_demand', 0):.2f} Patients</div>
+                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">{t('sim_exp_unmet_dem')}</div>
+                            <div style="font-size: 1.25rem; font-weight: 800; color: #0284C7;">{stoch_res.get('expected_metrics', {}).get('expected_unmet_demand', 0):.2f}</div>
                             <div style="font-size: 0.75rem; color: #94A3B8;">Across Surge Scenarios</div>
                         </div>
                         <div style="flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem; text-align: center;">
-                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">Invariant Verification</div>
-                            <div style="font-size: 1.25rem; font-weight: 800; color: {'#059669' if is_valid else '#DC2626'};">{'Passed (100%)' if is_valid else 'Violations Detected'}</div>
+                            <div style="font-size: 0.8rem; color: #64748B; font-weight: 700; text-transform: uppercase;">{t('sim_inv_verif')}</div>
+                            <div style="font-size: 1.25rem; font-weight: 800; color: {'#059669' if is_valid else '#DC2626'};">{'100%' if is_valid else 'FAIL'}</div>
                             <div style="font-size: 0.75rem; color: #94A3B8;">Non-Anticipativity & Capacity Checks</div>
                         </div>
                     </div>
                     """, unsafe_allow_html=True)
 
                     # Stage 1 Commitments
-                    st.markdown("#### 🏥 Stage 1: Optimal Base Nurse Staffing Commitments (Pre-Shift)")
+                    st.markdown(t("sim_stage1_hdr"))
                     staff_dict = stoch_res.get("first_stage_decisions", {}).get("base_nurse_staffing", {})
                     st.dataframe(pd.DataFrame([{"Department": k, "Committed Regular Nurses": v, "Acuity Ratio": f"1 : {int(round(1/DEFAULT_NURSE_PATIENT_RATIOS.get(k, 0.25)))}"} for k, v in staff_dict.items()]), hide_index=True, width="stretch")
 
                     # Stage 2 Scenario Cards
-                    st.markdown("#### ⚡ Stage 2: Recourse Actions Across Evaluated Demand Scenarios")
+                    st.markdown(t("sim_stage2_hdr"))
                     for sc in stoch_res.get("scenarios_evaluated", []):
-                        with st.expander(f"📌 {sc.get('scenario_name')} (Weight: {int(sc.get('probability', 0)*100)}%) — Total Demand: {sc.get('total_demand')} Patients | Allocated: {sc.get('allocated')} | Unmet: {sc.get('unmet_count')} | Overtime Nurses: {sc.get('total_supplemental_nurses')}", expanded=True):
+                        with st.expander(f"📌 {sc.get('scenario_name')} (Weight: {int(sc.get('probability', 0)*100)}%) — Total Demand: {sc.get('total_demand')} | Allocated: {sc.get('allocated')} | Unmet: {sc.get('unmet_count')} | Overtime Nurses: {sc.get('total_supplemental_nurses')}", expanded=True):
                             alloc_df = pd.DataFrame(sc.get("allocations", []))
                             if not alloc_df.empty:
                                 st.dataframe(alloc_df, hide_index=True, width="stretch")
                             else:
-                                st.info("No patient allocations.")
+                                st.info(t("sim_no_alloc"))
                 except Exception as ex:
-                    st.error(f"❌ Stochastic Optimization Error: {str(ex)}")
+                    st.error(t("sim_stoch_err", err=str(ex)))
 
     render_footer()

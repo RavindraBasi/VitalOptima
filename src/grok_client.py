@@ -108,12 +108,16 @@ def _validate_insights_schema(data: Dict[str, Any]) -> Dict[str, Any]:
 # Deterministic Evidence-Grounded Offline Fallback
 # =========================================================================
 
-def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def generate_deterministic_insights(
+    evidence: Optional[Dict[str, Any]] = None,
+    language: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Builds a high-precision, verified 9-field analysis strictly from real project data.
     Used when XAI_API_KEY is not configured or when API requests encounter network barriers.
     Zero hallucination guarantee.
     """
+    lang_code = _resolve_language_code(language)
     if evidence is None:
         evidence = build_evidence_package()
 
@@ -136,16 +140,102 @@ def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -
     benchmarks = fc.get("benchmarks", {})
     projections = fc.get("daily_forward_projections", [])
 
-    return {
-        "executive_summary": (
+    peak_pts = census.get("peak_occupancy_patients", 294)
+    peak_fc_pct = fc.get("peak_projected_occupancy_pct", 80.7)
+    if lang_code == "te":
+        exec_summary = (
+            f"VitalOptima ఆడిట్ ప్రకారం ఆసుపత్రి 365 చారిత్రక రోజుల్లో సగటున {mean_occ}% సెన్సస్‌తో నడుస్తోంది, "
+            f"మరియు {peak_date} న గరిష్టంగా {peak_occ_pct}% ({peak_pts} మంది రోగులు) కు చేరింది. "
+            f"7-రోజుల ML అంచనా ప్రకారం డిమాండ్ గరిష్టంగా {peak_fc_pct}% వరకు చేరవచ్చు. "
+            f"ప్రస్తుతం General Medicine (GB-MED) లో 95 మంది రోగులు vs 91 స్టాఫ్డ్ పడకలు (-4 నర్సుల లోటు), "
+            f"Surgical ICU (ICU-SICU) లో -2 పడకల కొరత (13 డిమాండ్ vs 11 పడకలు), మరియు MSK-N95 స్టాక్అవుట్ (0 యూనిట్లు) ఉన్నాయి."
+        )
+    elif lang_code == "hi":
+        exec_summary = (
+            f"VitalOptima ऑडिट के अनुसार अस्पताल 365 ऐतिहासिक दिनों में औसतन {mean_occ}% जनगणना पर संचालित हो रहा है, "
+            f"और {peak_date} को अधिकतम {peak_occ_pct}% ({peak_pts} मरीज) तक पहुँचा। "
+            f"आगामी 7-दिवसीय ML पूर्वानुमान के अनुसार मांग अधिकतम {peak_fc_pct}% तक जा सकती है। "
+            f"वर्तमान में General Medicine (GB-MED) में 95 मरीज बनाम 91 स्टाफ्ड बेड (-4 नर्स कमी), "
+            f"Surgical ICU (ICU-SICU) में -2 बेड की कमी (13 मांग बनाम 11 बेड), और MSK-N95 स्टॉकआउट (0 यूनिट) दर्ज है।"
+        )
+    else:
+        exec_summary = (
             f"VitalOptima evidence audit reveals a hospital operating at a baseline census of {mean_occ}% "
-            f"over 365 historical days, surging to a peak of {peak_occ_pct}% ({census.get('peak_occupancy_patients', 294)} patients) on {peak_date}. "
-            f"The immediate 7-day forward ML forecast projects demand peaking at {fc.get('peak_projected_occupancy_pct', 80.7)}% on Jan 5, 2026. "
+            f"over 365 historical days, surging to a peak of {peak_occ_pct}% ({peak_pts} patients) on {peak_date}. "
+            f"The immediate 7-day forward ML forecast projects demand peaking at {peak_fc_pct}% on Jan 5, 2026. "
             f"However, critical unit-level bottlenecks exist today: General Medicine (GB-MED) is operating over staffed bed capacity "
             f"(95 patients vs 91 staffed beds, -4 nurse deficit), Surgical ICU (ICU-SICU) faces a -2 bed physical shortfall (13 demand vs 11 beds), "
             f"and clinical inventory has 1 critical stockout (MSK-N95 at 0 units) with 4 supplies below reorder threshold."
-        ),
-        "key_findings": [
+        )
+
+    if lang_code == "te":
+        kf_list = [
+            {
+                "title": "జనరల్ మెడిసిన్ విభాగం స్టాఫ్డ్ సామర్థ్యానికి మించి నడుస్తోంది",
+                "explanation": "GB-MED లో ప్రస్తుతం 100 భౌతిక పడకలకు గాను 95 మంది రోగులు ఉన్నారు, కానీ 91 పడకలకు మాత్రమే నర్సులు ఉన్నారు.",
+                "supporting_evidence": "Occupancy: 95 | Staffed Beds: 91 | Staffing Deficit: 4 beds (-4.4% nurse gap) | Department: GB-MED",
+                "risk_level": "High",
+                "operational_impact": "నర్సు-రోగి నిష్పత్తిపై ప్రభావం మరియు మందుల పంపిణీలో ఆలస్యం అయ్యే ప్రమాదం.",
+                "suggested_next_step": "అదనపు 4 పడకల కోసం తక్షణమే ఫ్లోట్ పూల్ నర్సులను నియమించండి.",
+                "department": "GB-MED (General Medicine)",
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
+            },
+            {
+                "title": "ఇంటెన్సివ్ కేర్ యూనిట్ (ICU) భౌతిక పడకల కొరత",
+                "explanation": "Surgical ICU లో 11 అందుబాటులో ఉన్న పడకలకు 13 డిమాండ్ అభ్యర్థనలు ఉన్నాయి (-2 పడకల లోటు).",
+                "supporting_evidence": "Demand: 13 | Available Beds: 11 | Bed Shortfall: -2 beds (118.2% utilization ratio) | Department: ICU-SICU",
+                "risk_level": "High",
+                "operational_impact": "శస్త్రచికిత్స అనంతర రోగుల బోర్డింగ్ మరియు ఎలెక్టివ్ శస్త్రచికిత్సల ఆలస్యం.",
+                "suggested_next_step": "స్థిరంగా ఉన్న SICU రోగులను ఇంటర్మీడియట్ కేర్ లేదా జనరల్ సర్జరీకి బదిలీ చేయండి.",
+                "department": "ICU-SICU (Surgical ICU)",
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
+            },
+            {
+                "title": "N95 రెస్పిరేటర్ల స్టాక్అవుట్ & 4 రీఆర్డర్ హెచ్చరికలు",
+                "explanation": "డిసెంబర్ 31న N95 రెస్పిరేటర్ల నిల్వ 0 బాక్సులకు పడిపోయింది, ఇది తీవ్రమైన సరఫరా కొరత.",
+                "supporting_evidence": "MSK-N95: Stock 0 (Reorder at 50) | Reorder alerts: Propofol (12/20), O+ Blood (15/25), Surgical Gloves (120/150), Norepinephrine (18/30)",
+                "risk_level": "High",
+                "operational_impact": "ఇన్ఫెక్షన్ నియంత్రణ ప్రమాదం మరియు ఐసోలేషన్ అడ్మిషన్లపై ప్రభావం.",
+                "suggested_next_step": "MSK-N95 కోసం ప్రాంతీయ పంపిణీ భాగస్వామి నుండి తక్షణ అత్యవసర కొరియర్ సరఫరాను ప్రారంభించండి.",
+                "department": "Central Medical Supply & Materials Management",
+                "evidence_strength": "Deterministic audit from data/medical_inventory.csv",
+            },
+        ]
+    elif lang_code == "hi":
+        kf_list = [
+            {
+                "title": "जनरल मेडिसिन इकाई स्टाफ्ड क्षमता से अधिक पर चल रही है",
+                "explanation": "GB-MED में 100 भौतिक बेड की तुलना में वर्तमान में 95 मरीज हैं, लेकिन केवल 91 बेड पर नर्सें तैनात हैं।",
+                "supporting_evidence": "Occupancy: 95 | Staffed Beds: 91 | Staffing Deficit: 4 beds (-4.4% nurse gap) | Department: GB-MED",
+                "risk_level": "High",
+                "operational_impact": "नर्स-मरीज अनुपात पर दबाव और दवा वितरण में संभावित देरी।",
+                "suggested_next_step": "अतिरिक्त 4 बेड के लिए तत्काल फ्लोट पूल नर्सों को तैनात करें।",
+                "department": "GB-MED (General Medicine)",
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
+            },
+            {
+                "title": "इंटेंसिव केयर यूनिट (ICU) में भौतिक बेड की कमी",
+                "explanation": "Surgical ICU में 11 उपलब्ध बेड की तुलना में 13 मांग अनुरोध हैं (-2 बेड का घाटा)।",
+                "supporting_evidence": "Demand: 13 | Available Beds: 11 | Bed Shortfall: -2 beds (118.2% utilization ratio) | Department: ICU-SICU",
+                "risk_level": "High",
+                "operational_impact": "सर्जरी के बाद रिकवरी रूम में बोर्डिंग और वैकल्पिक सर्जरी में देरी।",
+                "suggested_next_step": "स्थिर SICU मरीजों को जनरल सर्जरी या इंटरमीडिएट केयर में स्थानांतरित करें।",
+                "department": "ICU-SICU (Surgical ICU)",
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
+            },
+            {
+                "title": "N95 रेस्पिरेटर का स्टॉकआउट और 4 रीऑर्डर अलर्ट",
+                "explanation": "31 दिसंबर को N95 रेस्पिरेटर का स्टॉक ठीक 0 बॉक्स पर आ गया, जो एक गंभीर आपूर्ति संकट है।",
+                "supporting_evidence": "MSK-N95: Stock 0 (Reorder at 50) | Reorder alerts: Propofol (12/20), O+ Blood (15/25), Surgical Gloves (120/150), Norepinephrine (18/30)",
+                "risk_level": "High",
+                "operational_impact": "संक्रमण नियंत्रण अनुपालन और आइसोलेशन प्रवेश पर तत्काल जोखिम।",
+                "suggested_next_step": "MSK-N95 के लिए क्षेत्रीय वितरण भागीदार से तत्काल आपातकालीन कूरियर आपूर्ति शुरू करें।",
+                "department": "Central Medical Supply & Materials Management",
+                "evidence_strength": "Deterministic audit from data/medical_inventory.csv",
+            },
+        ]
+    else:
+        kf_list = [
             {
                 "title": "General Medicine Unit Running Over Staffed Capacity",
                 "explanation": "GB-MED currently hosts 95 patients against a physical capacity of 100, but only 91 beds are staffed by active nurses.",
@@ -154,7 +244,7 @@ def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -
                 "operational_impact": "Compromised nurse-to-patient ratios, elevated nurse fatigue, potential medication delays.",
                 "suggested_next_step": "Deploy float pool nurses or activate per-diem roster to staff 4 unstaffed beds immediately.",
                 "department": "GB-MED (General Medicine)",
-                "evidence_strength": "Deterministic audit from data/hospital_resources.csv"
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
             },
             {
                 "title": "Intensive Care Unit Physical Bed Deficit",
@@ -164,7 +254,7 @@ def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -
                 "operational_impact": "Post-surgical patient boarding in PACU/recovery rooms, potential elective surgery delays.",
                 "suggested_next_step": "Expedite step-down transfers of stable SICU patients to General Surgery or Intermediate Care.",
                 "department": "ICU-SICU (Surgical ICU)",
-                "evidence_strength": "Deterministic audit from data/hospital_resources.csv"
+                "evidence_strength": "Deterministic audit from data/hospital_resources.csv",
             },
             {
                 "title": "Clinical Stockout of N95 Respirators & 4 Reorder Breaches",
@@ -174,9 +264,13 @@ def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -
                 "operational_impact": "Infection control non-compliance, immediate risk during airborne isolation admissions.",
                 "suggested_next_step": "Trigger emergency same-day replenishment courier from regional distribution partner for MSK-N95.",
                 "department": "Central Medical Supply & Materials Management",
-                "evidence_strength": "Deterministic audit from data/medical_inventory.csv"
-            }
-        ],
+                "evidence_strength": "Deterministic audit from data/medical_inventory.csv",
+            },
+        ]
+
+    return {
+        "executive_summary": exec_summary,
+        "key_findings": kf_list,
         "historical_patterns": [
             {
                 "title": "Pronounced Midweek Emergency Inflow & Monday Admission Surges",
@@ -314,13 +408,34 @@ def generate_deterministic_insights(evidence: Optional[Dict[str, Any]] = None) -
 # Grok Live Intelligence Generation
 # =========================================================================
 
+def _resolve_language_code(language: Optional[str] = None) -> str:
+    if language in ("en", "te", "hi"):
+        return language
+    try:
+        from localization import get_current_language
+        code = get_current_language()
+        return code if code in ("en", "te", "hi") else "en"
+    except Exception:
+        return "en"
+
+
+def _language_instruction(lang_code: str) -> str:
+    if lang_code == "te":
+        return "Respond in natural, professional Telugu (తెలుగు) suitable for hospital administration. Keep all JSON keys, department codes (e.g. GB-MED, ICU-SICU), SKU IDs, and numerical values unchanged."
+    if lang_code == "hi":
+        return "Respond in natural, professional Hindi (हिन्दी) suitable for hospital administration. Keep all JSON keys, department codes (e.g. GB-MED, ICU-SICU), SKU IDs, and numerical values unchanged."
+    return "Respond in clear, professional English."
+
+
 def _generate_gemini_insights(
     evidence: Dict[str, Any],
     gemini_key: str,
     model_name: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """Call Google Gemini to synthesize 9-field operational insights with deterministic fallback."""
     logger = get_nlp_logger()
+    lang_code = _resolve_language_code(language)
     try:
         import google.generativeai as genai
         genai.configure(api_key=gemini_key)
@@ -330,6 +445,7 @@ def _generate_gemini_insights(
             "Return strictly valid JSON with keys: executive_summary, key_findings, "
             "historical_patterns, forecast_interpretation, risk_assessments, "
             "improvement_opportunities, recommended_actions, data_limitations, forecast_limitations.\n"
+            f"LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n"
             "Ground every number strictly in this evidence JSON:\n"
             f"{json.dumps(evidence, default=str)[:12000]}"
         )
@@ -339,26 +455,28 @@ def _generate_gemini_insights(
         return _validate_insights_schema(parsed), None
     except Exception as exc:
         logger.warning(f"Gemini insights fallback ({type(exc).__name__}): {exc}")
-        return generate_deterministic_insights(evidence), f"Gemini API call failed ({exc}). Reverted to deterministic analytics engine."
+        return generate_deterministic_insights(evidence, language=lang_code), f"Gemini API call failed ({exc}). Reverted to deterministic analytics engine."
 
 
 def generate_grok_insights(
     evidence: Optional[Dict[str, Any]] = None,
     api_key: Optional[str] = None,
-    model_name: Optional[str] = None
+    model_name: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """
     Calls xAI Grok API via the OpenAI-compatible SDK to generate structured operational insights.
     Returns: (insights_dict, error_message_or_none)
     """
+    lang_code = _resolve_language_code(language)
     if evidence is None:
         evidence = build_evidence_package()
 
     if not is_grok_available(api_key):
         gemini_key = get_gemini_api_key(api_key)
         if gemini_key:
-            return _generate_gemini_insights(evidence, gemini_key, model_name=model_name)
-        return generate_deterministic_insights(evidence), "NO_API_KEY"
+            return _generate_gemini_insights(evidence, gemini_key, model_name=model_name, language=lang_code)
+        return generate_deterministic_insights(evidence, language=lang_code), "NO_API_KEY"
 
     key = get_api_key(api_key)
 
@@ -409,7 +527,8 @@ def generate_grok_insights(
         "2. Do NOT invent or hallucinate metrics, department names, or confidence intervals.\n"
         "3. Explicitly state data limitations where evidence is incomplete.\n"
         "4. Distinguish historical facts, ML predictions, and operational assumptions.\n"
-        "5. Output MUST be strictly valid JSON with EXACTLY these 9 top-level keys:\n"
+        f"5. LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n"
+        "6. Output MUST be strictly valid JSON with EXACTLY these 9 top-level keys:\n"
         "   - executive_summary (string)\n"
         "   - key_findings (list of objects with: title, explanation, supporting_evidence, risk_level, operational_impact, suggested_next_step, department, evidence_strength)\n"
         "   - historical_patterns (list of objects with: title, explanation, supporting_evidence, pattern_type)\n"
@@ -471,7 +590,8 @@ def answer_agent_question(
     question: str,
     conversation_history: Optional[List[Dict[str, str]]] = None,
     api_key: Optional[str] = None,
-    model_name: Optional[str] = None
+    model_name: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
     Answers user operational questions using Grok with autonomous tool execution.
@@ -482,21 +602,26 @@ def answer_agent_question(
     req_id = new_request_id()
     logger = get_nlp_logger()
     t0 = _time.monotonic()
+    lang_code = _resolve_language_code(language)
 
     executed_tools_trace: List[Dict[str, Any]] = []
     if not (question or "").strip():
         logger.warning(f"[req={req_id}] Agent Q&A rejected empty question")
-        return "Please enter an operational question before submitting.", executed_tools_trace
+        empty_msgs = {
+            "te": "సమర్పించే ముందు దయచేసి ఒక కార్యాచరణ ప్రశ్నను నమోదు చేయండి.",
+            "hi": "सबमिट करने से पहले कृपया एक संचालन प्रश्न दर्ज करें।",
+        }
+        return empty_msgs.get(lang_code, "Please enter an operational question before submitting."), executed_tools_trace
 
     key = get_api_key(api_key)
-    logger.info(f"[req={req_id}] Agent Q&A request received (length={len(question.strip())})")
+    logger.info(f"[req={req_id}] Agent Q&A request received (length={len(question.strip())}, lang={lang_code})")
 
     # Gemini or Deterministic handler if Grok key is absent/invalid
     if not is_grok_available(api_key):
         gemini_key = get_gemini_api_key(api_key)
         if gemini_key:
             logger.info(f"[req={req_id}] Agent Q&A provider=gemini")
-            det_ans, tools_used = _deterministic_qa_handler(question)
+            det_ans, tools_used = _deterministic_qa_handler(question, language=lang_code)
             try:
                 import google.generativeai as genai
                 genai.configure(api_key=gemini_key)
@@ -504,7 +629,8 @@ def answer_agent_question(
                 gem = genai.GenerativeModel(gem_model_name)
                 prompt = (
                     "You are VitalOptima AI, a Senior Hospital Operations Intelligence Agent.\n"
-                    "Refine and answer the user's question concisely using ONLY the verified hospital telemetry below.\n\n"
+                    "Refine and answer the user's question concisely using ONLY the verified hospital telemetry below.\n"
+                    f"LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n\n"
                     f"User Question: {question}\n\n"
                     f"Verified Telemetry & Tool Output:\n{det_ans}\n"
                 )
@@ -520,7 +646,7 @@ def answer_agent_question(
             return det_ans, tools_used
 
         logger.info(f"[req={req_id}] Agent Q&A provider=deterministic")
-        answer, tools_used = _deterministic_qa_handler(question)
+        answer, tools_used = _deterministic_qa_handler(question, language=lang_code)
         elapsed_ms = round((_time.monotonic() - t0) * 1000, 1)
         logger.info(f"[req={req_id}] Agent Q&A completed in {elapsed_ms}ms (tools={len(tools_used)})")
         return answer, tools_used
@@ -537,6 +663,7 @@ def answer_agent_question(
         "4. If asked what-if questions, ALWAYS call the 'run_demand_what_if' tool with relevant parameters first.\n"
         "5. Clearly distinguish facts, predictions, and scenario simulations in your response.\n"
         "6. Provide structured, executive-grade responses with bullet points and clear operational recommendations.\n"
+        f"7. LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n"
     )
 
     messages = [{"role": "system", "content": system_prompt}]
@@ -603,18 +730,22 @@ def answer_agent_question(
         elapsed_ms = round((_time.monotonic() - t0) * 1000, 1)
         logger.warning(f"[req={req_id}] Grok API error after {elapsed_ms}ms ({type(exc).__name__}); falling back to deterministic")
         # Fall back gracefully to deterministic answer
-        fallback_ans, tools_used = _deterministic_qa_handler(question)
+        fallback_ans, tools_used = _deterministic_qa_handler(question, language=lang_code)
         fallback_ans += f"\n\n*(Note: Grok API request encountered an error: `{str(exc)}`. Provided deterministic evidence-backed response).* "
         return fallback_ans, tools_used
 
 
-def _deterministic_qa_handler(question: str) -> Tuple[str, List[Dict[str, Any]]]:
+def _deterministic_qa_handler(question: str, language: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """Deterministic natural language answer generator based on intent matching and real data."""
+    lang_code = _resolve_language_code(language)
     q = question.lower()
     tools_used = []
 
     # Scenario: What-if / surge simulation
-    if any(k in q for k in ["what if", "surge", "increase", "spike", "lost", "capacity drop", "simulate", "double"]):
+    if any(k in q for k in [
+        "what if", "surge", "increase", "spike", "lost", "capacity drop", "simulate", "double",
+        "పెరుగుదల", "పెరిగితే", "సిమ్యులేట్", "वृद्धि", "बढ़", "सिमुलेट",
+    ]):
         m_pct = re.search(r'(\d+(?:\.\d+)?)\s*(?:%|percent(?:age)?|pct)', q)
         if m_pct:
             surge_pct = max(0.0, min(150.0, float(m_pct.group(1))))
@@ -643,63 +774,139 @@ def _deterministic_qa_handler(question: str) -> Tuple[str, List[Dict[str, Any]]]
         tools_used.append({"tool": "run_demand_what_if", "args": {"surge_multiplier": multiplier, "surge_days": days, "icu_beds_lost": icu_lost}})
 
         pct_display = int(round((multiplier - 1.0) * 100.0))
-        ans = (
-            f"### Deterministic Simulation Results: Demand Surge (+{pct_display}% for {days} days)\n\n"
-            f"- **Effective Total Beds:** {sim['parameters']['effective_total_beds']}\n"
-            f"- **Peak Simulated Bed Census:** **{sim['peak_simulated_occupancy']} patients** ({sim['peak_simulated_occupancy_pct']}% capacity)\n"
-            f"- **Days Above 90% Risk Barrier:** **{sim['days_above_risk_threshold']} day(s)**\n"
-            f"- **Capacity Breach Status:** {'⚠️ CRITICAL CAPACITY BREACH' if sim['breach_occurred'] else '✅ Within Safe Operating Limits'}\n\n"
-            f"**Operational Interpretation:**\n"
-            f"Under this {pct_display}% emergency arrival surge over {days} days, hospital occupancy peaks at {sim['peak_simulated_occupancy_pct']}%. "
-            f"If occupancy approaches 90%, the hospital must enact early discharge protocols and activate overflow units. "
-            f"*(Note: Simulated scenario calculated by deterministic simulation engine; not a baseline forecast).*"
-        )
+        if lang_code == "te":
+            ans = (
+                f"### డిటర్మినిస్టిక్ సిమ్యులేషన్ ఫలితాలు: డిమాండ్ పెరుగుదల (+{pct_display}% — {days} రోజులు)\n\n"
+                f"- **అందుబాటులో ఉన్న మొత్తం పడకలు:** {sim['parameters']['effective_total_beds']}\n"
+                f"- **గరిష్ట అంచనా సెన్సస్:** **{sim['peak_simulated_occupancy']} రోగులు** ({sim['peak_simulated_occupancy_pct']}% సామర్థ్యం)\n"
+                f"- **90% ప్రమాద పరిమితికి మించిన రోజులు:** **{sim['days_above_risk_threshold']} రోజు(లు)**\n"
+                f"- **సామర్థ్య స్థితి:** {'⚠️ తీవ్రమైన సామర్థ్య ఉల్లంఘన' if sim['breach_occurred'] else '✅ సురక్షిత పరిమితులలో ఉంది'}\n"
+            )
+        elif lang_code == "hi":
+            ans = (
+                f"### निर्धारक सिमुलेशन परिणाम: मांग वृद्धि (+{pct_display}% — {days} दिन)\n\n"
+                f"- **प्रभावी कुल बेड:** {sim['parameters']['effective_total_beds']}\n"
+                f"- **अधिकतम अनुमानित बेड जनगणना:** **{sim['peak_simulated_occupancy']} मरीज** ({sim['peak_simulated_occupancy_pct']}% क्षमता)\n"
+                f"- **90% जोखिम सीमा से ऊपर दिन:** **{sim['days_above_risk_threshold']} दिन**\n"
+                f"- **क्षमता स्थिति:** {'⚠️ गंभीर क्षमता उल्लंघन' if sim['breach_occurred'] else '✅ सुरक्षित परिचालन सीमा के भीतर'}\n"
+            )
+        else:
+            ans = (
+                f"### Deterministic Simulation Results: Demand Surge (+{pct_display}% for {days} days)\n\n"
+                f"- **Effective Total Beds:** {sim['parameters']['effective_total_beds']}\n"
+                f"- **Peak Simulated Bed Census:** **{sim['peak_simulated_occupancy']} patients** ({sim['peak_simulated_occupancy_pct']}% capacity)\n"
+                f"- **Days Above 90% Risk Barrier:** **{sim['days_above_risk_threshold']} day(s)**\n"
+                f"- **Capacity Breach Status:** {'⚠️ CRITICAL CAPACITY BREACH' if sim['breach_occurred'] else '✅ Within Safe Operating Limits'}\n\n"
+                f"**Operational Interpretation:**\n"
+                f"Under this {pct_display}% emergency arrival surge over {days} days, hospital occupancy peaks at {sim['peak_simulated_occupancy_pct']}%. "
+                f"If occupancy approaches 90%, the hospital must enact early discharge protocols and activate overflow units. "
+                f"*(Note: Simulated scenario calculated by deterministic simulation engine; not a baseline forecast).*"
+            )
         return ans, tools_used
 
     # Scenario: Inventory / stockout
-    if any(k in q for k in ["inventory", "supply", "stockout", "n95", "supplies", "mask"]):
+    if any(k in q for k in [
+        "inventory", "supply", "stockout", "n95", "supplies", "mask",
+        "నిల్వ", "సరఫరా", "స్టాక్", "आपूर्ति", "इन्वेंटरी", "स्टॉक",
+    ]):
         inv = execute_tool("check_inventory_alerts", {"only_stockouts": False})
         tools_used.append({"tool": "check_inventory_alerts", "args": {"only_stockouts": False}})
 
         stockouts = inv.get("critical_stockouts", [])
         reorders = inv.get("reorder_triggered_items", [])
-        ans = (
-            "### Medical Consumables & Inventory Status\n\n"
-            f"**Critical Stockout Alerts ({len(stockouts)} item):**\n"
-        )
-        for item in stockouts:
-            ans += f"- **{item['item_name']} ({item['item_id']})**: Stock = **{item['closing_stock']} units** (Reorder trigger: {item['reorder_level']} {item['unit']}). Immediate courier replenishment required.\n"
+        if lang_code == "te":
+            ans = (
+                "### వైద్య వినియోగ వస్తువులు & నిల్వ స్థితి\n\n"
+                f"**తీవ్రమైన స్టాక్అవుట్ హెచ్చరికలు ({len(stockouts)} అంశం):**\n"
+            )
+            for item in stockouts:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: నిల్వ = **{item['closing_stock']} యూనిట్లు** (రీఆర్డర్ స్థాయి: {item['reorder_level']} {item['unit']}). తక్షణ కొరియర్ సరఫరా అవసరం.\n"
+            ans += f"\n**రీఆర్డర్ పరిమితి కంటే తక్కువగా ఉన్న అంశాలు ({len(reorders)} అంశాలు):**\n"
+            for item in reorders[:4]:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: ప్రస్తుత నిల్వ = {item['closing_stock']} (పరిమితి: {item['reorder_level']}, లోటు: -{item['deficit']} {item['unit']}).\n"
+        elif lang_code == "hi":
+            ans = (
+                "### चिकित्सा उपभोग्य वस्तुएँ व इन्वेंटरी स्थिति\n\n"
+                f"**गंभीर स्टॉकआउट चेतावनियाँ ({len(stockouts)} मद):**\n"
+            )
+            for item in stockouts:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: स्टॉक = **{item['closing_stock']} यूनिट** (रीऑर्डर स्तर: {item['reorder_level']} {item['unit']})। तत्काल कूरियर आपूर्ति आवश्यक है।\n"
+            ans += f"\n**रीऑर्डर सीमा से नीचे की वस्तुएँ ({len(reorders)} मद):**\n"
+            for item in reorders[:4]:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: वर्तमान स्टॉक = {item['closing_stock']} (सीमा: {item['reorder_level']}, कमी: -{item['deficit']} {item['unit']})।\n"
+        else:
+            ans = (
+                "### Medical Consumables & Inventory Status\n\n"
+                f"**Critical Stockout Alerts ({len(stockouts)} item):**\n"
+            )
+            for item in stockouts:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: Stock = **{item['closing_stock']} units** (Reorder trigger: {item['reorder_level']} {item['unit']}). Immediate courier replenishment required.\n"
 
-        ans += f"\n**Items Below Reorder Threshold ({len(reorders)} items):**\n"
-        for item in reorders[:4]:
-            ans += f"- **{item['item_name']} ({item['item_id']})**: Current stock = {item['closing_stock']} (Threshold: {item['reorder_level']}, Deficit: -{item['deficit']} {item['unit']}).\n"
+            ans += f"\n**Items Below Reorder Threshold ({len(reorders)} items):**\n"
+            for item in reorders[:4]:
+                ans += f"- **{item['item_name']} ({item['item_id']})**: Current stock = {item['closing_stock']} (Threshold: {item['reorder_level']}, Deficit: -{item['deficit']} {item['unit']}).\n"
         return ans, tools_used
 
     # Scenario: Staffing shortages
-    if any(k in q for k in ["staff", "nurse", "doctor", "shift", "shortage", "roster"]):
+    if any(k in q for k in [
+        "staff", "nurse", "doctor", "shift", "shortage", "roster",
+        "నర్సు", "సిబ్బంది", "కొరత", "రోస్టర్", "షిఫ్ట్", "नर्स", "स्टाफ", "कमी", "रोस्टर", "शिफ्ट",
+    ]):
         staff = execute_tool("check_staffing_shortages", {})
         tools_used.append({"tool": "check_staffing_shortages", "args": {}})
 
         shortages = staff.get("shortage_events", [])
-        ans = (
-            f"### 7-Day Clinical Staffing Shortage Audit ({len(shortages)} deficit shifts identified)\n\n"
-            "Key shortfalls requiring clinical administrator intervention:\n"
-        )
-        for s in shortages[:5]:
-            ans += f"- **Day {s['day']} ({s['date']}), {s['shift_type'].capitalize()} Shift — {s['department']}**: Available = **{s['available_staff']}**, Required = **{s['required_staff']}** (**Deficit: -{s['shortfall']} {s['role'].lower()}s**).\n"
-        ans += "\n**Recommended Action:** Deploy float pool nurses and authorize incentive shift pay for Day 2 Night ICU coverage."
+        if lang_code == "te":
+            ans = (
+                f"### 7-రోజుల క్లినికల్ సిబ్బంది కొరత ఆడిట్ ({len(shortages)} లోటు షిఫ్టులు గుర్తించబడ్డాయి)\n\n"
+                "నిర్వాహకుల జోక్యం అవసరమైన ప్రధాన కొరతలు:\n"
+            )
+            for s in shortages[:5]:
+                ans += f"- **రోజు {s['day']} ({s['date']}), {s['shift_type'].capitalize()} షిఫ్ట్ — {s['department']}**: అందుబాటులో = **{s['available_staff']}**, అవసరం = **{s['required_staff']}** (**లోటు: -{s['shortfall']}**).\n"
+            ans += "\n**సిఫార్సు చేసిన చర్య:** ఫ్లోట్ పూల్ నర్సులను నియమించండి మరియు రోజు 2 రాత్రి ICU కవరేజ్ కోసం ప్రోత్సాహక షిఫ్ట్ వేతనాన్ని ఆమోదించండి."
+        elif lang_code == "hi":
+            ans = (
+                f"### 7-दिवसीय क्लिनिकल स्टाफिंग कमी ऑडिट ({len(shortages)} कमी वाली शिफ्टें पहचानी गईं)\n\n"
+                "प्रशासक हस्तक्षेप की आवश्यकता वाली प्रमुख कमियाँ:\n"
+            )
+            for s in shortages[:5]:
+                ans += f"- **दिन {s['day']} ({s['date']}), {s['shift_type'].capitalize()} शिफ्ट — {s['department']}**: उपलब्ध = **{s['available_staff']}**, आवश्यक = **{s['required_staff']}** (**कमी: -{s['shortfall']}**)।\n"
+            ans += "\n**अनुशंसित कार्रवाई:** फ्लोट पूल नर्सों को तैनात करें और दिन 2 रात की ICU कवरेज के लिए प्रोत्साहन शिफ्ट वेतन स्वीकृत करें।"
+        else:
+            ans = (
+                f"### 7-Day Clinical Staffing Shortage Audit ({len(shortages)} deficit shifts identified)\n\n"
+                "Key shortfalls requiring clinical administrator intervention:\n"
+            )
+            for s in shortages[:5]:
+                ans += f"- **Day {s['day']} ({s['date']}), {s['shift_type'].capitalize()} Shift — {s['department']}**: Available = **{s['available_staff']}**, Required = **{s['required_staff']}** (**Deficit: -{s['shortfall']} {s['role'].lower()}s**).\n"
+            ans += "\n**Recommended Action:** Deploy float pool nurses and authorize incentive shift pay for Day 2 Night ICU coverage."
         return ans, tools_used
 
     # Scenario: Forecast & Model error
-    if any(k in q for k in ["forecast", "model", "error", "mae", "rmse", "wape", "random forest", "ridge"]):
+    if any(k in q for k in [
+        "forecast", "model", "error", "mae", "rmse", "wape", "random forest", "ridge",
+        "అంచనా", "లోప", "మోడల్", "पूर्वानुमान", "त्रुटि", "मॉडल",
+    ]):
         eval_data = execute_tool("get_forecast_evaluation", {})
         tools_used.append({"tool": "get_forecast_evaluation", "args": {}})
 
         benchmarks = eval_data.get("evaluated_targets", {})
-        ans = (
-            f"### ML Forecast Evaluation & Benchmarks (Selected Architecture: {eval_data.get('selected_architecture', 'Random Forest')})\n\n"
-            "**Holdout Test Set Model Comparison (Chronological 80/20 split):**\n\n"
-        )
+        arch = eval_data.get("selected_architecture", "Random Forest")
+        if lang_code == "te":
+            ans = (
+                f"### ML అంచనా మూల్యాంకనం & బెంచ్‌మార్క్‌లు (ఎంచుకున్న మోడల్: {arch})\n\n"
+                "**హోల్డ్‌అవుట్ పరీక్ష సెట్ మోడల్ పోలిక (80/20 విభజన):**\n\n"
+            )
+        elif lang_code == "hi":
+            ans = (
+                f"### ML पूर्वानुमान मूल्यांकन व बेंचमार्क (चयनित मॉडल: {arch})\n\n"
+                "**होल्डआउट परीक्षण सेट मॉडल तुलना (80/20 विभाजन):**\n\n"
+            )
+        else:
+            ans = (
+                f"### ML Forecast Evaluation & Benchmarks (Selected Architecture: {arch})\n\n"
+                "**Holdout Test Set Model Comparison (Chronological 80/20 split):**\n\n"
+            )
         for target, stats in benchmarks.items():
             if isinstance(stats, list):
                 by_model = {str(r.get("model", "")).lower(): r for r in stats if isinstance(r, dict)}
@@ -721,11 +928,24 @@ def _deterministic_qa_handler(question: str) -> Tuple[str, List[Dict[str, Any]]]
                 rf_mae, ridge_mae, winner = "N/A", "N/A", "N/A"
             ans += f"- **{target.replace('_', ' ').title()}**: RF MAE = {rf_mae} | Ridge MAE = {ridge_mae} (**Best: {winner}**)\n"
 
-        ans += (
-            "\n**Error Analysis & Uncertainty Calibration:**\n"
-            "- Largest forecast errors occur around irregular holiday calendar swings and late-year surge regime shifts.\n"
-            "- Split Conformal Prediction intervals provide calibrated uncertainty bounds on held-out test data.\n"
-        )
+        if lang_code == "te":
+            ans += (
+                "\n**లోప విశ్లేషణ & అనిశ్చితి కాలిబ్రేషన్:**\n"
+                "- సెలవు దినాల మార్పులు మరియు సంవత్సరాంతపు రద్దీ సమయంలో అతిపెద్ద అంచనా లోపాలు సంభవిస్తాయి.\n"
+                "- Split Conformal Prediction విరామాలు హోల్డ్‌అవుట్ పరీక్ష డేటాపై విశ్వసనీయ పరిధులను అందిస్తాయి.\n"
+            )
+        elif lang_code == "hi":
+            ans += (
+                "\n**त्रुटि विश्लेषण व अनिश्चितता कैलिब्रेशन:**\n"
+                "- सबसे बड़ी पूर्वानुमान त्रुटियाँ अनियमित अवकाश परिवर्तनों और वर्ष के अंत में मांग वृद्धि के दौरान होती हैं।\n"
+                "- Split Conformal Prediction अंतराल होल्डआउट परीक्षण डेटा पर कैलिब्रेटेड अनिश्चितता सीमा प्रदान करते हैं।\n"
+            )
+        else:
+            ans += (
+                "\n**Error Analysis & Uncertainty Calibration:**\n"
+                "- Largest forecast errors occur around irregular holiday calendar swings and late-year surge regime shifts.\n"
+                "- Split Conformal Prediction intervals provide calibrated uncertainty bounds on held-out test data.\n"
+            )
         return ans, tools_used
 
     # Default overview (100% dynamically grounded in live telemetry tools)
@@ -753,12 +973,36 @@ def _deterministic_qa_handler(question: str) -> Tuple[str, List[Dict[str, Any]]]
     stockout_names = ", ".join(f"{i.get('item_name')} ({i.get('item_id')})" for i in stockouts[:3]) or "None"
     shortage_cnt = staff.get("total_shortfall_shifts", len(staff.get("shortage_events", [])))
 
-    ans = (
-        "### VitalOptima Hospital Intelligence Overview\n\n"
-        f"- **Historical Mean Occupancy:** {trends.get('mean_occupancy_pct', 0)}% (Historical peak: {trends.get('peak_occupancy', {}).get('occupancy_pct', 0)}% on {trends.get('peak_occupancy', {}).get('date', 'N/A')}).\n"
-        f"- **Current In-Service Beds:** {cap.get('total_in_service_beds', 0)} total beds ({cap.get('total_occupied_census', 0)} occupied, {cap.get('immediately_available_beds', 0)} physically available).\n"
-        f"- **Active Bottlenecks:** {bn_summary}.\n"
-        f"- **Staffing & Supplies:** {shortage_cnt} deficit shift(s) in 7-day roster; Critical stockouts: {stockout_names}.\n\n"
-        "Ask a specific question like *'What happens if demand increases by 15%?'* or *'Which inventory items are stocked out?'* for targeted analysis."
-    )
+    mean_occ_val = trends.get("mean_occupancy_pct", 0)
+    peak_occ_val = trends.get("peak_occupancy", {}).get("occupancy_pct", 0)
+    peak_dt_val = trends.get("peak_occupancy", {}).get("date", "N/A")
+    tot_beds = cap.get("total_in_service_beds", 0)
+    occ_beds = cap.get("total_occupied_census", 0)
+    avail_beds = cap.get("immediately_available_beds", 0)
+
+    if lang_code == "te":
+        ans = (
+            "### VitalOptima ఆసుపత్రి మేధస్సు అవలోకనం\n\n"
+            f"- **చారిత్రక సగటు ఆక్యుపెన్సీ:** {mean_occ_val}% (గరిష్టం: {peak_dt_val} న {peak_occ_val}%).\n"
+            f"- **ప్రస్తుత సేవలో ఉన్న పడకలు:** మొత్తం {tot_beds} పడకలు ({occ_beds} నిండినవి, {avail_beds} అందుబాటులో ఉన్నవి).\n"
+            f"- **ప్రస్తుత అడ్డంకులు:** {bn_summary}.\n"
+            f"- **సిబ్బంది & సరఫరాలు:** 7-రోజుల రోస్టర్‌లో {shortage_cnt} లోటు షిఫ్ట్(లు); తీవ్రమైన స్టాక్అవుట్‌లు: {stockout_names}.\n"
+        )
+    elif lang_code == "hi":
+        ans = (
+            "### VitalOptima अस्पताल बुद्धिमत्ता अवलोकन\n\n"
+            f"- **ऐतिहासिक औसत ऑक्यूपेंसी:** {mean_occ_val}% (अधिकतम: {peak_dt_val} को {peak_occ_val}%)।\n"
+            f"- **वर्तमान सेवा में बेड:** कुल {tot_beds} बेड ({occ_beds} भरे हुए, {avail_beds} उपलब्ध)।\n"
+            f"- **सक्रिय बाधाएँ:** {bn_summary}।\n"
+            f"- **स्टाफिंग व आपूर्ति:** 7-दिवसीय रोस्टर में {shortage_cnt} कमी वाली शिफ्टें; गंभीर स्टॉकआउट: {stockout_names}।\n"
+        )
+    else:
+        ans = (
+            "### VitalOptima Hospital Intelligence Overview\n\n"
+            f"- **Historical Mean Occupancy:** {mean_occ_val}% (Historical peak: {peak_occ_val}% on {peak_dt_val}).\n"
+            f"- **Current In-Service Beds:** {tot_beds} total beds ({occ_beds} occupied, {avail_beds} physically available).\n"
+            f"- **Active Bottlenecks:** {bn_summary}.\n"
+            f"- **Staffing & Supplies:** {shortage_cnt} deficit shift(s) in 7-day roster; Critical stockouts: {stockout_names}.\n\n"
+            "Ask a specific question like *'What happens if demand increases by 15%?'* or *'Which inventory items are stocked out?'* for targeted analysis."
+        )
     return ans, tools_used

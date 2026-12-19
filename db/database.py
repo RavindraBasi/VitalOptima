@@ -417,8 +417,77 @@ def init_db():
         admitted_by TEXT NOT NULL,
         discharged_by TEXT,
         clinical_notes TEXT,
+        data_source TEXT NOT NULL DEFAULT 'LOCAL',
+        fhir_encounter_id TEXT,
+        fhir_sync_status TEXT NOT NULL DEFAULT 'PENDING',
+        fhir_last_synced_at TEXT,
         updated_at TEXT NOT NULL
     )
+    """)
+
+    # Non-destructive migration for existing patient_admissions tables
+    for col_def in [
+        ("data_source", "TEXT NOT NULL DEFAULT 'LOCAL'"),
+        ("fhir_encounter_id", "TEXT"),
+        ("fhir_sync_status", "TEXT NOT NULL DEFAULT 'PENDING'"),
+        ("fhir_last_synced_at", "TEXT"),
+    ]:
+        try:
+            cursor.execute(f"ALTER TABLE patient_admissions ADD COLUMN {col_def[0]} {col_def[1]}")
+        except Exception:
+            pass
+
+    # --- 2c. HL7 FHIR Resource Mappings & Persistent Sync Queue ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS fhir_resource_mappings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource_type TEXT NOT NULL,
+        fhir_id TEXT NOT NULL,
+        local_id TEXT NOT NULL,
+        department TEXT,
+        fhir_version TEXT NOT NULL DEFAULT 'R4',
+        last_origin TEXT NOT NULL DEFAULT 'LOCAL',
+        payload_hash TEXT,
+        sync_status TEXT NOT NULL DEFAULT 'SYNCED',
+        attempt_count INTEGER NOT NULL DEFAULT 1,
+        last_attempt_at TEXT,
+        last_synced_at TEXT,
+        next_retry_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (resource_type, fhir_id)
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_fhir_mapping_local
+    ON fhir_resource_mappings (resource_type, local_id);
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS fhir_sync_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        queue_id TEXT UNIQUE NOT NULL,
+        local_record_id TEXT NOT NULL,
+        fhir_resource_id TEXT,
+        resource_type TEXT NOT NULL,
+        operation_type TEXT NOT NULL,
+        sync_direction TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'LOCAL',
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        max_retries INTEGER NOT NULL DEFAULT 3,
+        last_attempt_at TEXT,
+        last_synced_at TEXT,
+        next_retry_at TEXT,
+        last_error TEXT,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_fhir_queue_status
+    ON fhir_sync_queue (status, next_retry_at);
     """)
 
     # Seed initial active admissions if empty
@@ -1042,3 +1111,49 @@ def get_workforce_policy_history(limit: int = 20, db_path=None) -> list:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+
+
+def set_user_preference(pref_key: str, pref_value: str, db_path=None) -> None:
+    """Persists a lightweight UI preference (e.g. ui_language) in SQLite."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+        conn.execute(
+            """
+            INSERT INTO user_preferences (pref_key, pref_value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(pref_key) DO UPDATE SET pref_value = excluded.pref_value, updated_at = excluded.updated_at
+            """,
+            (str(pref_key), str(pref_value), now_str),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def get_user_preference(pref_key: str, default: str = "", db_path=None) -> str:
+    """Retrieves a persisted UI preference from SQLite, returning `default` if absent."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        cur = conn.cursor()
+        cur.execute("SELECT pref_value FROM user_preferences WHERE pref_key = ?", (str(pref_key),))
+        row = cur.fetchone()
+        conn.close()
+        return str(row[0]) if row else default
+    except Exception:
+        return default

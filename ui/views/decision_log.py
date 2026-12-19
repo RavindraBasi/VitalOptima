@@ -7,15 +7,16 @@ import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
 from ui.components import render_top_nav, render_footer, get_user_display_context
 from db.database import get_decision_logs
+from localization import t
 
 def show_decision_log():
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 1.5rem;">
-        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">Administrator Decision Log</h2>
-        <p style="color: #64748B;">Legally auditable trail of all optimization approvals, human modifications, and clinical overrides.</p>
+        <h2 style="font-weight: 800; color: #0F172A; margin-bottom: 0.25rem;">{t("decision_log_title")}</h2>
+        <p style="color: #64748B;">{t("decision_log_subtitle")}</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -34,13 +35,13 @@ def show_decision_log():
 
     m1, m2, m3, m4 = st.columns(4)
     with m1:
-        st.metric("Total Decisions Logged", f"{total_decisions}", delta="Recorded")
+        st.metric(t("total_decisions_logged"), f"{total_decisions}", delta="Recorded")
     with m2:
-        st.metric("Approval Rate", f"{approval_rate}%", delta=f"{accepted_count} Accepted")
+        st.metric(t("approval_rate"), f"{approval_rate}%", delta=f"{accepted_count} Accepted")
     with m3:
-        st.metric("Human Modifications", f"{modified_count}", delta="Clinician Adjusted")
+        st.metric(t("human_modifications"), f"{modified_count}", delta="Clinician Adjusted")
     with m4:
-        st.metric("Clinical Overrides / Rejections", f"{rejected_count}", delta="Safeguarded")
+        st.metric(t("clinical_overrides"), f"{rejected_count}", delta="Safeguarded")
 
     st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
 
@@ -63,10 +64,10 @@ def show_decision_log():
         f_col1, f_col2 = st.columns([1, 1])
         with f_col1:
             categories = ["All Categories"] + sorted(list(df["Category"].unique()))
-            selected_cat = st.selectbox("Filter by Resource Category", categories)
+            selected_cat = st.selectbox(t("filter_resource_category"), categories)
         with f_col2:
             statuses = ["All Statuses"] + sorted(list(df["Decision"].unique()))
-            selected_status = st.selectbox("Filter by Decision Outcome", statuses)
+            selected_status = st.selectbox(t("filter_decision_outcome"), statuses)
 
         filtered_df = df.copy()
         if selected_cat != "All Categories":
@@ -97,7 +98,7 @@ def show_decision_log():
             mime="text/csv"
         )
     else:
-        st.info("No decisions logged yet. Run optimization recommendations to record decisions.")
+        st.info(t("no_decisions_logged"))
 
     st.markdown("---")
     st.markdown("""

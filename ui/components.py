@@ -9,6 +9,7 @@ import base64
 import html
 from datetime import timedelta
 from pathlib import Path
+from localization import t
 
 def escape_html(value) -> str:
     """Safely escape dynamic values before embedding into HTML templates."""
@@ -376,6 +377,7 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_user = escape_html(user_name)
     safe_shift_icon = escape_html(shift["icon"])
     safe_shift_name = escape_html(shift["name"])
+    safe_search_txt = escape_html(t("search_placeholder"))
 
     sorted_alerts = get_sorted_hospital_alerts()
     total_alerts = len(sorted_alerts)
@@ -385,17 +387,17 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
 
         with left_col:
             st.html(f"""
-            <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
-                <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
-                    <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
+            <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
+                <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.6rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
+                    <span>🏥</span> {safe_hospital} <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
                 </div>
-                <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
+                <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: {text_sec}; font-weight: 500; white-space: nowrap; flex-shrink: 0;">
                     <span>🕒</span>
                     <b style="color: {text_pri};">{safe_time}</b>
-                    <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
+                    <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.32rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
                         {safe_tz}
                     </span>
-                    <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                    <span style="font-size: 0.72rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.4rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">
                         <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
                     </span>
                 </div>
@@ -409,13 +411,13 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
 
         with right_col:
             st.html(f"""
-            <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; flex-wrap: wrap;">
-                <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
-                    <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
-                    <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+            <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.55rem; flex-wrap: nowrap;">
+                <div style="display: flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 0.76rem; color: {text_pri}; white-space: nowrap;">
+                    <div style="background: #6366F1; color: white; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.70rem; flex-shrink: 0;">{safe_initials}</div>
+                    <span style="max-width: 155px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span> <span style="font-size: 0.65rem; color: #94A3B8;">▼</span>
                 </div>
-                <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
-                    <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
+                <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
+                    <span style="color: #10B981; font-size: 0.66rem;">●</span> LIVE SYSTEM
                 </div>
             </div>
             """)
@@ -866,19 +868,19 @@ def render_whatif_simulator_card():
     """
     Renders the What-if Simulator quick trigger card.
     """
-    return """
+    return f"""
     <div class="dashboard-panel" style="margin-bottom:0.75rem;">
         <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>
-            <a href="#" style="font-size:0.78rem; color:#2563EB; font-weight:600; text-decoration:none;">Run Simulation →</a>
+            <div class="panel-title"><span style="color:#2563EB;">🔬</span> {t('nav_simulator')}</div>
+            <a href="#" style="font-size:0.78rem; color:#2563EB; font-weight:600; text-decoration:none;">{t('run_simulation_arrow')}</a>
         </div>
         <div style="display:flex; flex-direction:column; gap:0.45rem;">
             <div style="display:flex; justify-content:space-between; align-items:center; background:#FEF2F2; border:1px solid #FEE2E2; border-radius:8px; padding:0.5rem 0.75rem; cursor:pointer;">
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">🚨</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#DC2626;">+20% Emergency Arrivals</div>
-                        <div style="font-size:0.7rem; color:#64748B;">See impact on resources and shortages</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#DC2626;">{t('whatif_20_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_20_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -888,8 +890,8 @@ def render_whatif_simulator_card():
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">⚠️</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#D97706;">ICU Capacity Reduction</div>
-                        <div style="font-size:0.7rem; color:#64748B;">Simulate temporary loss of ICU beds</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#D97706;">{t('whatif_icu_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_icu_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -899,8 +901,8 @@ def render_whatif_simulator_card():
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <span style="font-size:0.95rem;">👥</span>
                     <div>
-                        <div style="font-size:0.8rem; font-weight:700; color:#7C3AED;">Staff Shortage</div>
-                        <div style="font-size:0.7rem; color:#64748B;">Model reduced staff availability</div>
+                        <div style="font-size:0.8rem; font-weight:700; color:#7C3AED;">{t('whatif_staff_title')}</div>
+                        <div style="font-size:0.7rem; color:#64748B;">{t('whatif_staff_desc')}</div>
                     </div>
                 </div>
                 <span style="color:#94A3B8; font-size:0.8rem;">›</span>
@@ -918,49 +920,44 @@ def render_recent_forecasts_table():
     telemetry_time = (now - timedelta(minutes=now.minute % 15)).strftime("%b %d, %H:%M")
 
     return f"""
-    <div class="dashboard-panel" style="margin-top:0;">
-        <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">📈</span> Recent Forecasts</div>
-            <span style="font-size:0.7rem; color:#64748B;">Telemetry sync: <b style="color:#0F172A;">{telemetry_time} IST</b></span>
+    <div class="dashboard-panel" style="margin-top:0; margin-bottom:0.75rem; overflow-x:auto;">
+        <div class="panel-header" style="margin-bottom:0.4rem; flex-wrap:wrap; gap:0.25rem;">
+            <div class="panel-title" style="font-size:0.88rem;"><span style="color:#2563EB;">📈</span> {t('recent_forecasts_hdr')}</div>
+            <span style="font-size:0.68rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{telemetry_time} IST</b></span>
         </div>
-        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+        <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.74rem;">
             <thead>
                 <tr style="border-bottom:1px solid #E2E8F0; color:#64748B; text-align:left;">
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Target</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Model</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Next 24h (±)</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Confidence</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Last Telemetry</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:34%;">{t('col_target')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:28%;">{t('col_model')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:22%;">{t('col_next_24h')}</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:16%; text-align:right;">{t('col_confidence')}</th>
                 </tr>
             </thead>
             <tbody>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest (365d)</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">187 (±12)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">89%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">187 (±12)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">89%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">48 (±4)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">86%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">48 (±4)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">86%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Gradient Boost</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">4 (±1)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">91%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Gradient Boost</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">4 (±1)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">91%</span></td>
                 </tr>
                 <tr>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Multi-Regression</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">12 (±2)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">94%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Multi-Reg.</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">12 (±2)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">94%</span></td>
                 </tr>
             </tbody>
         </table>
@@ -1232,16 +1229,17 @@ def render_footer():
     Renders the official footer with disclaimer and live IST timestamp.
     """
     from config import get_system_timestamp
+    from localization import t
     ist_time = get_system_timestamp()
 
     st.html(f"""
-    <div class="dashboard-footer">
+    <div class="dashboard-footer" style="padding-right: 4.5rem;">
         <div class="footer-brand">
             {get_brand_logo_html(size_px=22, dark_bg=False)}
-            <b>VitalOptima</b> <span style="color:#94A3B8;">| AI-powered hospital resource optimization and decision support</span>
+            <b>{t('app_title')}</b> <span style="color:#94A3B8;">| {t('footer_tagline')}</span>
         </div>
-        <div>
-            <span class="footer-dot"></span> Last updated: {ist_time} (IST)
+        <div style="white-space: nowrap;">
+            <span class="footer-dot"></span> {t('footer_last_updated', ist_time=ist_time)}
         </div>
     </div>
     """)

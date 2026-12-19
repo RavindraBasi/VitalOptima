@@ -14,6 +14,7 @@ from ui.components import render_top_nav, render_footer, get_user_display_contex
 from ui.views.r2_validation_panel import render_r2_validation_panel
 from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR
 from models.forecaster import DemandForecaster
+from localization import t
 
 @st.cache_resource
 def get_forecaster_instance() -> DemandForecaster:
@@ -24,20 +25,20 @@ def show_demand_forecast():
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
-    st.markdown("""
+    st.markdown(f"""
     <div style="margin-bottom: 0.85rem; margin-top: -0.25rem;">
         <h2 style="font-weight: 800; font-size: 1.55rem; color: #0F172A; margin-bottom: 0.25rem;">
-            <span style="display:inline-block; vertical-align:middle; margin-right: 0.4rem;">📈</span>Predictive Demand & Bed Occupancy Forecasting
+            <span style="display:inline-block; vertical-align:middle; margin-right: 0.4rem;">📈</span>{t("forecast_page_title")}
         </h2>
         <p style="color: #64748B; font-size: 0.92rem; margin: 0; line-height: 1.4;">
-            Machine learning regression models projecting departmental occupancy with empirical prediction intervals calibrated on out-of-sample holdout test residuals.
+            {t("forecast_page_subtitle")}
         </p>
     </div>
     """, unsafe_allow_html=True)
 
     tab_ops, tab_r2 = st.tabs([
-        "📈 Operational Demand Forecast",
-        "🔬 R2 Public Dataset Validation & 90% PI Report",
+        t("tab_ops_forecast"),
+        t("tab_r2_validation"),
     ])
     with tab_ops:
         _render_operational_forecast()
@@ -68,17 +69,24 @@ def _render_operational_forecast():
             "ICU",
             "Operating Room"
         ]
+        dept_labels = {
+            "Emergency Department": t("dept_emergency"),
+            "General Ward": t("dept_general_ward"),
+            "ICU": t("dept_icu"),
+            "Operating Room": t("dept_operating_room"),
+        }
         selected_dept = st.selectbox(
-            "Select Hospital Department:",
+            t("select_department"),
             options=department_options,
             index=0,
+            format_func=lambda d: dept_labels.get(d, d),
             key="df_dept_select"
         )
 
     with ctrl_col2:
-        st.markdown('<div style="font-size:0.85rem; font-weight:600; color:#0F172A; margin-bottom:0.25rem;">Forecast Horizon:</div>', unsafe_allow_html=True)
+        st.markdown(f'<div style="font-size:0.85rem; font-weight:600; color:#0F172A; margin-bottom:0.25rem;">{t("forecast_horizon")}</div>', unsafe_allow_html=True)
         horizon = st.radio(
-            "Forecast Horizon:",
+            t("forecast_horizon"),
             options=["24 Hours", "48 Hours", "72 Hours"],
             index=0,
             horizontal=True,
@@ -88,7 +96,7 @@ def _render_operational_forecast():
         h_hours = 24 if "24" in horizon else 48 if "48" in horizon else 72
 
     with ctrl_col3:
-        st.markdown('<div style="font-size:0.85rem; font-weight:600; color:#0F172A; margin-bottom:0.25rem;">Simulate Surge Multiplier:</div>', unsafe_allow_html=True)
+        st.markdown(f'<div style="font-size:0.85rem; font-weight:600; color:#0F172A; margin-bottom:0.25rem;">{t("simulate_surge")}</div>', unsafe_allow_html=True)
         surge_mult = st.select_slider(
             "Surge Multiplier:",
             options=[1.0, 1.1, 1.25, 1.5, 1.75, 2.0],
@@ -216,7 +224,7 @@ def _render_operational_forecast():
     with m1:
         st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
-            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Out-of-Sample MAE</div>
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">{t("out_of_sample_mae")}</div>
             <div style="font-size: 1.85rem; font-weight: 800; color: #0F172A; margin: 0.15rem 0;">
                 {mae_str}
             </div>
@@ -227,7 +235,7 @@ def _render_operational_forecast():
     with m2:
         st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
-            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Model RMSE</div>
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">{t("model_rmse")}</div>
             <div style="font-size: 1.85rem; font-weight: 800; color: #0F172A; margin: 0.15rem 0;">
                 {rmse_str}
             </div>
@@ -239,12 +247,12 @@ def _render_operational_forecast():
         exceeds = peak_val >= capacity_val
         st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
-            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Peak Predicted Demand</div>
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">{t("peak_predicted_demand")}</div>
             <div style="font-size: 1.85rem; font-weight: 800; color: {'#DC2626' if exceeds else '#0F172A'}; margin: 0.15rem 0;">
                 {peak_text}
             </div>
             <div style="font-size: 0.72rem; color: {'#DC2626' if exceeds else '#10B981'}; font-weight: 600;">
-                {'⚠️ Approaching Capacity Limit' if exceeds else '✓ Within Operational Safety Buffer'}
+                {t("approaching_capacity") if exceeds else t("within_safety_buffer")}
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -252,7 +260,7 @@ def _render_operational_forecast():
     with m4:
         st.markdown(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
-            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Peak Influx Window</div>
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">{t("peak_influx_window")}</div>
             <div style="font-size: 1.85rem; font-weight: 800; color: #0F172A; margin: 0.15rem 0;">
                 {peak_time}
             </div>
@@ -286,7 +294,7 @@ def _render_operational_forecast():
         line=dict(width=0),
         fill="tonexty",
         fillcolor="rgba(37, 99, 235, 0.18)",
-        name="90% Empirical Prediction Interval",
+        name=t("empirical_pi_90"),
         hoverinfo="none"
     ))
 
@@ -295,7 +303,7 @@ def _render_operational_forecast():
         x=hist_str,
         y=hist_vals,
         mode="lines",
-        name="Observed History",
+        name=t("observed_history"),
         line=dict(color="#64748B", width=2),
         hoverinfo="x+y"
     ))
@@ -305,7 +313,7 @@ def _render_operational_forecast():
         x=future_str,
         y=future_vals,
         mode="lines",
-        name="Forecasted Demand",
+        name=t("forecasted_demand"),
         line=dict(color="#1E60F2", width=2.5),
         hoverinfo="x+y"
     ))
@@ -316,7 +324,7 @@ def _render_operational_forecast():
         x=full_str,
         y=cap_line,
         mode="lines",
-        name=f"Capacity Limit ({capacity_val} {capacity_unit})",
+        name=f"{t('capacity_limit')} ({capacity_val} {capacity_unit})",
         line=dict(color="#EF4444", width=2, dash="dash"),
         showlegend=False,
         hoverinfo="skip"
@@ -349,7 +357,7 @@ def _render_operational_forecast():
             font=dict(size=10, color="#334155")
         ),
         xaxis=dict(
-            title=dict(text="Timeline (Observed History & Forward Horizon)", font=dict(size=11, color="#334155")),
+            title=dict(text=t("timeline_axis"), font=dict(size=11, color="#334155")),
             showgrid=True,
             gridcolor="#F1F5F9",
             tickfont=dict(size=9.5, color="#475569"),
@@ -370,10 +378,10 @@ def _render_operational_forecast():
     st.caption("ℹ️ *Illustrative hourly demand distribution derived from the daily forecast using circadian harmonics (trough at 04:00, peak at 15:00-16:00). Prediction interval bounds calibrated independently on chronological calibration split.*")
 
     # Benchmark Comparison Section
-    st.markdown("""
+    st.markdown(f"""
     <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.25rem; margin-top: 1rem; margin-bottom: 1rem;">
         <h4 style="color: #0F172A; font-weight: 800; font-size: 1.1rem; margin-bottom: 0.25rem;">
-            🧪 Multi-Model Evaluation Benchmarks (Chronological Held-Out Test Split)
+            🧪 {t("multi_model_benchmarks")}
         </h4>
         <p style="color: #64748B; font-size: 0.85rem; margin-bottom: 0.75rem;">
             Strict 3-way chronological split (250 training days ~70%, 53 calibration days ~15%, 55 untouched test days ~15%). Prediction intervals calibrated exclusively on the calibration set (nominal 90% bounds [-22.4, +20.1]), with observed test coverage (70.9%) honestly evaluated on the untouched winter surge test set.

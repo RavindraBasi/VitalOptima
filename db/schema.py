@@ -295,6 +295,10 @@ class PatientAdmission(Base):
     admitted_by = Column(String(100), nullable=False)
     discharged_by = Column(String(100), nullable=True)
     clinical_notes = Column(Text, nullable=True)
+    data_source = Column(String(20), nullable=False, default="LOCAL", index=True)
+    fhir_encounter_id = Column(String(100), nullable=True, index=True)
+    fhir_sync_status = Column(String(20), nullable=False, default="PENDING")
+    fhir_last_synced_at = Column(String(50), nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     def __repr__(self):
@@ -355,3 +359,48 @@ class SyncOutbox(Base):
 
     def __repr__(self):
         return f"<SyncOutbox(event_id='{self.event_id}', entity='{self.entity_type}', status='{self.status}')>"
+
+
+class FhirResourceMapping(Base):
+    """Persistent mapping between external HAPI FHIR resources and local VitalOptima IDs."""
+    __tablename__ = "fhir_resource_mappings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    resource_type = Column(String(30), nullable=False, index=True)  # Patient, Encounter, Location
+    fhir_id = Column(String(120), nullable=False, index=True)
+    local_id = Column(String(120), nullable=False, index=True)
+    department = Column(String(100), nullable=True)
+    fhir_version = Column(String(20), nullable=False, default="R4")
+    last_origin = Column(String(20), nullable=False, default="LOCAL")  # LOCAL or FHIR
+    payload_hash = Column(String(64), nullable=True)
+    sync_status = Column(String(20), nullable=False, default="SYNCED")  # PENDING, SYNCED, RETRYING, FAILED
+    attempt_count = Column(Integer, nullable=False, default=1)
+    last_attempt_at = Column(String(50), nullable=True)
+    last_synced_at = Column(String(50), nullable=True)
+    next_retry_at = Column(String(50), nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(String(50), nullable=False)
+    updated_at = Column(String(50), nullable=False)
+
+
+class FhirSyncQueue(Base):
+    """Persistent retry-capable outbox/inbound synchronization journal for HL7 FHIR."""
+    __tablename__ = "fhir_sync_queue"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    queue_id = Column(String(50), unique=True, nullable=False, index=True)
+    local_record_id = Column(String(120), nullable=False, index=True)
+    fhir_resource_id = Column(String(120), nullable=True, index=True)
+    resource_type = Column(String(30), nullable=False, index=True)
+    operation_type = Column(String(30), nullable=False)  # CREATE, UPDATE, IMPORT
+    sync_direction = Column(String(20), nullable=False)  # OUTBOUND, INBOUND
+    origin = Column(String(20), nullable=False, default="LOCAL")  # LOCAL or FHIR
+    status = Column(String(20), nullable=False, default="PENDING", index=True)  # PENDING, SYNCED, RETRYING, FAILED
+    attempt_count = Column(Integer, nullable=False, default=0)
+    max_retries = Column(Integer, nullable=False, default=3)
+    last_attempt_at = Column(String(50), nullable=True)
+    last_synced_at = Column(String(50), nullable=True)
+    next_retry_at = Column(String(50), nullable=True)
+    last_error = Column(Text, nullable=True)
+    payload_json = Column(Text, nullable=False)
+    created_at = Column(String(50), nullable=False)
