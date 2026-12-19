@@ -530,6 +530,23 @@ class TestForecastIntegrity(unittest.TestCase):
                 self.assertEqual(entry["n_test"], 160)
                 self.assertGreater(entry["n_surge"], 0)
 
+    def test_ml_forecast_metrics_csv_includes_mape_pct(self):
+        """Verifies ml_forecast.metrics and ml_outputs/metrics.csv include zero-safe MAPE_pct."""
+        import math
+        from src.ml_forecast import metrics as ml_metrics
+
+        res = ml_metrics([100.0, 0.0, 200.0], [110.0, 5.0, 180.0])
+        self.assertAlmostEqual(res["MAPE_pct"], 10.0, places=6)
+        all_zero = ml_metrics([0.0, 0.0], [1.0, 2.0])
+        self.assertTrue(math.isnan(all_zero["MAPE_pct"]))
+
+        metrics_csv = PROJECT_ROOT / "ml_outputs" / "metrics.csv"
+        self.assertTrue(metrics_csv.exists(), "ml_outputs/metrics.csv missing")
+        df = pd.read_csv(metrics_csv)
+        self.assertIn("MAPE_pct", df.columns)
+        self.assertEqual(len(df), 12)
+        self.assertTrue(df["MAPE_pct"].notna().all())
+
 
 if __name__ == "__main__":
     unittest.main()
