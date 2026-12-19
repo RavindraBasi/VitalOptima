@@ -24,6 +24,7 @@ from ui.navigation import (
     ADMISSION_REGISTER_PAGE,
     ADMISSION_ROSTER_PAGE,
     ADMISSION_SECTION_BY_PAGE,
+    ADMISSION_SETTINGS_PAGE,
     LEGACY_ADMISSION_WORKSPACE_PAGE,
 )
 from services.auth_service import get_current_user, has_permission
@@ -105,16 +106,16 @@ with st.sidebar:
     # Define Navigation Options based on Centralized RBAC
     if current_user["role"] == "ADMISSION_OFFICER":
         from services.admission_service import get_active_admissions
-        active_admission_count = len(get_active_admissions())
+        active_admission_count = len(get_active_admissions(actor_user=current_user))
         nav_options = [
             ADMISSION_REGISTER_PAGE,
             ADMISSION_ROSTER_PAGE,
             ADMISSION_MATRIX_PAGE,
         ]
         nav_display_labels = {
-            ADMISSION_REGISTER_PAGE: t("adm_tab_register"),
-            ADMISSION_ROSTER_PAGE: t("adm_tab_roster", count=active_admission_count),
-            ADMISSION_MATRIX_PAGE: t("adm_tab_matrix"),
+            ADMISSION_REGISTER_PAGE: t("adm_nav_register"),
+            ADMISSION_ROSTER_PAGE: t("adm_nav_roster", count=active_admission_count),
+            ADMISSION_MATRIX_PAGE: t("adm_nav_matrix"),
         }
     else:
         # ADMIN has full executive, analytics, forecasting, optimization, and auditing access
@@ -159,6 +160,9 @@ with st.sidebar:
         "Inventory Forecasting": "nav_btn_inventory",
         "Historical Data & Records": "nav_btn_records",
         "Admission Workspace": "nav_btn_admission",
+        ADMISSION_REGISTER_PAGE: "nav_btn_adm_register",
+        ADMISSION_ROSTER_PAGE: "nav_btn_adm_roster",
+        ADMISSION_MATRIX_PAGE: "nav_btn_adm_matrix",
     }
 
     with st.container(key="sidebar_nav_menu"):
@@ -185,6 +189,17 @@ with st.sidebar:
         ):
             if not is_settings_active:
                 st.session_state["current_page"] = "Settings"
+                st.rerun()
+    elif current_user.get("role") == "ADMISSION_OFFICER":
+        is_settings_active = (st.session_state.get("current_page") == ADMISSION_SETTINGS_PAGE)
+        if st.button(
+            "⚙️",
+            key="btn_sidebar_settings",
+            help=t("nav_settings"),
+            type="primary" if is_settings_active else "secondary",
+        ):
+            if not is_settings_active:
+                st.session_state["current_page"] = ADMISSION_SETTINGS_PAGE
                 st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---

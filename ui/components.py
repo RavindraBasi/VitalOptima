@@ -135,36 +135,57 @@ def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height
     )
     return fig
 
-def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="Admin", timezone_label="IST"):
+def render_top_nav(
+    hospital_name,
+    time_str=None,
+    user_initials="AD",
+    user_name="Admin",
+    timezone_label="IST",
+    show_notifications: bool = True,
+    show_shift: bool = True,
+):
     """
-    Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, 2D notification bell with sorted alerts, user profile, and live system badge.
+    Renders the modern top bar with hospital selector, live IST clock, optional shift pill, optional notification bell, user profile, and live system badge.
     """
     if not time_str:
         from config import get_system_timestamp
         time_str = get_system_timestamp()
 
-    from config import get_current_shift
-    shift = get_current_shift()
+    shift_html = ""
+    if show_shift:
+        from config import get_current_shift
+        shift = get_current_shift()
+        safe_shift_icon = escape_html(shift["icon"])
+        safe_shift_name = escape_html(shift["name"])
 
     is_dark = st.session_state.get("theme", "Dark Mode") == "Dark Mode"
-    panel_bg = "#0D192E" if is_dark else "#FFFFFF"
     border_col = "#1E2D4A" if is_dark else "#E2E8F0"
     text_pri = "#F8FAFC" if is_dark else "#0F172A"
     text_sec = "#94A3B8" if is_dark else "#64748B"
     badge_bg = "#13233D" if is_dark else "#F1F5F9"
+
+    if show_shift:
+        shift_html = (
+            f'<span style="font-size: 0.72rem; color: {text_sec}; border-left: 1px solid {border_col}; '
+            f'padding-left: 0.4rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">'
+            f'<span>{safe_shift_icon}</span> <b>{safe_shift_name}</b></span>'
+        )
 
     safe_hospital = escape_html(hospital_name)
     safe_time = escape_html(time_str)
     safe_tz = escape_html(timezone_label)
     safe_initials = escape_html(user_initials)
     safe_user = escape_html(user_name)
-    safe_shift_icon = escape_html(shift["icon"])
-    safe_shift_name = escape_html(shift["name"])
-    sorted_alerts = get_sorted_hospital_alerts()
+
+    sorted_alerts = get_sorted_hospital_alerts() if show_notifications else []
     total_alerts = len(sorted_alerts)
 
     with st.container(key="top_nav_bar"):
-        left_col, bell_col, right_col = st.columns([6.1, 0.75, 3.55], vertical_alignment="center", gap="small")
+        if show_notifications:
+            left_col, bell_col, right_col = st.columns([6.1, 0.75, 3.55], vertical_alignment="center", gap="small")
+        else:
+            left_col, right_col = st.columns([6.4, 3.6], vertical_alignment="center", gap="small")
+            bell_col = None
 
         with left_col:
             st.html(f"""
@@ -175,20 +196,19 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
                 <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: {text_sec}; font-weight: 500; white-space: nowrap; flex-shrink: 0;">
                     <span>🕒</span>
                     <b style="color: {text_pri};">{safe_time}</b>
-                    <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.32rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
+                    <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.32rem; border-radius: 5px; border: rgba(30, 96, 242, 0.25) 1px solid;">
                         {safe_tz}
                     </span>
-                    <span style="font-size: 0.72rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.4rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">
-                        <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
-                    </span>
+                    {shift_html}
                 </div>
             </div>
             """)
 
-        with bell_col:
-            if st.button("\u200b", key="btn_top_nav_notifications", help=f"Notifications ({total_alerts} active alerts)"):
-                st.session_state["vo_notif_dialog_open"] = True
-                st.session_state["vo_notif_review_all"] = False
+        if bell_col is not None:
+            with bell_col:
+                if st.button("\u200b", key="btn_top_nav_notifications", help=f"Notifications ({total_alerts} active alerts)"):
+                    st.session_state["vo_notif_dialog_open"] = True
+                    st.session_state["vo_notif_review_all"] = False
 
         with right_col:
             st.html(f"""
@@ -203,14 +223,15 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             </div>
             """)
 
-    if st.session_state.get("vo_notif_dialog_open", False):
-        show_notifications_dialog()
+    if show_notifications:
+        if st.session_state.get("vo_notif_dialog_open", False):
+            show_notifications_dialog()
 
-    try:
-        from ui.alert_audio_panel import render_audio_bridge
-        render_audio_bridge(sorted_alerts)
-    except Exception:
-        pass
+        try:
+            from ui.alert_audio_panel import render_audio_bridge
+            render_audio_bridge(sorted_alerts)
+        except Exception:
+            pass
 
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """
