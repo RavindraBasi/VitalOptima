@@ -45,6 +45,22 @@ def _init_demo_session_state() -> None:
         st.session_state["_vo_demo_seq"] = 0
     if "_vo_demo_active_preset" not in st.session_state:
         st.session_state["_vo_demo_active_preset"] = "normal"
+    inp = st.session_state["_vo_demo_inputs"]
+    defaults_map = {
+        "demo_inp_dept": inp.get("department", "ICU") if inp.get("department") in DEMO_DEPARTMENTS else "ICU",
+        "demo_inp_total_beds": int(inp.get("total_beds", 30)),
+        "demo_inp_occupied_beds": int(inp.get("occupied_beds", 21)),
+        "demo_inp_req_nurses": int(inp.get("required_nurses", 12)),
+        "demo_inp_avail_nurses": int(inp.get("available_nurses", 12)),
+        "demo_inp_base_arrivals": float(inp.get("baseline_arrivals", 20.0)),
+        "demo_inp_proj_arrivals": float(inp.get("projected_arrivals", 21.0)),
+        "demo_inp_item_name": str(inp.get("critical_item_name", "N95 Respirators")),
+        "demo_inp_closing_stock": int(inp.get("closing_stock", 120)),
+        "demo_inp_reorder_level": int(inp.get("reorder_level", 40)),
+    }
+    for k, v in defaults_map.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
 
 
 def _apply_preset_to_inputs(preset_key: str) -> None:
@@ -167,23 +183,22 @@ def show_live_alert_demo() -> None:
             dept = st.selectbox(
                 t("demo_lbl_dept"),
                 options=DEMO_DEPARTMENTS,
-                index=DEMO_DEPARTMENTS.index(inp.get("department", "ICU")) if inp.get("department") in DEMO_DEPARTMENTS else 0,
                 key="demo_inp_dept",
             )
-            total_beds = st.number_input(t("demo_lbl_total_beds"), min_value=1, max_value=500, value=int(inp.get("total_beds", 30)), step=1, key="demo_inp_total_beds")
-            occupied_beds = st.number_input(t("demo_lbl_occupied_beds"), min_value=0, max_value=500, value=int(inp.get("occupied_beds", 21)), step=1, key="demo_inp_occupied_beds")
+            total_beds = st.number_input(t("demo_lbl_total_beds"), min_value=1, max_value=500, step=1, key="demo_inp_total_beds")
+            occupied_beds = st.number_input(t("demo_lbl_occupied_beds"), min_value=0, max_value=500, step=1, key="demo_inp_occupied_beds")
         with c2:
-            req_nurses = st.number_input(t("demo_lbl_req_nurses"), min_value=1, max_value=200, value=int(inp.get("required_nurses", 12)), step=1, key="demo_inp_req_nurses")
-            avail_nurses = st.number_input(t("demo_lbl_avail_nurses"), min_value=0, max_value=200, value=int(inp.get("available_nurses", 12)), step=1, key="demo_inp_avail_nurses")
-            base_arr = st.number_input(t("demo_lbl_base_arrivals"), min_value=1.0, max_value=200.0, value=float(inp.get("baseline_arrivals", 20.0)), step=1.0, key="demo_inp_base_arrivals")
+            req_nurses = st.number_input(t("demo_lbl_req_nurses"), min_value=1, max_value=200, step=1, key="demo_inp_req_nurses")
+            avail_nurses = st.number_input(t("demo_lbl_avail_nurses"), min_value=0, max_value=200, step=1, key="demo_inp_avail_nurses")
+            base_arr = st.number_input(t("demo_lbl_base_arrivals"), min_value=1.0, max_value=200.0, step=1.0, key="demo_inp_base_arrivals")
         with c3:
-            proj_arr = st.number_input(t("demo_lbl_proj_arrivals"), min_value=0.0, max_value=300.0, value=float(inp.get("projected_arrivals", 21.0)), step=1.0, key="demo_inp_proj_arrivals")
-            item_name = st.text_input(t("demo_lbl_item_name"), value=str(inp.get("critical_item_name", "N95 Respirators")), key="demo_inp_item_name")
+            proj_arr = st.number_input(t("demo_lbl_proj_arrivals"), min_value=0.0, max_value=300.0, step=1.0, key="demo_inp_proj_arrivals")
+            item_name = st.text_input(t("demo_lbl_item_name"), key="demo_inp_item_name")
             s_c1, s_c2 = st.columns(2, gap="small")
             with s_c1:
-                closing_stock = st.number_input(t("demo_lbl_closing_stock"), min_value=0, max_value=10000, value=int(inp.get("closing_stock", 120)), step=5, key="demo_inp_closing_stock")
+                closing_stock = st.number_input(t("demo_lbl_closing_stock"), min_value=0, max_value=10000, step=5, key="demo_inp_closing_stock")
             with s_c2:
-                reorder_lvl = st.number_input(t("demo_lbl_reorder_level"), min_value=0, max_value=5000, value=int(inp.get("reorder_level", 40)), step=5, key="demo_inp_reorder_level")
+                reorder_lvl = st.number_input(t("demo_lbl_reorder_level"), min_value=0, max_value=5000, step=5, key="demo_inp_reorder_level")
 
         act1, act2 = st.columns([2.2, 1.4], vertical_alignment="center", gap="small")
         with act1:

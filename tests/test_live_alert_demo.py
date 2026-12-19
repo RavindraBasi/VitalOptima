@@ -90,6 +90,22 @@ def test_demo_scenario_evaluation_thresholds_and_dedup():
         assert r["ok"] is True
         assert any(a["severity"] == SEVERITY_CRITICAL for a in r["new_alerts"]), f"{pkey} should trigger CRITICAL"
 
+    # Inventory stockout and low-stock warning via classify_inventory_stock
+    inv_low = dict(DEFAULT_DEMO_SCENARIO, closing_stock=35, reorder_level=40)
+    r_low = evaluate_demo_scenario(inv_low, previous_scenario=DEFAULT_DEMO_SCENARIO, seq=11, scenario_name="Low Stock")
+    assert len(r_low["new_alerts"]) == 1
+    assert r_low["new_alerts"][0]["category"] == "INVENTORY"
+    assert r_low["new_alerts"][0]["severity"] == "WARNING"
+    dispatched_inv, _ = detect_new_audio_alerts(
+        r_low["new_alerts"],
+        seen_ids=set(),
+        initialize_baseline=False,
+        lang="en",
+        prefs={"sound_enabled": True, "voice_enabled": True, "muted": False},
+    )
+    assert len(dispatched_inv) == 1
+    assert "N95 Respirators" in dispatched_inv[0]["spoken_text"]
+
 
 def test_demo_multilingual_voice_pipeline_and_db_isolation(tmp_path, monkeypatch):
     import db.database as db_mod
