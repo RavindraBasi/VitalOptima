@@ -9,7 +9,7 @@ import time
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-from ui.components import render_top_nav, render_footer
+from ui.components import render_top_nav, render_footer, escape_html
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, get_ist_now
 from db.database import save_scenario, get_scenarios
 from models.simulator import ScenarioSimulator
@@ -187,7 +187,8 @@ def show_simulator():
                 exec_ms = entry["elapsed_ms"]
                 r = entry["result"]
 
-                engine_badge = r.get("engine", "VitalOptima Physics Engine")
+                engine_badge = escape_html(r.get("engine", "VitalOptima Physics Engine"))
+                safe_q_text = escape_html(q_text)
                 # User Prompt Banner
                 st.markdown(f"""
                 <div style="background: #EFF6FF; border-left: 4px solid #1E60F2; padding: 0.85rem 1.15rem; border-radius: 8px; margin-top: 1.25rem; margin-bottom: 0.75rem;">
@@ -199,19 +200,19 @@ def show_simulator():
                         <span style="font-size: 0.75rem; color: #64748B;">{q_time} ({exec_ms} ms)</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: 600; color: #0F172A; margin-top: 0.25rem;">
-                        "{q_text}"
+                        "{safe_q_text}"
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
 
                 if r.get("success", False):
                     # Answer Card
-                    scen_name = r.get("scenario_name", "AI Crisis Scenario")
+                    scen_name = escape_html(r.get("scenario_name", "AI Crisis Scenario"))
                     params = r.get("parameters", {})
                     p_surge = params.get("surge", 0)
                     p_icu = params.get("icu_outage", 0)
                     p_staff = params.get("staff_loss", 0)
-                    ans_summary = r.get("answer_summary", "")
+                    ans_summary = escape_html(r.get("answer_summary", ""))
 
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1.1rem 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">

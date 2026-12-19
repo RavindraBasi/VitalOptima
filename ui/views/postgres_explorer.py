@@ -10,7 +10,7 @@ from datetime import datetime
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer
+from ui.components import render_top_nav, render_footer, escape_html
 from db.postgres import (
     test_connection, get_table_summary, fetch_table_df,
     run_custom_query, sync_csvs_to_postgres
@@ -208,7 +208,8 @@ def show_historical_data_view():
                 q_time = entry["time"]
                 exec_ms = entry["exec_ms"]
 
-                engine_badge = res.get("engine", "VitalOptima NL2SQL Engine")
+                engine_badge = escape_html(res.get("engine", "VitalOptima NL2SQL Engine"))
+                safe_q = escape_html(q)
 
                 # Question Bubble
                 st.markdown(f"""
@@ -221,12 +222,13 @@ def show_historical_data_view():
                         <span style="font-size: 0.75rem; color: #64748B;">{q_time} ({exec_ms} ms)</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: 600; color: #0F172A; margin-top: 0.25rem;">
-                        "{q}"
+                        "{safe_q}"
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
 
                 if res["success"]:
+                    safe_answer = escape_html(res.get("answer_summary", ""))
                     # Answer Card
                     st.markdown(f"""
                     <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1.1rem 1.25rem; margin-bottom: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02);">
@@ -235,7 +237,7 @@ def show_historical_data_view():
                             <span style="font-weight: 700; color: #0F172A; font-size: 0.98rem;">VitalOptima Assistant Answer:</span>
                         </div>
                         <div style="color: #334155; font-size: 0.92rem; line-height: 1.5;">
-                            {res['answer_summary']}
+                            {safe_answer}
                         </div>
                     </div>
                     """, unsafe_allow_html=True)

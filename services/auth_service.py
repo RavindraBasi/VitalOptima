@@ -947,8 +947,8 @@ def verify_audit_log_chain() -> Dict[str, Any]:
 
             chained_count += 1
 
-            # Verify chain link
-            if actual_prev != expected_prev_hash and expected_prev_hash != "GENESIS":
+            # Verify chain link (including GENESIS on the first chained record)
+            if actual_prev != expected_prev_hash:
                 return {
                     "valid": False,
                     "total_records": len(rows),
@@ -1085,8 +1085,9 @@ def create_new_user(
     # Validation
     if not username or not username.strip():
         raise ValueError("Username is required.")
-    if not password or len(password.strip()) < 6:
-        raise ValueError("Password must be at least 6 characters long.")
+    valid_pw, pw_msg = validate_password_complexity((password or "").strip())
+    if not valid_pw:
+        raise ValueError(pw_msg)
     if not full_name or not full_name.strip():
         raise ValueError("Full Name is required.")
     
@@ -1321,8 +1322,9 @@ def update_user_password(
     actor_username = (actor_user.get("username", "admin") if actor_user else "admin").strip().lower()
     actor_role = actor_user.get("role", ROLE_ADMIN) if actor_user else ROLE_ADMIN
 
-    if not new_password or len(new_password.strip()) < 6:
-        raise ValueError("New password must be at least 6 characters long.")
+    valid_pw, pw_msg = validate_password_complexity((new_password or "").strip())
+    if not valid_pw:
+        raise ValueError(pw_msg)
 
     target_name = _resolve_username(user_identifier)
     if not target_name:

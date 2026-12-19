@@ -335,8 +335,8 @@ def create_patient_admission(
             cursor.execute("""
                 UPDATE department_resources
                 SET occupied_capacity = ?, available_capacity = ?, updated_at = ?
-                WHERE id = ?
-            """, (new_occupied, new_available, now_ts, dept_row["id"]))
+                WHERE resource_id = ?
+            """, (new_occupied, new_available, now_ts, dept_row["resource_id"]))
 
             # Commit Transaction
             conn.commit()
@@ -375,6 +375,16 @@ def create_patient_admission(
                         "admitted_at": now_ts,
                         "admitted_by": actor_username,
                         "clinical_notes": clinical_notes or ""
+                    }
+                )
+                record_sync_outbox(
+                    entity_type="resources",
+                    entity_id=f"{admission_id}-RES",
+                    operation="UPDATE",
+                    payload={
+                        "department": cleaned_dept,
+                        "occupied_capacity": new_occupied,
+                        "available_capacity": new_available,
                     }
                 )
                 sync_pending_outbox()
@@ -503,8 +513,8 @@ def discharge_patient(
                 cursor.execute("""
                     UPDATE department_resources
                     SET occupied_capacity = ?, available_capacity = ?, updated_at = ?
-                    WHERE id = ?
-                """, (new_occ, new_avail, now_ts, dept_row["id"]))
+                    WHERE resource_id = ?
+                """, (new_occ, new_avail, now_ts, dept_row["resource_id"]))
 
             conn.commit()
             conn.close()
@@ -537,6 +547,17 @@ def discharge_patient(
                         "discharge_notes": discharge_notes or ""
                     }
                 )
+                if dept_row:
+                    record_sync_outbox(
+                        entity_type="resources",
+                        entity_id=f"{admission_id}-RES",
+                        operation="UPDATE",
+                        payload={
+                            "department": dept_name,
+                            "occupied_capacity": new_occ,
+                            "available_capacity": new_avail,
+                        }
+                    )
                 sync_pending_outbox()
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")

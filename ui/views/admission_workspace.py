@@ -8,6 +8,7 @@ import pandas as pd
 from datetime import datetime
 from config import HOSPITAL_NAME, COLORS, get_system_timestamp, get_current_shift
 from services.auth_service import get_current_user, has_permission, require_permission
+from ui.components import escape_html
 from services.admission_service import (
     get_all_departments, get_available_beds_for_department,
     create_patient_admission, discharge_patient,
@@ -67,7 +68,7 @@ def render_live_admission_workspace(user: dict):
             <b>Live Database Telemetry:</b> Authoritative schema connected. Last sync: <b>{sync_stat.get('last_updated_at', '')}</b> (Sync Cycle #{sync_stat.get('version', 1)})
         </div>
         <div style="color: #64748B;">
-            Logged in as: <b style="color: #1E60F2;">{user.get('full_name')}</b> ({user.get('role')})
+            Logged in as: <b style="color: #1E60F2;">{escape_html(user.get('full_name'))}</b> ({escape_html(user.get('role'))})
         </div>
     </div>
     """, unsafe_allow_html=True)

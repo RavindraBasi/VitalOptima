@@ -6,9 +6,15 @@ donut charts, KPI cards, timeline widgets, alert panels, and Plotly charts.
 import plotly.graph_objects as go
 import streamlit as st
 import base64
+import html
 from datetime import datetime, timedelta
 from pathlib import Path
 from config import ASSETS_DIR
+
+def escape_html(value) -> str:
+    """Safely escape dynamic values before embedding into HTML templates."""
+    return html.escape("" if value is None else str(value), quote=True)
+
 
 def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height=100, width=100):
     """
@@ -67,20 +73,28 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     text_sec = "#94A3B8" if is_dark else "#64748B"
     badge_bg = "#13233D" if is_dark else "#F1F5F9"
 
+    safe_hospital = escape_html(hospital_name)
+    safe_time = escape_html(time_str)
+    safe_tz = escape_html(timezone_label)
+    safe_initials = escape_html(user_initials)
+    safe_user = escape_html(user_name)
+    safe_shift_icon = escape_html(shift["icon"])
+    safe_shift_name = escape_html(shift["name"])
+
     st.markdown(f"""
     <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
         <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
             <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
-                <span>🏥</span> {hospital_name} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
+                <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
             </div>
             <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
                 <span>🕒</span>
-                <b style="color: {text_pri};">{time_str}</b>
+                <b style="color: {text_pri};">{safe_time}</b>
                 <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
-                    {timezone_label}
+                    {safe_tz}
                 </span>
                 <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
-                    <span>{shift['icon']}</span> <b>{shift['name']}</b>
+                    <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
                 </span>
             </div>
         </div>
@@ -93,8 +107,8 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
                 <span style="position: absolute; top: -4px; right: -6px; background: #EF4444; color: white; border-radius: 50%; width: 14px; height: 14px; font-size: 9px; display: flex; align-items: center; justify-content: center; font-weight: 700;">1</span>
             </div>
             <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
-                <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{user_initials}</div>
-                <span>{user_name}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+                <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
+                <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
             </div>
             <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
                 <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
@@ -121,12 +135,15 @@ def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin",
     else:
         img_tag = f'''<div class="welcome-header-img" style="width: 200px; height: 64px; border-radius: 8px; background: #0B192C; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 0.8rem; border: 1px solid {border_col}; flex-shrink: 0;">🏥 City General Campus</div>'''
 
+    safe_title = escape_html(title)
+    safe_subtitle = escape_html(subtitle)
+
     st.markdown(f"""
     <div class="welcome-header-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.75rem 1.25rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
         <div>
             <div style="color: #3B82F6; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.15rem;">Hospital Command Center</div>
-            <h1 style="font-size: 1.35rem; font-weight: 800; color: {text_pri}; margin: 0 0 0.15rem 0; letter-spacing: -0.02em;">{title}</h1>
-            <p style="color: {text_sec}; font-size: 0.82rem; margin: 0;">{subtitle}</p>
+            <h1 style="font-size: 1.35rem; font-weight: 800; color: {text_pri}; margin: 0 0 0.15rem 0; letter-spacing: -0.02em;">{safe_title}</h1>
+            <p style="color: {text_sec}; font-size: 0.82rem; margin: 0;">{safe_subtitle}</p>
         </div>
         {img_tag}
     </div>

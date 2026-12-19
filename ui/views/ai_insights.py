@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 from datetime import datetime
 
 from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp, DATA_DIR, ML_OUTPUTS_DIR
-from ui.components import render_top_nav, render_footer, render_metric_card
+from ui.components import render_top_nav, render_footer, render_metric_card, escape_html
 from src.ai_analytics import (
     load_daily_census,
     load_hospital_resources,
@@ -765,14 +765,14 @@ def show_ai_insights():
                 if msg["role"] == "user":
                     st.html(f"""
                     <div style="background: #EEF2FF; border-radius: 8px; padding: 0.65rem 0.95rem; margin-bottom: 0.45rem; border-left: 4px solid #1E60F2;">
-                        <strong>User:</strong> {msg['content']}
+                        <strong>User:</strong> {escape_html(msg['content'])}
                     </div>
                     """)
                 else:
                     tools = msg.get("tools", [])
                     tools_html = ""
                     if tools:
-                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{t.get('tool', 'tool')}</code>" for t in tools])
+                        tool_badges = " ".join([f"<code style='background:#E2E8F0; color:#0F172A; padding:2px 6px; border-radius:4px;'>{escape_html(t.get('tool', 'tool'))}</code>" for t in tools])
                         tools_html = f"<div style='font-size:0.73rem; color:#64748B; margin-bottom:0.4rem;'><strong>Safe Tools Executed:</strong> {tool_badges}</div>"
 
                     st.html(f"""
@@ -782,9 +782,7 @@ def show_ai_insights():
                             <span style="font-size: 0.7rem; color: #94A3B8;">Grounded Response</span>
                         </div>
                         {tools_html}
-                        <div style="font-size: 0.88rem; color: #1E293B; line-height: 1.5;">
-                            {msg['content']}
-                        </div>
+                        <div style="font-size: 0.88rem; color: #1E293B; line-height: 1.5; white-space: pre-wrap;">{escape_html(msg['content'])}</div>
                     </div>
                     """)
 
