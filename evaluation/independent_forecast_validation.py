@@ -22,13 +22,150 @@ from models.forecaster import (
     DemandForecaster,
     RIDGE_CONFIG,
     RF_CONFIG,
+    ACI_CONFIG,
     build_ridge_model,
     build_rf_model,
     compute_mape,
     _round_opt,
     compute_split_conformal_quantile,
     evaluate_conformal_interval,
+    run_sequential_conformal_methods,
 )
+
+
+def evaluate_multiwindow_conformal_methods(
+    prepared_df: pd.DataFrame,
+    feature_cols: list[str],
+) -> Dict[str, Any]:
+    """
+    Evaluate all five strictly causal conformal interval methods across multiple
+    non-overlapping chronological test windows with historical-only surge thresholds.
+    """
+    windows = [
+        ("W1", 0, 153, 198, 238),
+        ("W2", 0, 193, 238, 278),
+        ("W3", 0, 233, 278, 318),
+        ("W4", 0, 273, 318, 358),
+    ]
+    method_names = [
+        "static_split",
+        "normalized_conformal",
+        "rolling_recalibration",
+        "aci",
+        "aci_rolling_hybrid",
+    ]
+    agg_collectors = {
+        model_key: {
+            m_name: {"covered": [], "normal": [], "surge": [], "widths": []}
+            for m_name in method_names
+        }
+        for model_key in ("ridge", "random_forest")
+    }
+    per_window_results = []
+
+    for w_id, start_idx, tr_end, cal_end, te_end in windows:
+        train_w = prepared_df.iloc[start_idx:tr_end].copy()
+        cal_w = prepared_df.iloc[tr_end:cal_end].copy()
+        test_w = prepared_df.iloc[cal_end:te_end].copy()
+
+        X_tr, y_tr = train_w[feature_cols], train_w["emergency_arrivals"].values
+        X_cal, y_cal = cal_w[feature_cols], cal_w["emergency_arrivals"].values
+        X_te, y_te = test_w[feature_cols], test_w["emergency_arrivals"].values
+        vol_cal = cal_w["causal_vol_7"].values
+        vol_te = test_w["causal_vol_7"].values
+
+        hist_surge_threshold = float(np.percentile(np.concatenate([y_tr, y_cal]), 85))
+        surge_mask = y_te >= hist_surge_threshold
+
+        ridge_w = build_ridge_model(random_state=42)
+        ridge_w.fit(X_tr, y_tr)
+        rf_w = build_rf_model(random_state=42)
+        rf_w.fit(X_tr, y_tr)
+
+        ridge_seq = run_sequential_conformal_methods(
+            y_cal=y_cal,
+            pred_cal=ridge_w.predict(X_cal),
+            vol_cal=vol_cal,
+            y_test=y_te,
+            pred_test=ridge_w.predict(X_te),
+            vol_test=vol_te,
+            surge_threshold=hist_surge_threshold,
+            alpha=ACI_CONFIG["alpha"],
+            gamma=ACI_CONFIG["gamma"],
+            alpha_min=ACI_CONFIG["alpha_min"],
+            alpha_max=ACI_CONFIG["alpha_max"],
+            rolling_window=len(cal_w),
+        )
+        rf_seq = run_sequential_conformal_methods(
+            y_cal=y_cal,
+            pred_cal=rf_w.predict(X_cal),
+            vol_cal=vol_cal,
+            y_test=y_te,
+            pred_test=rf_w.predict(X_te),
+            vol_test=vol_te,
+            surge_threshold=hist_surge_threshold,
+            alpha=ACI_CONFIG["alpha"],
+            gamma=ACI_CONFIG["gamma"],
+            alpha_min=ACI_CONFIG["alpha_min"],
+            alpha_max=ACI_CONFIG["alpha_max"],
+            rolling_window=len(cal_w),
+        )
+
+        window_entry: Dict[str, Any] = {
+            "window_id": w_id,
+            "train_size": int(len(train_w)),
+            "calibration_size": int(len(cal_w)),
+            "test_size": int(len(test_w)),
+            "test_date_range": f"{test_w['date'].min().date()} to {test_w['date'].max().date()}",
+            "historical_surge_threshold": round(hist_surge_threshold, 2),
+            "n_surge": int(np.sum(surge_mask)),
+            "n_normal": int(np.sum(~surge_mask)),
+            "ridge": {},
+            "random_forest": {},
+        }
+
+        for model_key, seq_res in (("ridge", ridge_seq), ("random_forest", rf_seq)):
+            for m_name in method_names:
+                m_res = seq_res[m_name]
+                window_entry[model_key][m_name] = {
+                    k: v
+                    for k, v in m_res.items()
+                    if k not in ("lower_bounds", "upper_bounds", "halfwidths", "covered_flags", "alpha_trace")
+                }
+                flags = m_res["covered_flags"]
+                widths = 2.0 * m_res["halfwidths"]
+                agg_collectors[model_key][m_name]["covered"].extend(flags.tolist())
+                agg_collectors[model_key][m_name]["normal"].extend([bool(flags[i]) for i in range(len(y_te)) if not surge_mask[i]])
+                agg_collectors[model_key][m_name]["surge"].extend([bool(flags[i]) for i in range(len(y_te)) if surge_mask[i]])
+                agg_collectors[model_key][m_name]["widths"].extend(widths.tolist())
+
+        per_window_results.append(window_entry)
+
+    aggregated: Dict[str, Dict[str, Any]] = {"ridge": {}, "random_forest": {}}
+    for model_key in ("ridge", "random_forest"):
+        for m_name in method_names:
+            c_data = agg_collectors[model_key][m_name]
+            aggregated[model_key][m_name] = {
+                "nominal_coverage_pct": round((1.0 - ACI_CONFIG["alpha"]) * 100.0, 1),
+                "overall_coverage_pct": round(float(100.0 * np.mean(c_data["covered"])), 2),
+                "normal_coverage_pct": round(float(100.0 * np.mean(c_data["normal"])), 2),
+                "surge_coverage_pct": round(float(100.0 * np.mean(c_data["surge"])), 2),
+                "mean_interval_width": round(float(np.mean(c_data["widths"])), 2),
+                "max_interval_width": round(float(np.max(c_data["widths"])), 2),
+                "n_test": int(len(c_data["covered"])),
+                "n_normal": int(len(c_data["normal"])),
+                "n_surge": int(len(c_data["surge"])),
+            }
+
+    return {
+        "evaluation_design": {
+            "n_windows": len(windows),
+            "surge_threshold_definition": "85th percentile of strictly prior (train + calibration) arrivals per window",
+            "aci_config": ACI_CONFIG,
+        },
+        "aggregated_across_windows": aggregated,
+        "per_window": per_window_results,
+    }
 
 
 def durbin_watson(residuals: np.ndarray) -> float:
@@ -371,6 +508,59 @@ def run_independent_validation():
         "order_statistic_index_1based": int(k_rf),
     }
 
+    # Main split sequential conformal comparison using historical train+cal 85th percentile
+    main_hist_surge_threshold = float(np.percentile(np.concatenate([y_train_full, y_cal_act]), 85))
+    main_ridge_seq = run_sequential_conformal_methods(
+        y_cal=y_cal_act,
+        pred_cal=ridge_full.predict(X_cal_single),
+        vol_cal=cal_df_single["causal_vol_7"].values,
+        y_test=y_test_act,
+        pred_test=preds_ridge_test,
+        vol_test=test_df_single["causal_vol_7"].values,
+        surge_threshold=main_hist_surge_threshold,
+        alpha=ACI_CONFIG["alpha"],
+        gamma=ACI_CONFIG["gamma"],
+        alpha_min=ACI_CONFIG["alpha_min"],
+        alpha_max=ACI_CONFIG["alpha_max"],
+        rolling_window=len(y_cal_act),
+    )
+    main_rf_seq = run_sequential_conformal_methods(
+        y_cal=y_cal_act,
+        pred_cal=rf_full.predict(X_cal_single),
+        vol_cal=cal_df_single["causal_vol_7"].values,
+        y_test=y_test_act,
+        pred_test=preds_rf_test,
+        vol_test=test_df_single["causal_vol_7"].values,
+        surge_threshold=main_hist_surge_threshold,
+        alpha=ACI_CONFIG["alpha"],
+        gamma=ACI_CONFIG["gamma"],
+        alpha_min=ACI_CONFIG["alpha_min"],
+        alpha_max=ACI_CONFIG["alpha_max"],
+        rolling_window=len(y_cal_act),
+    )
+    main_split_comparison = {
+        "historical_surge_threshold": round(main_hist_surge_threshold, 2),
+        "ridge": {
+            m_name: {
+                k: v
+                for k, v in m_res.items()
+                if k not in ("lower_bounds", "upper_bounds", "halfwidths", "covered_flags", "alpha_trace")
+            }
+            for m_name, m_res in main_ridge_seq.items()
+        },
+        "random_forest": {
+            m_name: {
+                k: v
+                for k, v in m_res.items()
+                if k not in ("lower_bounds", "upper_bounds", "halfwidths", "covered_flags", "alpha_trace")
+            }
+            for m_name, m_res in main_rf_seq.items()
+        },
+    }
+
+    # 6. Multi-Window Chronological Conformal Methods Comparison
+    multiwindow_conformal = evaluate_multiwindow_conformal_methods(prepared_df, feature_cols)
+
     residual_diagnostics = {
         "durbin_watson_statistic": round(dw_stat, 3),
         "autocorrelation_status": (
@@ -390,9 +580,13 @@ def run_independent_validation():
             "ridge": ridge_conf_summary,
             "random_forest": rf_conf_summary,
         },
+        "conformal_methods_main_split": main_split_comparison,
         "surge_coverage_disclosure": (
-            "Under severe tail surges (>=85th percentile), empirical coverage dips because upper-bound volatility "
-            "exceeds symmetric interval bounds, motivating our two-stage stochastic scenario optimization."
+            "Under severe tail surges (>=85th percentile), static split conformal empirical coverage dips "
+            "because upper-bound volatility exceeds static calm-autumn calibration bounds. Adaptive Conformal "
+            "Inference (ACI), causal normalized conformal, rolling recalibration, and the heuristic ACI+rolling "
+            "hybrid are compared causally across 4 chronological windows without claiming 90% coverage where "
+            "empirical surge coverage remains below target."
         )
     }
 
@@ -407,12 +601,31 @@ def run_independent_validation():
         "model_configurations": {
             "ridge": RIDGE_CONFIG,
             "random_forest": RF_CONFIG,
+            "aci": ACI_CONFIG,
         },
         "benchmark_inconsistency_investigation": investigation,
         "rolling_origin_10_fold_summary": agg_10fold,
         "statistical_significance_tests": statistical_tests,
-        "residual_and_conformal_diagnostics": residual_diagnostics
+        "residual_and_conformal_diagnostics": residual_diagnostics,
+        "multiwindow_conformal_comparison": multiwindow_conformal,
     }
+
+    comp_file = PROJECT_ROOT / "evaluation" / "forecasting" / "conformal_coverage_comparison.json"
+    comp_payload = {
+        "nominal_target_coverage_pct": 90.0,
+        "aci_configuration": ACI_CONFIG,
+        "theoretical_assumptions_and_limitations": {
+            "static_split": "Assumes exchangeability between calibration and test residuals; fails when calibration is calm and test exhibits surge volatility.",
+            "normalized_conformal": "Scales residuals by causal 7-day rolling arrival std (shift(1)); improves heteroscedastic responsiveness but can produce wide max spikes after sudden variance jumps.",
+            "rolling_recalibration": "Updates finite-sample order statistic from a sliding window of past residuals; lags abrupt spikes until multiple surge errors enter the buffer.",
+            "aci": "Updates alpha_t online after observing each day's coverage indicator on a fixed initial calibration pool; guaranteed long-run coverage tracking on bounded pools, though max width is capped by the largest initial calibration residual.",
+            "aci_rolling_hybrid": "Heuristic combining ACI alpha_t updates with a rolling residual buffer; empirically raises surge coverage when initial calibration is calm, but standard fixed-pool ACI theoretical guarantees do not automatically apply.",
+        },
+        "main_split_comparison": main_split_comparison,
+        "multiwindow_chronological_comparison": multiwindow_conformal,
+    }
+    with open(comp_file, "w", encoding="utf-8") as f:
+        json.dump(comp_payload, f, indent=2)
 
     out_file = PROJECT_ROOT / "evaluation" / "forecasting" / "independent_validation_metrics.json"
     with open(out_file, "w", encoding="utf-8") as f:
@@ -438,6 +651,15 @@ def run_independent_validation():
         f"Normal={rf_conf_summary['normal_demand_coverage_pct']}%, "
         f"Surge={rf_conf_summary['peak_surge_coverage_pct']}%"
     )
+    print(f"Multi-Window Conformal Comparison exported to: {comp_file}")
+    for m_key in ("ridge", "random_forest"):
+        agg_m = multiwindow_conformal["aggregated_across_windows"][m_key]
+        print(
+            f"4-Window {m_key.upper()} -> "
+            f"Static: {agg_m['static_split']['overall_coverage_pct']}% (Surge {agg_m['static_split']['surge_coverage_pct']}%, W={agg_m['static_split']['mean_interval_width']}) | "
+            f"ACI: {agg_m['aci']['overall_coverage_pct']}% (Surge {agg_m['aci']['surge_coverage_pct']}%, W={agg_m['aci']['mean_interval_width']}) | "
+            f"Hybrid: {agg_m['aci_rolling_hybrid']['overall_coverage_pct']}% (Surge {agg_m['aci_rolling_hybrid']['surge_coverage_pct']}%, W={agg_m['aci_rolling_hybrid']['mean_interval_width']})"
+        )
 
     return final_report
 
