@@ -1111,3 +1111,49 @@ def get_workforce_policy_history(limit: int = 20, db_path=None) -> list:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+
+
+def set_user_preference(pref_key: str, pref_value: str, db_path=None) -> None:
+    """Persists a lightweight UI preference (e.g. ui_language) in SQLite."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+        conn.execute(
+            """
+            INSERT INTO user_preferences (pref_key, pref_value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(pref_key) DO UPDATE SET pref_value = excluded.pref_value, updated_at = excluded.updated_at
+            """,
+            (str(pref_key), str(pref_value), now_str),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def get_user_preference(pref_key: str, default: str = "", db_path=None) -> str:
+    """Retrieves a persisted UI preference from SQLite, returning `default` if absent."""
+    try:
+        conn = sqlite3.connect(str(db_path)) if db_path is not None else get_sqlite_connection()
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            pref_key TEXT PRIMARY KEY,
+            pref_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        cur = conn.cursor()
+        cur.execute("SELECT pref_value FROM user_preferences WHERE pref_key = ?", (str(pref_key),))
+        row = cur.fetchone()
+        conn.close()
+        return str(row[0]) if row else default
+    except Exception:
+        return default

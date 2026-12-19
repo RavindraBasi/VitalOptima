@@ -407,11 +407,29 @@ class DashboardSummarizerService:
     # -------------------------------------------------------------------------
     # 4. RULE-BASED SUMMARY GENERATOR (OFFLINE DETERMINISTIC FALLBACK)
     # -------------------------------------------------------------------------
-    def generate_rule_based_summary(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
+    def _resolve_lang(self, language: Optional[str] = None) -> str:
+        if language in ("en", "te", "hi"):
+            return language
+        try:
+            from localization import get_current_language
+            code = get_current_language()
+            return code if code in ("en", "te", "hi") else "en"
+        except Exception:
+            return "en"
+
+    def _lang_instruction(self, lang_code: str) -> str:
+        if lang_code == "te":
+            return "Respond entirely in natural, professional Telugu (తెలుగు). Do not switch to English unless technical codes require it. Preserve JSON keys, department codes, SKU IDs, and numerical values exactly."
+        if lang_code == "hi":
+            return "Respond entirely in natural, professional Hindi (हिन्दी). Do not switch to English unless technical codes require it. Preserve JSON keys, department codes, SKU IDs, and numerical values exactly."
+        return "Respond in clear, concise, nontechnical English."
+
+    def generate_rule_based_summary(self, metrics: Dict[str, Any], language: Optional[str] = None) -> Dict[str, Any]:
         """
         Generates a comprehensive, evidence-grounded summary using rule-based templates.
         Guaranteed to work without any API keys or network requests.
         """
+        lang_code = self._resolve_lang(language)
         findings = self.evaluate_deterministic_findings(metrics)
         gb = metrics["general_beds"]
         icu = metrics["icu_beds"]
@@ -425,70 +443,197 @@ class DashboardSummarizerService:
         overall_level = "attention"
         if findings["icu_severity"] == "Critical" or findings["gen_severity"] == "Critical":
             overall_level = "critical"
-            overall_title = "Hospital Operations Under Severe Capacity Pressure"
-            overall_summary = (
-                f"Overall hospital inpatient capacity is under severe strain. ICU utilization has reached "
-                f"{icu['utilization_pct']}% with only {icu['available']} beds vacant, while general inpatient "
-                f"wards are at {gb['utilization_pct']}%. Peak emergency demand is projected to arrive at "
-                f"{fc['peak_hour']} with up to {fc['peak_arrivals']} patients."
-            )
+            if lang_code == "te":
+                overall_title = "ఆసుపత్రి కార్యకలాపాలు తీవ్రమైన సామర్థ్య ఒత్తిడిలో ఉన్నాయి"
+                overall_summary = (
+                    f"ఆసుపత్రి ఇన్‌పేషెంట్ సామర్థ్యం తీవ్ర ఒత్తిడిలో ఉంది. ICU వినియోగం {icu['utilization_pct']}% కి చేరింది "
+                    f"({icu['available']} పడకలు మాత్రమే ఖాళీగా ఉన్నాయి), సాధారణ వార్డులు {gb['utilization_pct']}% వద్ద ఉన్నాయి. "
+                    f"గరిష్ట అత్యవసర డిమాండ్ {fc['peak_hour']} వద్ద {fc['peak_arrivals']} మంది రోగుల వరకు ఉండవచ్చు."
+                )
+            elif lang_code == "hi":
+                overall_title = "अस्पताल संचालन गंभीर क्षमता दबाव में है"
+                overall_summary = (
+                    f"अस्पताल की भर्ती क्षमता गंभीर दबाव में है। ICU उपयोग {icu['utilization_pct']}% तक पहुँच गया है "
+                    f"(केवल {icu['available']} बेड खाली हैं), जबकि सामान्य वार्ड {gb['utilization_pct']}% पर हैं। "
+                    f"चरम आपातकालीन मांग {fc['peak_hour']} पर {fc['peak_arrivals']} मरीजों तक अनुमानित है।"
+                )
+            else:
+                overall_title = "Hospital Operations Under Severe Capacity Pressure"
+                overall_summary = (
+                    f"Overall hospital inpatient capacity is under severe strain. ICU utilization has reached "
+                    f"{icu['utilization_pct']}% with only {icu['available']} beds vacant, while general inpatient "
+                    f"wards are at {gb['utilization_pct']}%. Peak emergency demand is projected to arrive at "
+                    f"{fc['peak_hour']} with up to {fc['peak_arrivals']} patients."
+                )
         else:
-            overall_title = "Operations Stable with Targeted Capacity Bottlenecks"
-            overall_summary = (
-                f"Hospital operations are currently stable across core inpatient services, but acute care margins "
-                f"require active administrative oversight. Critical care is operating at {icu['utilization_pct']}% "
-                f"occupancy with {icu['available']} available ICU beds. General inpatient occupancy stands at "
-                f"{gb['utilization_pct']}%, and clinical shift staffing remains solid at {stf['availability_pct']}%."
-            )
+            if lang_code == "te":
+                overall_title = "లక్ష్యిత సామర్థ్య అడ్డంకులతో కార్యకలాపాలు స్థిరంగా ఉన్నాయి"
+                overall_summary = (
+                    f"ప్రధాన ఇన్‌పేషెంట్ సేవలు స్థిరంగా ఉన్నాయి, కానీ క్రిటికల్ కేర్‌పై పర్యవేక్షణ అవసరం. "
+                    f"ICU ఆక్యుపెన్సీ {icu['utilization_pct']}% ({icu['available']} ఖాళీ పడకలు), "
+                    f"సాధారణ ఇన్‌పేషెంట్ ఆక్యుపెన్సీ {gb['utilization_pct']}%, మరియు సిబ్బంది లభ్యత {stf['availability_pct']}% గా ఉంది."
+                )
+            elif lang_code == "hi":
+                overall_title = "लक्षित क्षमता बाधाओं के साथ संचालन स्थिर है"
+                overall_summary = (
+                    f"मुख्य भर्ती सेवाएँ वर्तमान में स्थिर हैं, लेकिन क्रिटिकल केयर पर सक्रिय निगरानी आवश्यक है। "
+                    f"ICU ऑक्यूपेंसी {icu['utilization_pct']}% ({icu['available']} खाली बेड), "
+                    f"सामान्य भर्ती ऑक्यूपेंसी {gb['utilization_pct']}%, और स्टाफ उपलब्धता {stf['availability_pct']}% है।"
+                )
+            else:
+                overall_title = "Operations Stable with Targeted Capacity Bottlenecks"
+                overall_summary = (
+                    f"Hospital operations are currently stable across core inpatient services, but acute care margins "
+                    f"require active administrative oversight. Critical care is operating at {icu['utilization_pct']}% "
+                    f"occupancy with {icu['available']} available ICU beds. General inpatient occupancy stands at "
+                    f"{gb['utilization_pct']}%, and clinical shift staffing remains solid at {stf['availability_pct']}%."
+                )
 
         # B. Key Insights (3 to 5 bullet points)
-        key_insights = [
-            {
-                "title": "General Inpatient Utilization",
-                "metric": f"{gb['occupied']} / {gb['total']} Beds Occupied",
-                "value": f"{gb['utilization_pct']}%",
-                "trend": "Stable within normal buffer",
-                "severity": "medium" if gb["utilization_pct"] >= 75 else "low",
-                "explanation": f"{gb['available']} beds remain open for admissions; {gb['unavailable']} beds are temporarily offline for terminal cleaning and maintenance.",
-                "source": gb["source"]
-            },
-            {
-                "title": "Critical Care & ICU Capacity",
-                "metric": f"{icu['occupied']} / {icu['total']} Beds In Use",
-                "value": f"{icu['utilization_pct']}%",
-                "trend": "Tightening margin across MICU/SICU",
-                "severity": findings["icu_severity"].lower(),
-                "explanation": f"Only {icu['available']} ICU beds are currently vacant. Peak emergency admissions could absorb the remaining buffer if not monitored.",
-                "source": icu["source"]
-            },
-            {
-                "title": "Clinical Shift Staffing",
-                "metric": f"{stf['available']} / {stf['scheduled']} Staff Active",
-                "value": f"{stf['availability_pct']}%",
-                "trend": f"{shift['name']} active ({shift['hours']})",
-                "severity": "medium" if stf["shortage"] > 0 else "low",
-                "explanation": f"Overall staffing coverage is {stf['availability_pct']}%, though an acute triage deficit of -3 RNs exists in the Emergency Department.",
-                "source": stf["source"]
-            },
-            {
-                "title": "Operating Theatre Utilization",
-                "metric": f"{or_m['operational']} / {or_m['total']} Suites Active",
-                "value": f"{or_m['utilization_pct']}%",
-                "trend": f"{or_m['available_slots']} available block slots",
-                "severity": "low",
-                "explanation": "Elective surgery workflows are proceeding on schedule with 3 available operating suites and 1 undergoing routine sterilization.",
-                "source": or_m["source"]
-            },
-            {
-                "title": "Peak Emergency Volume Forecast",
-                "metric": f"Projected Peak: {fc['peak_arrivals']} Patients/Hour",
-                "value": f"{fc['peak_hour']}",
-                "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
-                "severity": "medium",
-                "explanation": f"Demand forecasting models indicate patient influx will peak around {fc['peak_hour']} with an expected volume of ~{fc['peak_arrivals']} patients/hour.",
-                "source": fc["source"]
-            }
-        ]
+        if lang_code == "te":
+            key_insights = [
+                {
+                    "title": "సాధారణ ఇన్‌పేషెంట్ వినియోగం",
+                    "metric": f"{gb['occupied']} / {gb['total']} పడకలు నిండినవి",
+                    "value": f"{gb['utilization_pct']}%",
+                    "trend": "సాధారణ పరిమితిలో స్థిరం",
+                    "severity": "medium" if gb["utilization_pct"] >= 75 else "low",
+                    "explanation": f"{gb['available']} పడకలు అడ్మిషన్లకు సిద్ధంగా ఉన్నాయి; {gb['unavailable']} పడకలు శుభ్రపరచడం/నిర్వహణలో ఉన్నాయి.",
+                    "source": gb["source"],
+                },
+                {
+                    "title": "క్రిటికల్ కేర్ & ICU సామర్థ్యం",
+                    "metric": f"{icu['occupied']} / {icu['total']} పడకలు వాడుకలో",
+                    "value": f"{icu['utilization_pct']}%",
+                    "trend": "MICU/SICU లో తగ్గుతున్న బఫర్",
+                    "severity": findings["icu_severity"].lower(),
+                    "explanation": f"ప్రస్తుతం {icu['available']} ICU పడకలు మాత్రమే ఖాళీగా ఉన్నాయి. గరిష్ట అత్యవసర రాకల కోసం పర్యవేక్షణ అవసరం.",
+                    "source": icu["source"],
+                },
+                {
+                    "title": "క్లినికల్ షిఫ్ట్ సిబ్బంది",
+                    "metric": f"{stf['available']} / {stf['scheduled']} సిబ్బంది విధుల్లో",
+                    "value": f"{stf['availability_pct']}%",
+                    "trend": f"{shift['name']} ({shift['hours']})",
+                    "severity": "medium" if stf["shortage"] > 0 else "low",
+                    "explanation": f"మొత్తం సిబ్బంది కవరేజ్ {stf['availability_pct']}%, కానీ ఎమర్జెన్సీ విభాగంలో -3 RNల లోటు ఉంది.",
+                    "source": stf["source"],
+                },
+                {
+                    "title": "ఆపరేటింగ్ థియేటర్ వినియోగం",
+                    "metric": f"{or_m['operational']} / {or_m['total']} సూట్లు సక్రియం",
+                    "value": f"{or_m['utilization_pct']}%",
+                    "trend": f"{or_m['available_slots']} ఖాళీ స్లాట్లు",
+                    "severity": "low",
+                    "explanation": "శస్త్రచికిత్స విభాగాలు షెడ్యూల్ ప్రకారం నడుస్తున్నాయి.",
+                    "source": or_m["source"],
+                },
+                {
+                    "title": "గరిష్ట అత్యవసర రాకల అంచనా",
+                    "metric": f"గరిష్ట అంచనా: {fc['peak_arrivals']} రోగులు/గం",
+                    "value": f"{fc['peak_hour']}",
+                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "severity": "medium",
+                    "explanation": f"{fc['peak_hour']} సమయానికి గంటకు ~{fc['peak_arrivals']} మంది రోగుల రాక అంచనా వేయబడింది.",
+                    "source": fc["source"],
+                },
+            ]
+        elif lang_code == "hi":
+            key_insights = [
+                {
+                    "title": "सामान्य भर्ती बेड उपयोग",
+                    "metric": f"{gb['occupied']} / {gb['total']} बेड भरे हुए",
+                    "value": f"{gb['utilization_pct']}%",
+                    "trend": "सामान्य सीमा में स्थिर",
+                    "severity": "medium" if gb["utilization_pct"] >= 75 else "low",
+                    "explanation": f"{gb['available']} बेड प्रवेश के लिए उपलब्ध हैं; {gb['unavailable']} बेड सफाई और रखरखाव के लिए ऑफ़लाइन हैं।",
+                    "source": gb["source"],
+                },
+                {
+                    "title": "क्रिटिकल केयर व ICU क्षमता",
+                    "metric": f"{icu['occupied']} / {icu['total']} बेड उपयोग में",
+                    "value": f"{icu['utilization_pct']}%",
+                    "trend": "MICU/SICU में सीमित बफर",
+                    "severity": findings["icu_severity"].lower(),
+                    "explanation": f"वर्तमान में केवल {icu['available']} ICU बेड खाली हैं। आपातकालीन वृद्धि के लिए निगरानी आवश्यक है।",
+                    "source": icu["source"],
+                },
+                {
+                    "title": "क्लिनिकल शिफ्ट स्टाफिंग",
+                    "metric": f"{stf['available']} / {stf['scheduled']} स्टाफ ड्यूटी पर",
+                    "value": f"{stf['availability_pct']}%",
+                    "trend": f"{shift['name']} ({shift['hours']})",
+                    "severity": "medium" if stf["shortage"] > 0 else "low",
+                    "explanation": f"कुल स्टाफिंग कवरेज {stf['availability_pct']}% है, हालांकि आपातकालीन विभाग में -3 RN की कमी है।",
+                    "source": stf["source"],
+                },
+                {
+                    "title": "ऑपरेटिंग थिएटर उपयोग",
+                    "metric": f"{or_m['operational']} / {or_m['total']} सूट सक्रिय",
+                    "value": f"{or_m['utilization_pct']}%",
+                    "trend": f"{or_m['available_slots']} उपलब्ध स्लॉट",
+                    "severity": "low",
+                    "explanation": "सर्जरी सूट निर्धारित कार्यक्रम के अनुसार सुचारु रूप से चल रहे हैं।",
+                    "source": or_m["source"],
+                },
+                {
+                    "title": "चरम आपातकालीन आगमन पूर्वानुमान",
+                    "metric": f"अनुमानित चरम: {fc['peak_arrivals']} मरीज/घं",
+                    "value": f"{fc['peak_hour']}",
+                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "severity": "medium",
+                    "explanation": f"{fc['peak_hour']} के आसपास लगभग {fc['peak_arrivals']} मरीज/घंटा आने का अनुमान है।",
+                    "source": fc["source"],
+                },
+            ]
+        else:
+            key_insights = [
+                {
+                    "title": "General Inpatient Utilization",
+                    "metric": f"{gb['occupied']} / {gb['total']} Beds Occupied",
+                    "value": f"{gb['utilization_pct']}%",
+                    "trend": "Stable within normal buffer",
+                    "severity": "medium" if gb["utilization_pct"] >= 75 else "low",
+                    "explanation": f"{gb['available']} beds remain open for admissions; {gb['unavailable']} beds are temporarily offline for terminal cleaning and maintenance.",
+                    "source": gb["source"]
+                },
+                {
+                    "title": "Critical Care & ICU Capacity",
+                    "metric": f"{icu['occupied']} / {icu['total']} Beds In Use",
+                    "value": f"{icu['utilization_pct']}%",
+                    "trend": "Tightening margin across MICU/SICU",
+                    "severity": findings["icu_severity"].lower(),
+                    "explanation": f"Only {icu['available']} ICU beds are currently vacant. Peak emergency admissions could absorb the remaining buffer if not monitored.",
+                    "source": icu["source"]
+                },
+                {
+                    "title": "Clinical Shift Staffing",
+                    "metric": f"{stf['available']} / {stf['scheduled']} Staff Active",
+                    "value": f"{stf['availability_pct']}%",
+                    "trend": f"{shift['name']} active ({shift['hours']})",
+                    "severity": "medium" if stf["shortage"] > 0 else "low",
+                    "explanation": f"Overall staffing coverage is {stf['availability_pct']}%, though an acute triage deficit of -3 RNs exists in the Emergency Department.",
+                    "source": stf["source"]
+                },
+                {
+                    "title": "Operating Theatre Utilization",
+                    "metric": f"{or_m['operational']} / {or_m['total']} Suites Active",
+                    "value": f"{or_m['utilization_pct']}%",
+                    "trend": f"{or_m['available_slots']} available block slots",
+                    "severity": "low",
+                    "explanation": "Elective surgery workflows are proceeding on schedule with 3 available operating suites and 1 undergoing routine sterilization.",
+                    "source": or_m["source"]
+                },
+                {
+                    "title": "Peak Emergency Volume Forecast",
+                    "metric": f"Projected Peak: {fc['peak_arrivals']} Patients/Hour",
+                    "value": f"{fc['peak_hour']}",
+                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "severity": "medium",
+                    "explanation": f"Demand forecasting models indicate patient influx will peak around {fc['peak_hour']} with an expected volume of ~{fc['peak_arrivals']} patients/hour.",
+                    "source": fc["source"]
+                }
+            ]
 
         # C. Attention Required (Prioritized items)
         attention_items = [
@@ -685,11 +830,12 @@ class DashboardSummarizerService:
             pass
         return None
 
-    def generate_llm_summary(self, metrics: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
+    def generate_llm_summary(self, metrics: Dict[str, Any], language: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], str]:
         """
         Attempts to generate an AI explanation using configured server-side LLM credentials.
         Returns: (result_dict or None, provider_name: str)
         """
+        lang_code = self._resolve_lang(language)
         # Look for API keys exclusively in server-side environment variables (ignore dummy/placeholder keys)
         def _clean_k(k):
             val = os.getenv(k, "").strip()
@@ -701,7 +847,7 @@ class DashboardSummarizerService:
         # Build concise operational metrics prompt containing ZERO patient PII
         system_instruction = (
             "You are an operational analytics assistant for a hospital resource management dashboard.\n"
-            "Your purpose is to explain verified operational data to hospital administrators in clear, concise, nontechnical English.\n"
+            f"LANGUAGE INSTRUCTION: {self._lang_instruction(lang_code)}\n"
             "Use only the supplied, validated operational data and its documented definitions.\n"
             "Never invent statistics, timestamps, historical comparisons, thresholds, or forecasts.\n"
             "Never claim that a problem exists unless the supplied evidence supports it.\n"
@@ -815,12 +961,14 @@ Return a JSON object conforming exactly to this schema:
         self,
         auth_context: Optional[Dict[str, Any]] = None,
         force_refresh: bool = False,
-        use_llm: bool = True
+        use_llm: bool = True,
+        language: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Main entrypoint: validates auth, checks cache, aggregates metrics,
         runs LLM (or falls back to rule-based summary), and returns validated JSON.
         """
+        lang_code = self._resolve_lang(language)
         # Step 1: Authorization
         is_auth, reason = self.authenticate_and_authorize(auth_context)
         if not is_auth:
@@ -831,7 +979,7 @@ Return a JSON object conforming exactly to this schema:
                 "generatedAt": datetime.now(IST_TZ).isoformat()
             }
 
-        cache_key = f"{auth_context.get('role', 'admin')}"
+        cache_key = f"{auth_context.get('role', 'admin')}_{lang_code}"
 
         # Step 2: Cache check
         if not force_refresh:
@@ -855,14 +1003,14 @@ Return a JSON object conforming exactly to this schema:
             metrics = self.gather_dashboard_metrics()
 
             # Step 5: Always prepare the deterministic fallback first
-            fallback_summary = self.generate_rule_based_summary(metrics)
+            fallback_summary = self.generate_rule_based_summary(metrics, language=lang_code)
 
             final_summary = fallback_summary
             provider_used = "rule_based"
 
             # Step 6: Try LLM if requested
             if use_llm:
-                llm_output, provider = self.generate_llm_summary(metrics)
+                llm_output, provider = self.generate_llm_summary(metrics, language=lang_code)
                 if llm_output:
                     # Merge LLM explanation into valid envelope
                     final_summary = {
@@ -1085,7 +1233,8 @@ Return a JSON object conforming exactly to this schema:
         self,
         query: str,
         current_summary: Dict[str, Any],
-        auth_context: Optional[Dict[str, Any]] = None
+        auth_context: Optional[Dict[str, Any]] = None,
+        language: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Answers contextual follow-up questions about hospital operational metrics.
@@ -1095,6 +1244,7 @@ Return a JSON object conforming exactly to this schema:
         req_id = new_request_id()
         logger = get_nlp_logger()
         t0 = time.monotonic()
+        lang_code = self._resolve_lang(language)
 
         is_auth, reason = self.authenticate_and_authorize(auth_context)
         if not is_auth:
@@ -1104,7 +1254,11 @@ Return a JSON object conforming exactly to this schema:
         q = (query or "").lower().strip()
         if not q:
             logger.warning(f"[req={req_id}] Dashboard QA rejected empty query")
-            return {"status": "error", "message": "Please enter a question before submitting."}
+            empty_msg = {
+                "te": "సమర్పించే ముందు దయచేసి ఒక ప్రశ్నను నమోదు చేయండి.",
+                "hi": "सबमिट करने से पहले कृपया एक प्रश्न दर्ज करें।",
+            }.get(lang_code, "Please enter a question before submitting.")
+            return {"status": "error", "message": empty_msg}
 
         logger.info(f"[req={req_id}] Dashboard QA request received (length={len(q)})")
         metrics = self.gather_dashboard_metrics()
@@ -1120,10 +1274,13 @@ Return a JSON object conforming exactly to this schema:
         ml_intent, ml_conf = classify_hospital_intent(query or "", min_confidence=0.35)
 
         # Scope constraint notice
-        scope_notice = "Grounded in current dashboard metrics. No clinical diagnosis or patient-level advice."
+        scope_notice = {
+            "te": "ప్రస్తుత డాష్‌బోర్డ్ కొలమానాలపై ఆధారపడి ఉంది. క్లినికల్ రోగ నిర్ధారణ కాదు.",
+            "hi": "वर्तमान डैशबोर्ड मीट्रिक्स पर आधारित। कोई क्लिनिकल निदान नहीं।",
+        }.get(lang_code, "Grounded in current dashboard metrics. No clinical diagnosis or patient-level advice.")
 
         # Intent 1A: Active / High / Critical System Alerts
-        if any(w in q for w in ["alert", "warning", "alarm", "incident", "acknowledged", "unacknowledged"]) or ml_intent == "alerts":
+        if any(w in q for w in ["alert", "warning", "alarm", "incident", "acknowledged", "unacknowledged", "హెచ్చరిక", "अलर्ट", "चेतावनी"]) or ml_intent == "alerts":
             alert_rows = []
             try:
                 from db.database import get_connection
@@ -1190,50 +1347,85 @@ Return a JSON object conforming exactly to this schema:
                 return dept_resp
 
         # Intent 2: Why is ICU utilization high / ICU beds
-        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu"]) or ml_intent == "icu_capacity":
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
+        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu", "ఐసియు", "आईसीयू"]) or ml_intent == "icu_capacity":
+            if lang_code == "te":
+                ans_txt = (
+                    f"**ICU వినియోగం: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} పడకలు నిండినవి)\n\n"
+                    f"- **అందుబాటులో ఉన్న రిజర్వ్:** **{icu['available']}** క్రిటికల్ కేర్ పడకలు ఖాళీగా ఉన్నాయి ({icu['unavailable']} ఆఫ్‌లైన్).\n"
+                    f"- **సాధారణ వార్డు బఫర్:** **{gb['available']}** ఖాళీ సాధారణ పడకలు ({gb['utilization_pct']}% వినియోగం).\n"
+                    f"- **తదుపరి చర్య:** సురక్షిత బఫర్‌ను పునరుద్ధరించడానికి కోలుకుంటున్న ICU రోగులను స్టెప్-డౌన్/సాధారణ పడకలకు బదిలీ చేయండి."
+                )
+            elif lang_code == "hi":
+                ans_txt = (
+                    f"**ICU उपयोग: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} बेड भरे हुए)\n\n"
+                    f"- **उपलब्ध रिज़र्व:** **{icu['available']}** क्रिटिकल केयर बेड खाली हैं ({icu['unavailable']} ऑफ़लाइन)।\n"
+                    f"- **सामान्य वार्ड बफर:** **{gb['available']}** खाली सामान्य बेड ({gb['utilization_pct']}% उपयोग)।\n"
+                    f"- **अगला कदम:** सुरक्षा बफर बहाल करने के लिए ठीक हो रहे ICU मरीजों को स्टेप-डाउन/सामान्य बेड पर स्थानांतरित करें।"
+                )
+            else:
+                ans_txt = (
                     f"**ICU Utilization: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} beds occupied)\n\n"
                     f"- **Available Reserve:** **{icu['available']}** critical care beds open ({icu['unavailable']} offline/turnaround).\n"
                     f"- **General Ward Buffer:** **{gb['available']}** vacant general beds ({gb['utilization_pct']}% utilized).\n"
                     f"- **Next Step:** Transfer recovering ICU patients to step-down/general beds to restore safety buffer."
-                ),
-                "scope": scope_notice
-            }
+                )
+            return {"status": "success", "query": query, "answer": ans_txt, "scope": scope_notice}
 
         # Intent 3: Predicted demand vs capacity / arrivals / forecast
-        elif any(w in q for w in ["predicted", "forecast", "demand", "arrival", "peak", "compare"]) or ml_intent == "forecast":
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
+        elif any(w in q for w in ["predicted", "forecast", "demand", "arrival", "peak", "compare", "అంచనా", "డిమాండ్", "पूर्वानुमान", "मांग"]) or ml_intent == "forecast":
+            if lang_code == "te":
+                ans_txt = (
+                    f"**24-గంటల డిమాండ్ vs సామర్థ్యం**\n\n"
+                    f"- **అంచనా రాకలు:** **~{fc['total_projected_24h']} రోగులు** (సగటు **{fc['avg_hourly_arrivals']}/గం**).\n"
+                    f"- **గరిష్ట సమయం:** **{fc['peak_hour']}** వద్ద **{fc['peak_arrivals']} రోగులు/గం** (95% CI: [{fc['ci_lower']}–{fc['ci_upper']}]).\n"
+                    f"- **అందుబాటులో ఉన్న పడకలు:** **{gb['available']}** సాధారణ పడకలు | **{icu['available']}** ICU పడకలు.\n"
+                    f"- **తదుపరి చర్య:** **{fc['peak_hour']}** కంటే ముందు ED ట్రయాజ్ సిబ్బందిని బలోపేతం చేయండి."
+                )
+            elif lang_code == "hi":
+                ans_txt = (
+                    f"**24-घंटे की मांग बनाम क्षमता**\n\n"
+                    f"- **अनुमानित आगमन:** **~{fc['total_projected_24h']} मरीज** (औसत **{fc['avg_hourly_arrivals']}/घं**)।\n"
+                    f"- **चरम समय:** **{fc['peak_hour']}** पर **{fc['peak_arrivals']} मरीज/घं** (95% CI: [{fc['ci_lower']}–{fc['ci_upper']}])।\n"
+                    f"- **उपलब्ध बेड:** **{gb['available']}** सामान्य बेड | **{icu['available']}** ICU बेड।\n"
+                    f"- **अगला कदम:** **{fc['peak_hour']}** से पहले ED ट्रायज स्टाफिंग बढ़ाएँ।"
+                )
+            else:
+                ans_txt = (
                     f"**24-Hour Demand vs. Capacity**\n\n"
                     f"- **Projected Arrivals:** **~{fc['total_projected_24h']} patients** (avg **{fc['avg_hourly_arrivals']}/hr**).\n"
                     f"- **Peak Window:** **{fc['peak_arrivals']} patients/hr** at **{fc['peak_hour']}** (95% CI: [{fc['ci_lower']}–{fc['ci_upper']}]).\n"
                     f"- **Available Beds:** **{gb['available']}** general beds | **{icu['available']}** ICU beds.\n"
                     f"- **Next Step:** Reinforce ED triage staffing prior to **{fc['peak_hour']}**."
-                ),
-                "scope": scope_notice
-            }
+                )
+            return {"status": "success", "query": query, "answer": ans_txt, "scope": scope_notice}
 
         # Intent 4: Staffing / nurses / shifts
-        elif any(w in q for w in ["staff", "nurse", "shift", "roster", "absent", "doctor"]) or ml_intent == "staffing":
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
+        elif any(w in q for w in ["staff", "nurse", "shift", "roster", "absent", "doctor", "నర్సు", "సిబ్బంది", "కొరత", "नर्स", "स्टाफ", "कमी"]) or ml_intent == "staffing":
+            if lang_code == "te":
+                ans_txt = (
+                    f"**క్లినికల్ సిబ్బంది స్థితి**\n\n"
+                    f"- **కవరేజ్:** **{stf['available']}/{stf['scheduled']}** విధుల్లో ఉన్నారు (**{stf['availability_pct']}%**, నికర లోటు: **{stf['shortage']}**).\n"
+                    f"- **ప్రస్తుత షిఫ్ట్:** **{stf['shift_name']}** ({stf['shift_hours']}) — {stf['shift_active_count']} సిబ్బంది.\n"
+                    f"- **తదుపరి చర్య:** OR-Tools షెడ్యూల్ ప్రకారం ఫ్లోట్-పూల్ నర్సులను నియమించండి."
+                )
+            elif lang_code == "hi":
+                ans_txt = (
+                    f"**क्लिनिकल स्टाफिंग स्थिति**\n\n"
+                    f"- **कवरेज:** **{stf['available']}/{stf['scheduled']}** ड्यूटी पर (**{stf['availability_pct']}%**, कुल कमी: **{stf['shortage']}**)।\n"
+                    f"- **सक्रिय शिफ्ट:** **{stf['shift_name']}** ({stf['shift_hours']}) — {stf['shift_active_count']} कर्मियों की तैनाती।\n"
+                    f"- **अगला कदम:** OR-Tools शेड्यूल के अनुसार फ्लोट-पूल नर्सों को तैनात करें।"
+                )
+            else:
+                ans_txt = (
                     f"**Clinical Staffing Status**\n\n"
                     f"- **Coverage:** **{stf['available']}/{stf['scheduled']}** on duty (**{stf['availability_pct']}%**, net shortfall: **{stf['shortage']}**).\n"
                     f"- **Active Shift:** **{stf['shift_name']}** ({stf['shift_hours']}) — {stf['shift_active_count']} personnel (Lead: {metrics['shift'].get('lead', 'Clinical Lead')}).\n"
                     f"- **Next Step:** Deploy float-pool nurses per the OR-Tools schedule."
-                ),
-                "scope": scope_notice
-            }
+                )
+            return {"status": "success", "query": query, "answer": ans_txt, "scope": scope_notice}
 
         # Intent 5: Blood bank / Blood backup / Transfusion reserves (pinpoint group filtering + Markdown bullets)
-        elif any(w in q for w in ["blood", "transfusion", "blood bank", "blood group", "prbc", "plasma", "platelet", "o-", "o negative"]) or ml_intent == "blood_bank":
+        elif any(w in q for w in ["blood", "transfusion", "blood bank", "blood group", "prbc", "plasma", "platelet", "o-", "o negative", "రక్త", "रक्त"]) or ml_intent == "blood_bank":
             from db.postgres import load_blood_bank_dataset
             from db.nlp_query import _extract_blood_group
             b_df = load_blood_bank_dataset()
@@ -1280,22 +1472,31 @@ Return a JSON object conforming exactly to this schema:
             }
 
         # Intent 5B: Supplies / inventory / N95 / stock
-        elif any(w in q for w in ["inventory", "suppl", "stock", "n95", "reorder", "ppe", "consumable"]) or ml_intent == "inventory":
+        elif any(w in q for w in ["inventory", "suppl", "stock", "n95", "reorder", "ppe", "consumable", "నిల్వ", "సరఫరా", "आपूर्ति", "इन्वेंटरी"]) or ml_intent == "inventory":
             crit_items = metrics["inventory"]["critical_items"]
             crit_lines = "\n".join([
                 f"- **{i.get('item', 'Item')}:** {i.get('status', 'Alert')}"
                 for i in crit_items[:5]
             ]) or "- All tracked items above reorder thresholds."
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
+            if lang_code == "te":
+                ans_txt = (
+                    f"**వైద్య నిల్వ హెచ్చరికలు ({len(crit_items)} తక్కువ/క్లిష్టమైన అంశాలు)**\n\n"
+                    f"{crit_lines}\n\n"
+                    f"**చర్య:** స్టాక్ లేని వినియోగ వస్తువుల కోసం తక్షణమే రీప్లెనిష్‌మెంట్ ఆర్డర్లను వేగవంతం చేయండి."
+                )
+            elif lang_code == "hi":
+                ans_txt = (
+                    f"**चिकित्सा इन्वेंटरी चेतावनियाँ ({len(crit_items)} गंभीर/कम वस्तुएँ)**\n\n"
+                    f"{crit_lines}\n\n"
+                    f"**कार्रवाई:** शून्य-स्टॉक वस्तुओं के लिए तत्काल रीऑर्डर प्रक्रिया तेज करें।"
+                )
+            else:
+                ans_txt = (
                     f"**Medical Inventory Alerts ({len(crit_items)} critical/low items)**\n\n"
                     f"{crit_lines}\n\n"
                     f"**Action:** Expedite replenishment POs for zero-stock consumables."
-                ),
-                "scope": scope_notice
-            }
+                )
+            return {"status": "success", "query": query, "answer": ans_txt, "scope": scope_notice}
 
         # Intent 5C: Operating Rooms / Surgeries
         elif any(w in q for w in ["surger", "operating room", "or room", "theater", "operation"]) or ml_intent == "surgeries":
@@ -1355,17 +1556,37 @@ Return a JSON object conforming exactly to this schema:
 
         # Intent 6: Overall / default operational synthesis
         else:
-            return {
-                "status": "success",
-                "query": query,
-                "answer": (
+            if lang_code == "te":
+                ans_txt = (
+                    f"**{metrics['hospital_name']} కార్యాచరణ సారాంశం**:\n\n"
+                    f"1. **పడకలు:** సాధారణ పడకలు **{gb['utilization_pct']}%** ({gb['available']} అందుబాటులో); ICU పడకలు **{icu['utilization_pct']}%** ({icu['available']} అందుబాటులో).\n"
+                    f"2. **సిబ్బంది:** మొత్తం లభ్యత **{stf['availability_pct']}%**, ED ట్రయాజ్‌లో -3 RNల కొరత ఉంది.\n"
+                    f"3. **అంచనా:** అత్యవసర రాకలు **{fc['peak_hour']}** వద్ద ~**{fc['peak_arrivals']} రోగులు/గం** వద్ద గరిష్టంగా ఉంటాయి.\n"
+                    f"4. **సరఫరాలు:** N95 రెస్పిరేటర్ల అత్యవసర రీఆర్డర్ ప్రక్రియలో ఉంది.\n"
+                    f"5. **సిఫార్సు చేసిన ప్రాధాన్యత:** 14:00 IST లోపు 4 సర్జికల్ ఫ్లోట్ నర్సులను ED ట్రయాజ్‌కు కేటాయించండి."
+                )
+            elif lang_code == "hi":
+                ans_txt = (
+                    f"**{metrics['hospital_name']} संचालन सारांश**:\n\n"
+                    f"1. **बेड:** सामान्य बेड **{gb['utilization_pct']}%** ({gb['available']} उपलब्ध); ICU बेड **{icu['utilization_pct']}%** ({icu['available']} उपलब्ध)।\n"
+                    f"2. **स्टाफ:** कुल उपलब्धता **{stf['availability_pct']}%**, ED ट्रायज में -3 RN की कमी है।\n"
+                    f"3. **पूर्वानुमान:** आपातकालीन आगमन **{fc['peak_hour']}** पर ~**{fc['peak_arrivals']} मरीज/घं** के चरम पर होगा।\n"
+                    f"4. **आपूर्ति:** N95 रेस्पिरेटर का तत्काल रीऑर्डर प्रगति पर है।\n"
+                    f"5. **अनुशंसित प्राथमिकता:** 14:00 IST से पहले 4 सर्जिकल फ्लोट नर्सों को ED ट्रायज में तैनात करें।"
+                )
+            else:
+                ans_txt = (
                     f"**Operational Summary for {metrics['hospital_name']}**:\n\n"
                     f"1. **Beds**: General beds are at **{gb['utilization_pct']}%** ({gb['available']} available); ICU beds are at **{icu['utilization_pct']}%** ({icu['available']} available).\n"
                     f"2. **Staff**: Overall availability is **{stf['availability_pct']}%**, with an acute -3 RN shortage in ED triage.\n"
                     f"3. **Forecast**: Emergency arrivals peak at **{fc['peak_hour']}** with ~**{fc['peak_arrivals']} patients/hour**.\n"
                     f"4. **Supplies**: Urgent N95 respirator stockout reorder in progress.\n"
                     f"5. **Recommended Priority**: Rebalance 4 surgical float nurses to ED triage before 14:00 IST."
-                ),
+                )
+            return {
+                "status": "success",
+                "query": query,
+                "answer": ans_txt,
                 "scope": scope_notice
             }
 
@@ -1375,7 +1596,8 @@ Return a JSON object conforming exactly to this schema:
 # -----------------------------------------------------------------------------
 def handle_dashboard_summary_request(
     auth_context: Optional[Dict[str, Any]] = None,
-    options: Optional[Dict[str, Any]] = None
+    options: Optional[Dict[str, Any]] = None,
+    language: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Simulates / implements backend endpoint:
@@ -1388,13 +1610,14 @@ def handle_dashboard_summary_request(
         force_refresh = bool(options.get("force_refresh", False))
         use_llm = bool(options.get("use_llm", True))
 
-    return service.generate_summary(auth_context=auth_context, force_refresh=force_refresh, use_llm=use_llm)
+    return service.generate_summary(auth_context=auth_context, force_refresh=force_refresh, use_llm=use_llm, language=language)
 
 
 def handle_dashboard_qa_request(
     auth_context: Optional[Dict[str, Any]],
     query: str,
-    current_summary: Optional[Dict[str, Any]] = None
+    current_summary: Optional[Dict[str, Any]] = None,
+    language: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Simulates / implements backend endpoint:
@@ -1402,5 +1625,5 @@ def handle_dashboard_qa_request(
     """
     service = DashboardSummarizerService()
     if not current_summary:
-        current_summary = service.generate_summary(auth_context=auth_context)
-    return service.answer_follow_up(query=query, current_summary=current_summary, auth_context=auth_context)
+        current_summary = service.generate_summary(auth_context=auth_context, language=language)
+    return service.answer_follow_up(query=query, current_summary=current_summary, auth_context=auth_context, language=language)

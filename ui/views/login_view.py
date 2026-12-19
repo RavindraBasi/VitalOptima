@@ -10,6 +10,7 @@ import time
 
 import streamlit as st
 
+from localization import t
 from services.auth_service import (
     authenticate_user,
     change_user_password,
@@ -42,35 +43,34 @@ def _complete_login(user: dict):
 
 def _render_password_change_modal(pending_user: dict):
     """Render mandatory first-time / administrative password change dialog."""
-    st.markdown("""
+    st.markdown(f"""
     <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 12px; padding: 1rem; margin-bottom: 1.25rem;">
         <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
             <span style="font-size: 1.25rem;">⚠️</span>
-            <h4 style="margin: 0; color: #92400E; font-weight: 700; font-size: 1.05rem;">Password Change Required</h4>
+            <h4 style="margin: 0; color: #92400E; font-weight: 700; font-size: 1.05rem;">{t('login_pw_change_title')}</h4>
         </div>
         <p style="margin: 0; font-size: 0.82rem; color: #B45309;">
-            Your account was provisioned with temporary or initial credentials.
-            For clinical information security, you must set a new strong password before continuing.
+            {t('login_pw_change_desc')}
         </p>
     </div>
     """, unsafe_allow_html=True)
 
     with st.form("force_pw_change_form", clear_on_submit=False):
-        current_pw = st.text_input("Current Temporary Password", type="password", key="force_curr_pw")
+        current_pw = st.text_input(t("login_curr_pw"), type="password", key="force_curr_pw")
         new_pw = st.text_input(
-            "New Password",
+            t("login_new_pw"),
             type="password",
             key="force_new_pw",
             help="Minimum 8 characters with uppercase, lowercase, number, and special character.",
         )
-        confirm_pw = st.text_input("Confirm New Password", type="password", key="force_conf_pw")
+        confirm_pw = st.text_input(t("login_conf_pw"), type="password", key="force_conf_pw")
 
-        submitted_pw = st.form_submit_button("Update Password & Continue →", type="primary", use_container_width=True)
+        submitted_pw = st.form_submit_button(t("login_update_pw_btn"), type="primary", use_container_width=True)
         if submitted_pw:
             if not current_pw or not new_pw or not confirm_pw:
-                st.error("Please fill in all password fields.")
+                st.error(t("login_fill_all_pw"))
             elif new_pw != confirm_pw:
-                st.error("New password and confirmation do not match.")
+                st.error(t("login_pw_mismatch"))
             else:
                 valid, msg = validate_password_complexity(new_pw)
                 if not valid:
@@ -78,14 +78,14 @@ def _render_password_change_modal(pending_user: dict):
                 else:
                     success, res_msg = change_user_password(pending_user["username"], current_pw, new_pw)
                     if success:
-                        st.success("✅ Password updated successfully! Redirecting...")
+                        st.success(t("login_pw_updated"))
                         st.session_state.pop("pending_pw_change_user", None)
                         pending_user["must_change_password"] = False
                         _login_as_user(pending_user)
                     else:
                         st.error(f"❌ {res_msg}")
 
-    if st.button("Cancel & Return to Sign In", use_container_width=True):
+    if st.button(t("login_cancel_signin"), use_container_width=True):
         st.session_state.pop("pending_pw_change_user", None)
         st.rerun()
 
@@ -945,27 +945,27 @@ def _render_login_card(is_demo_mode: bool):
         # Standard single-click credential form (native Enter-to-submit & built-in password eye toggle)
         with st.form("login_form", clear_on_submit=False):
             username = st.text_input(
-                "Username",
-                placeholder="Enter username (e.g. admin or admit_officer)",
+                t("login_username"),
+                placeholder=t("login_username_ph"),
                 key="login_user_input",
             )
             password = st.text_input(
-                "Password",
+                t("login_password"),
                 type="password",
-                placeholder="Enter password",
+                placeholder=t("login_password_ph"),
                 key="login_pass_input",
             )
-            submitted = st.form_submit_button("Sign In →", type="primary", width="stretch")
+            submitted = st.form_submit_button(t("login_signin_btn"), type="primary", width="stretch")
 
         if submitted:
             clean_u = (username or "").strip().lower()
             if not clean_u or not password:
-                st.error("Please enter both username and password.")
+                st.error(t("login_enter_both"))
             else:
                 is_locked, rem_sec = is_account_locked(clean_u)
                 if is_locked:
                     rem_min = max(1, rem_sec // 60)
-                    st.error(f"🔒 Account temporarily locked. Please retry in {rem_min} minute(s) or contact your administrator.")
+                    st.error(t("login_locked_retry", rem_min=rem_min))
                 else:
                     user = authenticate_user(clean_u, password)
                     if user:
@@ -974,16 +974,16 @@ def _render_login_card(is_demo_mode: bool):
                         now_locked, now_rem = is_account_locked(clean_u)
                         if now_locked:
                             rem_min = max(1, now_rem // 60)
-                            st.error(f"🔒 Account locked after 5 failed attempts. Cooldown: {rem_min} minute(s).")
+                            st.error(t("login_locked_5", rem_min=rem_min))
                         else:
-                            st.error("❌ Invalid username or password.")
+                            st.error(t("login_invalid_creds"))
 
         # One-Click Demo Access (only in development / demo mode)
         if is_demo_mode:
             st.markdown(
                 '<div style="display:flex;align-items:center;gap:0.6rem;padding:0.35rem 0 0.28rem 0;min-height:22px;">'
                 '<div style="flex:1;height:1px;background:rgba(148,163,184,0.35);"></div>'
-                '<span style="font-size:0.66rem;color:#64748B;font-weight:600;letter-spacing:0.04em;line-height:1.3;white-space:nowrap;">QUICK DEMO ACCESS</span>'
+                f'<span style="font-size:0.66rem;color:#64748B;font-weight:600;letter-spacing:0.04em;line-height:1.3;white-space:nowrap;">{t("login_quick_demo")}</span>'
                 '<div style="flex:1;height:1px;background:rgba(148,163,184,0.35);"></div>'
                 '</div>',
                 unsafe_allow_html=True,
@@ -991,23 +991,23 @@ def _render_login_card(is_demo_mode: bool):
 
             demo_c1, demo_c2 = st.columns(2)
             with demo_c1:
-                if st.button("👑 Admin (Command Center)", type="secondary", width="stretch", key="quick_admin_btn"):
+                if st.button(t("login_admin_btn"), type="secondary", width="stretch", key="quick_admin_btn"):
                     u = authenticate_user("admin", "Admin@Vital2026!")
                     if u:
                         _complete_login(u)
                     else:
-                        st.error("❌ Unable to sign in as Admin. Check account status.")
+                        st.error(t("login_admin_fail"))
             with demo_c2:
-                if st.button("🏥 Admission Officer", type="secondary", width="stretch", key="quick_admit_btn"):
+                if st.button(t("login_admit_btn"), type="secondary", width="stretch", key="quick_admit_btn"):
                     u = authenticate_user("admit_officer", "Admit@Vital2026!")
                     if u:
                         _complete_login(u)
                     else:
-                        st.error("❌ Unable to sign in as Admission Officer. Check account status.")
+                        st.error(t("login_admit_fail"))
 
-            st.markdown("""
+            st.markdown(f"""
             <div style="margin-top: 0.38rem; padding: 0.48rem 0.7rem; background: rgba(241, 245, 249, 0.44); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.85); border-radius: 10px; font-size: 0.7rem;">
-                <div style="font-weight: 700; color: #1E293B; margin-bottom: 0.25rem;">📋 Demo Credentials:</div>
+                <div style="font-weight: 700; color: #1E293B; margin-bottom: 0.25rem;">{t('login_demo_creds')}</div>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 0.18rem; gap: 0.5rem; flex-wrap: wrap;">
                     <span><b>Admin:</b> <code>admin</code></span>
                     <span><code>Admin@Vital2026!</code></span>
