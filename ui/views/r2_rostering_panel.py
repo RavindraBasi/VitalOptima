@@ -264,6 +264,11 @@ def render_r2_rostering_panel() -> None:
 
     aud = res["audit"]
     ws = res["workforce_summary"]
+    try:
+        from services.alert_manager import AlertManager
+        AlertManager().record_rostering_result(res)
+    except Exception:
+        pass
 
     m1, m2, m3, m4, m5, m6 = st.columns(6)
     with m1:
