@@ -426,6 +426,10 @@ def _render_compact_bed_board(beds):
                 🔴 Maintenance: {counts['Maintenance']}
             </span>
 
+            <span style="color:#991B1B;">
+                ⛔ Blocked: {counts['Blocked']}
+            </span>
+
             <span style="color:#475569;">
                 Unavailable: {counts['Unavailable']}
             </span>

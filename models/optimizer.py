@@ -487,6 +487,17 @@ class ResourceOptimizer:
             "Surgery": 12,
             "Pediatrics": 10
         }
+        from services.surge_service import get_optimizer_operational_context
+
+        context = get_optimizer_operational_context()
+        default_capacities = context["available_capacities"]
+        surge = context["surge"]
+        if surge["is_active"] and surge["surge_level_pct"] > 0:
+            multiplier = 1 + surge["surge_level_pct"] / 100
+            default_demands = {
+                group: int(round(demand * multiplier))
+                for group, demand in default_demands.items()
+            }
         res = self.optimize_bed_allocation(default_demands, default_capacities)
         return res.get("recommendations", []), res
 

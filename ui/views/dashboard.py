@@ -37,6 +37,7 @@ from db.database import log_decision
 from services.auth_service import get_current_user, require_permission
 from services.admission_service import get_live_bed_metrics
 from ui.bed_board import render_bed_board
+from ui.surge_book import render_surge_book
 
 
 @st.dialog("🚨 Hospital Incident Alerts & Active Constraints", width="large")
@@ -582,6 +583,9 @@ def show_dashboard():
 
         # Card 4: Quick Actions (aligned horizontally with Live Bed Management)
         render_quick_actions()
+
+        with st.container(border=True, key="panel_operational_surge_book"):
+            render_surge_book(compact=True, user=user)
 
     # 7. AI Helper Tip
     render_ai_helper_tip()

@@ -195,6 +195,8 @@ class ScenarioSimulator:
         icu_base = base["icu_beds"]
         staff_base = base["staffing"]
         caps = dict(base["available_capacities"])
+        from services.surge_service import apply_active_surge_capacity_reductions
+        caps = apply_active_surge_capacity_reductions(caps)
 
         # Step 2 & 3: Apply Shock Parameters to Demands & Capacities
         # Baseline emergency hourly arrival ~63.1 arrivals/hr (~180/day)

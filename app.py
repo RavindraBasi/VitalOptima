@@ -3,6 +3,7 @@ VitalOptima — AI-Based Hospital Resource Optimization and Decision-Support Sys
 Main Application Entrypoint and Navigation Router (Dual Engine: Neon PostgreSQL + SQLite)
 """
 import streamlit as st
+import importlib
 import sys
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+# Initialize SQLite tables and apply migrations before any view queries operational data.
+importlib.import_module("db.database")
 
 from ui.styles import get_custom_css
 from ui.views.login_view import show_login_view

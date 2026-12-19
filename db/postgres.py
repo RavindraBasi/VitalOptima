@@ -25,7 +25,7 @@ from db.schema import (
     Base, DepartmentResource, HospitalCensusDaily, StaffingRoster,
     InventorySupply, DemandForecastHourly, DecisionLog, SystemAlert, RecentActivity,
     ScenarioSimulation, BloodBankInventory, User, PatientAdmission, AuditLog,
-    HospitalDataSync
+    HospitalDataSync, SurgeCurrentState, SurgeEvent
 )
 
 _ENGINE = None
