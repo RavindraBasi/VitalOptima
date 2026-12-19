@@ -207,8 +207,12 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
         show_notifications_dialog()
 
     try:
+        from services.alert_manager import AlertManager
         from ui.alert_audio_panel import render_audio_bridge
-        render_audio_bridge(sorted_alerts)
+        cur_user = st.session_state.get("current_user") or {}
+        role = cur_user.get("role", "ADMIN")
+        active_alert_events = AlertManager().get_active_alerts(user_role=role)
+        render_audio_bridge(active_alert_events)
     except Exception:
         pass
 

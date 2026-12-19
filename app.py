@@ -449,4 +449,9 @@ if current_user and current_user.get("role") == "ADMIN":
 if current_user:
     from ui.onboarding import render_onboarding_if_needed
     render_onboarding_if_needed(current_user)
+    try:
+        from ui.alert_audio_panel import render_post_view_audio_bridge
+        render_post_view_audio_bridge()
+    except Exception:
+        pass
 

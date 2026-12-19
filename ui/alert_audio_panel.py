@@ -44,6 +44,9 @@ def render_audio_bridge(
     lang = get_current_language()
     locale = get_speech_locale(lang)
 
+    pending_action = test_action or st.session_state.pop("_audio_pending_action", None)
+    include_read = pending_action == "replay_active_alerts"
+
     if "_audio_seen_alert_ids" not in st.session_state:
         st.session_state["_audio_seen_alert_ids"] = set()
     is_baseline = not bool(st.session_state.get("_audio_baseline_set", False))
@@ -61,10 +64,9 @@ def render_audio_bridge(
         initialize_baseline=is_baseline,
         lang=lang,
         prefs=prefs,
+        include_read=include_read,
     )
     st.session_state["_audio_seen_alert_ids"] = updated_seen
-
-    pending_action = test_action or st.session_state.pop("_audio_pending_action", None)
     test_phrase = t("audio_test_voice_phrase", lang=lang)
     missing_voice_msg = t("audio_voice_missing", lang=lang, locale=locale)
     chrome_te_missing_msg = t("audio_chrome_te_missing", lang=lang)
@@ -142,9 +144,40 @@ def render_audio_bridge(
 
             function updateVoiceBanner(diag) {{
                 try {{
+                    var dl = data.diagLabels || {{}};
+                    var stripEl = targetWin.document && targetWin.document.getElementById("vo-audio-strip-status");
+                    if (stripEl && diag) {{
+                        var stText = "";
+                        var stBg = "#F8FAFC", stFg = "#334155";
+                        var ps = diag.playbackStatus || "idle";
+                        if (ps === "playing" || ps === "starting") {{
+                            stText = "🔊 " + (dl.status || "Status") + ": Playing announcement (" + diag.locale + ")";
+                            stBg = "#EFF6FF"; stFg = "#1E40AF";
+                        }} else if (ps === "completed") {{
+                            stText = "✅ " + (dl.status || "Status") + ": Announcement completed (" + diag.locale + ")";
+                            stBg = "#ECFDF5"; stFg = "#065F46";
+                        }} else if (ps === "blocked") {{
+                            stText = "⚠️ Browser blocked playback — click Enable Audio or Play Active Alerts" + (diag.retryPendingCount ? (" (" + diag.retryPendingCount + " retry ready)") : "");
+                            stBg = "#FFFBEB"; stFg = "#92400E";
+                        }} else if (ps === "missing_voice" || ps === "unavailable") {{
+                            stText = "⚠️ Voice unavailable (" + diag.locale + ")";
+                            stBg = "#FFFBEB"; stFg = "#92400E";
+                        }} else if (ps === "error") {{
+                            stText = "⚠️ Playback failed: " + (diag.lastSpeechError || "error") + (diag.retryPendingCount ? " — Retry available" : "");
+                            stBg = "#FEF2F2"; stFg = "#991B1B";
+                        }} else if (diag.retryPendingCount > 0) {{
+                            stText = "⏳ Retry available (" + diag.retryPendingCount + " pending)";
+                            stBg = "#FFFBEB"; stFg = "#92400E";
+                        }} else if (diag.activeProvider !== "unavailable") {{
+                            stText = "🗣️ Voice ready (" + diag.locale + ")";
+                            stBg = "#ECFDF5"; stFg = "#065F46";
+                        }}
+                        stripEl.innerHTML = stText
+                            ? ("<div style='margin-top:0.25rem;font-size:0.74rem;padding:0.24rem 0.6rem;border-radius:6px;background:" + stBg + ";color:" + stFg + ";font-weight:600;'>" + stText + "</div>")
+                            : "";
+                    }}
                     var el = targetWin.document && targetWin.document.getElementById("vo-voice-status-banner");
                     if (!el || !diag) return;
-                    var dl = data.diagLabels || {{}};
                     var providerLabel = diag.activeProvider === "browser_native"
                         ? ((dl.nativeProvider || "Browser Native") + " (" + (diag.matchedVoice ? diag.matchedVoice.name : diag.locale) + ")")
                         : (diag.activeProvider === "local_piper_tts" ? ((dl.localProvider || "Local Piper TTS") + " (" + (diag.localModelName || "te_IN-padmavathi-medium") + ")") : (dl.unavailable || "Unavailable"));
@@ -178,10 +211,10 @@ def render_audio_bridge(
             if (data.action === "unlock_audio") {{
                 ctrl.unlockAudio();
             }} else if (data.action === "replay_active_alerts") {{
-                ctrl.unlockAudio();
                 if (typeof ctrl.clearLedger === "function") {{
                     ctrl.clearLedger();
                 }}
+                ctrl.unlockAudio();
             }} else if (data.action === "test_sound_critical") {{
                 ctrl.unlockAudio();
                 ctrl.playBuzzer("critical_buzzer", data.config.volume, {{ force: true }});
@@ -278,3 +311,27 @@ def render_audio_status_strip() -> None:
         if st.button(mute_lbl, key="btn_toggle_mute_strip", width="stretch"):
             set_temporary_mute(not prefs["muted"])
             st.rerun()
+    st.html("<div id='vo-audio-strip-status' role='status' aria-live='polite'></div>")
+
+
+def render_post_view_audio_bridge() -> None:
+    """
+    Flushes any newly generated alerts created by page-level actions during the
+    current Streamlit rerun so voice alerts are never delayed until the next rerun.
+    """
+    if not st.session_state.get("_audio_baseline_set", False):
+        return
+    try:
+        from services.alert_manager import AlertManager
+        cur_user = st.session_state.get("current_user") or {}
+        role = cur_user.get("role", "ADMIN")
+        alerts = AlertManager().get_active_alerts(user_role=role)
+        seen = st.session_state.get("_audio_seen_alert_ids") or set()
+        has_unseen = any(
+            str(a.get("alert_id", "")) and str(a.get("alert_id", "")) not in seen
+            for a in (alerts or [])
+        )
+        if has_unseen or st.session_state.get("_audio_pending_action"):
+            render_audio_bridge(alerts)
+    except Exception:
+        pass
