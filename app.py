@@ -18,7 +18,7 @@ importlib.import_module("db.database")
 from ui.styles import get_custom_css
 from ui.components import escape_html, get_brand_logo_html
 from ui.views.login_view import show_login_view
-from services.auth_service import get_current_user, logout_user, has_permission
+from services.auth_service import get_current_user, has_permission
 
 # Page configuration
 st.set_page_config(
@@ -27,8 +27,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
-
-import base64
 
 # Check current authenticated user
 current_user = get_current_user()
@@ -53,13 +51,6 @@ st.session_state["theme"] = "Light Mode"
 
 # Inject custom CSS
 st.html(get_custom_css("Light Mode"))
-
-# Load hospital photo for sidebar bottom
-b64_building = ""
-building_path = PROJECT_ROOT / "assets" / "hospital_building.jpg"
-if building_path.exists():
-    with open(building_path, "rb") as f:
-        b64_building = base64.b64encode(f.read()).decode()
 
 # --- Sidebar Layout ---
 with st.sidebar:
@@ -114,7 +105,6 @@ with st.sidebar:
             "Decision Log",
             "Inventory Forecasting",
             "Historical Data & Records",
-            "Settings"
         ]
 
     st.html('<div class="sidebar-nav-section">Workspace Modules</div>')
@@ -132,18 +122,18 @@ with st.sidebar:
                     st.session_state["current_page"] = opt
                     st.rerun()
 
-    # Sign Out Button
-    st.markdown("<div style='height: 0.45rem; border-top: 1px solid rgba(148, 163, 184, 0.18); margin-top: 0.45rem;'></div>", unsafe_allow_html=True)
-    if st.button("🚪 Sign Out", key="btn_sidebar_signout", width="stretch", type="secondary"):
-        logout_user()
-        st.rerun()
-
-    if b64_building:
-        st.html(f"""
-        <div style="margin-top: 1.25rem; border-radius: 12px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.24); box-shadow: 0 8px 20px rgba(2, 6, 23, 0.28);">
-            <img src="data:image/jpeg;base64,{b64_building}" style="width: 100%; height: 90px; object-fit: cover; display: block;" />
-        </div>
-        """)
+    if has_permission(current_user, "users.manage"):
+        is_settings_active = (st.session_state.get("current_page") == "Settings")
+        st.markdown("<div style='height: 0.35rem; border-top: 1px solid rgba(148, 163, 184, 0.16); margin-top: 0.75rem;'></div>", unsafe_allow_html=True)
+        if st.button(
+            "⚙️",
+            key="btn_sidebar_settings",
+            help="Settings & Access Management",
+            type="primary" if is_settings_active else "secondary",
+        ):
+            if not is_settings_active:
+                st.session_state["current_page"] = "Settings"
+                st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---
 active_view = st.session_state["current_page"]

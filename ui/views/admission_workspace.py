@@ -405,22 +405,29 @@ def show_admission_workspace():
         st.error("⛔ Access Denied: You do not hold permissions to access the Admission Workspace.")
         return
 
+    from services.auth_service import logout_user
     from ui.components import render_top_nav, render_footer
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), user.get("username", "AD")[:2].upper(), user.get("full_name", "Admission Officer"))
 
-    st.markdown("""
-    <div style="margin-bottom: 1.25rem;">
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <h2 style="font-weight: 800; color: #0F172A; margin: 0;">🏥 Admission & Bed Allocation Workspace</h2>
-            <span style="background: #EFF6FF; color: #1E60F2; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid #BFDBFE;">
-                Admission Officer Portal
-            </span>
+    hdr_col, signout_col = st.columns([5.2, 1.1], vertical_alignment="center")
+    with hdr_col:
+        st.markdown("""
+        <div style="margin-bottom: 1.25rem;">
+            <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <h2 style="font-weight: 800; color: #0F172A; margin: 0;">🏥 Admission & Bed Allocation Workspace</h2>
+                <span style="background: #EFF6FF; color: #1E60F2; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid #BFDBFE;">
+                    Admission Officer Portal
+                </span>
+            </div>
+            <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
+                Register inpatient admissions, assign clinical beds transactionally, monitor active rosters, and manage discharges.
+            </p>
         </div>
-        <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
-            Register inpatient admissions, assign clinical beds transactionally, monitor active rosters, and manage discharges.
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
+        """, unsafe_allow_html=True)
+    with signout_col:
+        if st.button("🚪 Sign Out", key="btn_admission_signout", width="stretch", type="secondary"):
+            logout_user()
+            st.rerun()
 
     render_live_admission_workspace(user)
     render_footer()

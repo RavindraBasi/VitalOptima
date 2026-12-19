@@ -180,6 +180,177 @@ def get_sorted_hospital_alerts() -> list[dict]:
     )
 
 
+_ALERT_DETAILS_BY_TITLE = {
+    "icu capacity constraint": (
+        "Critical care units (MICU/SICU) are operating close to maximum licensed capacity, leaving a narrow surge buffer for acute arrivals or post-operative ICU transfers.",
+        "Review step-down candidates for transfer to General/Telemetry wards and prepare surge overflow beds in Resource Management.",
+    ),
+    "n95 respirator low stock trigger": (
+        "Central supply telemetry indicates N95 Respirator stock has dropped to or below its reorder threshold, creating a supply-chain risk for isolation and airborne precautions.",
+        "Initiate expedited purchase order replenishment and verify central PPE buffer allocations in Inventory Forecasting.",
+    ),
+    "ed staff shortage": (
+        "Emergency Department triage currently has fewer registered nurses on duty than required for peak acuity coverage, increasing triage wait and boarding times.",
+        "Reallocate float pool nurses from low-acuity units to ED Triage for the current shift window via Optimization.",
+    ),
+    "general bed shortage": (
+        "Multiple inpatient Medical/Surgical beds are temporarily offline due to EVS terminal cleaning or engineering maintenance, reducing net admit-ready capacity.",
+        "Prioritize EVS turnaround on pending discharges and track offline holds in Live Bed Management.",
+    ),
+    "pediatric ward occupancy high": (
+        "Pediatric inpatient bed utilization has reached 80% saturation, limiting buffer capacity for unexpected pediatric emergency admissions.",
+        "Monitor pediatric discharge readiness and pre-clear adjacent flex beds if admissions continue rising.",
+    ),
+    "operating theater turnover backlog": (
+        "PACU step-down delays are slowing operating room turnover between scheduled procedures, causing ~25-minute block start delays.",
+        "Coordinate PACU-to-ward bed handoffs to restore on-time surgical suite turnover.",
+    ),
+}
+
+
+def _close_notifications_dialog():
+    st.session_state["vo_notif_dialog_open"] = False
+    st.session_state["vo_notif_review_all"] = False
+
+
+@st.dialog("Notifications", width="large", on_dismiss=_close_notifications_dialog)
+def show_notifications_dialog():
+    """Render all operational alerts sorted by priority, with detailed Review All view."""
+    sorted_alerts = get_sorted_hospital_alerts()
+    total_alerts = len(sorted_alerts)
+    high_priority_count = sum(
+        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
+    )
+    review_all = bool(st.session_state.get("vo_notif_review_all", False))
+
+    if not review_all:
+        alert_items_html = []
+        for alert in sorted_alerts:
+            sev_raw = str(alert.get("severity", "Info")).strip()
+            sev_lower = sev_raw.lower()
+            if sev_lower in ("critical", "high"):
+                sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
+            elif sev_lower == "medium":
+                sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
+            else:
+                sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
+
+            meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
+            meta_text = " · ".join(escape_html(p) for p in meta_parts)
+
+            alert_items_html.append(f"""
+            <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:10px; padding:0.7rem 0.9rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
+                    <span style="font-weight:700; font-size:0.84rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
+                    <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.68rem; font-weight:700; padding:0.1rem 0.5rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
+                </div>
+                {f'<div style="font-size:0.73rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
+                <div style="font-size:0.77rem; color:#64748B; line-height:1.4;">{escape_html(alert.get('desc', ''))}</div>
+            </div>
+            """)
+
+        st.html(f"""
+        <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:0.6rem; margin-bottom:0.7rem; border-bottom:1px solid #E2E8F0;">
+                <span style="font-weight:700; font-size:0.9rem; color:#0F172A;">Priority Alert Queue ({total_alerts})</span>
+                <span style="background:#FEE2E2; color:#DC2626; font-size:0.72rem; font-weight:700; padding:0.16rem 0.55rem; border-radius:999px;">{high_priority_count} High Priority</span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:0.5rem; max-height:360px; overflow-y:auto;">
+                {''.join(alert_items_html) if alert_items_html else '<div style="padding:0.5rem; font-size:0.82rem; color:#64748B;">No active alerts.</div>'}
+            </div>
+        </div>
+        """)
+
+        c_rev, c_close = st.columns([3, 1], gap="small")
+        with c_rev:
+            if st.button("📋 Review All Alerts", key="btn_review_all_alerts", type="primary", width="stretch"):
+                st.session_state["vo_notif_review_all"] = True
+                st.rerun()
+        with c_close:
+            if st.button("Close", key="btn_notif_close", width="stretch"):
+                _close_notifications_dialog()
+                st.rerun()
+        return
+
+    # Expanded detailed "Review All Alerts" view
+    hdr_l, hdr_r = st.columns([4, 1], vertical_alignment="center")
+    with hdr_l:
+        st.html(f"""
+        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
+            <span style="font-weight:800; font-size:0.95rem; color:#0F172A;">Detailed Alert Review ({total_alerts})</span>
+            <span style="background:#FEE2E2; color:#DC2626; font-size:0.7rem; font-weight:700; padding:0.14rem 0.5rem; border-radius:999px;">{high_priority_count} High Priority</span>
+        </div>
+        """)
+    with hdr_r:
+        if st.button("← Back", key="btn_notif_back", width="stretch"):
+            st.session_state["vo_notif_review_all"] = False
+            st.rerun()
+
+    detailed_cards = []
+    for idx, alert in enumerate(sorted_alerts, start=1):
+        title_str = str(alert.get("title", "Alert"))
+        sev_raw = str(alert.get("severity", "Info")).strip()
+        sev_lower = sev_raw.lower()
+        if sev_lower in ("critical", "high"):
+            sev_bg, sev_fg, sev_border, accent = "#FEE2E2", "#DC2626", "#FECACA", "#EF4444"
+        elif sev_lower == "medium":
+            sev_bg, sev_fg, sev_border, accent = "#FEF3C7", "#D97706", "#FDE68A", "#F59E0B"
+        else:
+            sev_bg, sev_fg, sev_border, accent = "#EFF6FF", "#2563EB", "#BFDBFE", "#3B82F6"
+
+        default_detail, default_action = _ALERT_DETAILS_BY_TITLE.get(
+            title_str.strip().lower(),
+            (
+                str(alert.get("desc", "Active operational constraint detected in hospital telemetry.")),
+                "Inspect live department metrics and adjust allocations accordingly.",
+            ),
+        )
+        dept_str = escape_html(alert.get("department", "Hospital Operations"))
+        metric_str = escape_html(alert.get("metric", "Live Telemetry"))
+        desc_str = escape_html(alert.get("desc", ""))
+
+        detailed_cards.append(f"""
+        <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:4px solid {accent}; border-radius:10px; padding:0.85rem 1rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.35rem;">
+                <span style="font-weight:800; font-size:0.88rem; color:#0F172A;">#{idx} · {escape_html(title_str)}</span>
+                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.68rem; font-weight:700; padding:0.12rem 0.52rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())} PRIORITY</span>
+            </div>
+            <div style="font-size:0.74rem; color:#475569; font-weight:600; margin-bottom:0.4rem;">
+                <b>Department:</b> {dept_str} &nbsp;|&nbsp; <b>Telemetry:</b> {metric_str}
+            </div>
+            <div style="font-size:0.8rem; color:#1E293B; line-height:1.45; margin-bottom:0.35rem;">
+                <b>Issue Details:</b> {desc_str} {escape_html(default_detail)}
+            </div>
+            <div style="font-size:0.77rem; color:#0F172A; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:7px; padding:0.45rem 0.65rem; line-height:1.4;">
+                <b>Recommended Action:</b> {escape_html(default_action)}
+            </div>
+        </div>
+        """)
+
+    st.html(f"""
+    <div style="display:flex; flex-direction:column; gap:0.65rem; max-height:430px; overflow-y:auto; padding-right:2px;">
+        {''.join(detailed_cards)}
+    </div>
+    """)
+
+    act1, act2, act3 = st.columns([2, 2, 1], gap="small")
+    with act1:
+        if st.button("📊 Open Resource Management", key="btn_notif_goto_res", type="primary", width="stretch"):
+            _close_notifications_dialog()
+            st.session_state["current_page"] = "Resource Management"
+            st.rerun()
+    with act2:
+        if st.button("💬 Search in Hospital Records", key="btn_notif_goto_db", width="stretch"):
+            _close_notifications_dialog()
+            st.session_state["current_page"] = "Historical Data & Records"
+            st.session_state["last_nlp_query"] = "List all active high severity hospital alerts"
+            st.rerun()
+    with act3:
+        if st.button("Close", key="btn_notif_detail_close", width="stretch"):
+            _close_notifications_dialog()
+            st.rerun()
+
+
 def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="Admin", timezone_label="IST"):
     """
     Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, 2D notification bell with sorted alerts, user profile, and live system badge.
@@ -208,157 +379,49 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
 
     sorted_alerts = get_sorted_hospital_alerts()
     total_alerts = len(sorted_alerts)
-    high_priority_count = sum(
-        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
-    )
 
-    alert_items_html = []
-    for alert in sorted_alerts:
-        sev_raw = str(alert.get("severity", "Info")).strip()
-        sev_lower = sev_raw.lower()
-        if sev_lower in ("critical", "high"):
-            sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
-        elif sev_lower == "medium":
-            sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
-        else:
-            sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
+    with st.container(key="top_nav_bar"):
+        left_col, bell_col, right_col = st.columns([6.1, 0.75, 3.55], vertical_alignment="center", gap="small")
 
-        meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
-        meta_text = " · ".join(escape_html(p) for p in meta_parts)
-
-        alert_items_html.append(f"""
-        <div class="vo-notif-item">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
-                <span style="font-weight:700; font-size:0.78rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
-                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.65rem; font-weight:700; padding:0.08rem 0.42rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
-            </div>
-            {f'<div style="font-size:0.7rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
-            <div style="font-size:0.72rem; color:#64748B; line-height:1.35;">{escape_html(alert.get('desc', ''))}</div>
-        </div>
-        """)
-
-    bell_svg = """<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>"""
-
-    st.html(f"""
-    <style>
-        .vo-notif-dropdown {{
-            position: relative;
-            display: inline-flex;
-            align-items: center;
-        }}
-        .vo-notif-bell {{
-            list-style: none;
-            cursor: pointer;
-            position: relative;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 34px;
-            height: 34px;
-            border-radius: 8px;
-            color: {text_pri};
-            background: {badge_bg};
-            border: 1px solid {border_col};
-            transition: background 0.15s ease, border-color 0.15s ease;
-        }}
-        .vo-notif-bell::-webkit-details-marker {{
-            display: none;
-        }}
-        .vo-notif-bell:hover {{
-            border-color: #3B82F6;
-        }}
-        .vo-notif-badge {{
-            position: absolute;
-            top: -5px;
-            right: -5px;
-            background: #EF4444;
-            color: #FFFFFF;
-            border-radius: 999px;
-            min-width: 16px;
-            height: 16px;
-            padding: 0 4px;
-            font-size: 9px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            border: 1.5px solid {panel_bg};
-        }}
-        .vo-notif-menu {{
-            position: absolute;
-            top: calc(100% + 8px);
-            right: 0;
-            width: 360px;
-            max-width: calc(100vw - 2rem);
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 12px;
-            box-shadow: 0 16px 36px -8px rgba(15, 23, 42, 0.2), 0 4px 12px rgba(15, 23, 42, 0.08);
-            z-index: 9995;
-            overflow: hidden;
-        }}
-        .vo-notif-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 0.65rem 0.85rem;
-            background: #F8FAFC;
-            border-bottom: 1px solid #E2E8F0;
-        }}
-        .vo-notif-list {{
-            max-height: 340px;
-            overflow-y: auto;
-        }}
-        .vo-notif-item {{
-            padding: 0.65rem 0.85rem;
-            border-bottom: 1px solid #F1F5F9;
-        }}
-        .vo-notif-item:last-child {{
-            border-bottom: none;
-        }}
-    </style>
-    <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
-        <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
-                <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
-            </div>
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
-                <span>🕒</span>
-                <b style="color: {text_pri};">{safe_time}</b>
-                <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
-                    {safe_tz}
-                </span>
-                <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
-                    <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
-                </span>
-            </div>
-        </div>
-        <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <details class="vo-notif-dropdown">
-                <summary class="vo-notif-bell" title="Notifications ({total_alerts} active alerts)">
-                    {bell_svg}
-                    <span class="vo-notif-badge">{total_alerts}</span>
-                </summary>
-                <div class="vo-notif-menu">
-                    <div class="vo-notif-header">
-                        <span style="font-weight:700; font-size:0.82rem; color:#0F172A;">Notifications ({total_alerts})</span>
-                        <span style="background:#FEE2E2; color:#DC2626; font-size:0.68rem; font-weight:700; padding:0.12rem 0.45rem; border-radius:999px;">{high_priority_count} High Priority</span>
-                    </div>
-                    <div class="vo-notif-list">
-                        {''.join(alert_items_html) if alert_items_html else '<div style="padding:0.85rem; font-size:0.78rem; color:#64748B;">No active alerts.</div>'}
-                    </div>
+        with left_col:
+            st.html(f"""
+            <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
+                <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
+                    <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
                 </div>
-            </details>
-            <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
-                <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
-                <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+                <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
+                    <span>🕒</span>
+                    <b style="color: {text_pri};">{safe_time}</b>
+                    <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
+                        {safe_tz}
+                    </span>
+                    <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                        <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
+                    </span>
+                </div>
             </div>
-            <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
-                <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
+            """)
+
+        with bell_col:
+            if st.button("\u200b", key="btn_top_nav_notifications", help=f"Notifications ({total_alerts} active alerts)"):
+                st.session_state["vo_notif_dialog_open"] = True
+                st.session_state["vo_notif_review_all"] = False
+
+        with right_col:
+            st.html(f"""
+            <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
+                    <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
+                    <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+                </div>
+                <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
+                    <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
+                </div>
             </div>
-        </div>
-    </div>
-    """)
+            """)
+
+    if st.session_state.get("vo_notif_dialog_open", False):
+        show_notifications_dialog()
 
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """
@@ -375,8 +438,6 @@ def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin",
         with open(hospital_img_path, "rb") as f:
             encoded = base64.b64encode(f.read()).decode()
             img_tag = f'''<div class="welcome-header-img" style="width: 200px; height: 64px; border-radius: 8px; overflow: hidden; border: 1px solid {border_col}; box-shadow: 0 2px 8px rgba(0,0,0,0.06); flex-shrink: 0;"><img src="data:image/jpeg;base64,{encoded}" style="width: 100%; height: 100%; object-fit: cover; display: block;" alt="City General Hospital Campus" /></div>'''
-    else:
-        img_tag = f'''<div class="welcome-header-img" style="width: 200px; height: 64px; border-radius: 8px; background: #0B192C; display: flex; align-items: center; justify-content: center; color: #94A3B8; font-size: 0.8rem; border: 1px solid {border_col}; flex-shrink: 0;">🏥 City General Campus</div>'''
 
     safe_title = escape_html(title)
     safe_subtitle = escape_html(subtitle)
