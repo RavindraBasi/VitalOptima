@@ -18,6 +18,13 @@ importlib.import_module("db.database")
 from ui.styles import get_custom_css
 from ui.components import escape_html
 from ui.views.login_view import show_login_view
+from ui.navigation import (
+    ADMISSION_MATRIX_PAGE,
+    ADMISSION_REGISTER_PAGE,
+    ADMISSION_ROSTER_PAGE,
+    ADMISSION_SECTION_BY_PAGE,
+    LEGACY_ADMISSION_WORKSPACE_PAGE,
+)
 from services.auth_service import get_current_user, logout_user, has_permission
 from localization import t
 
@@ -45,10 +52,13 @@ if not current_user:
 # Initialize Session State
 if "current_page" not in st.session_state:
     if current_user["role"] == "ADMISSION_OFFICER":
-        st.session_state["current_page"] = "Admission Workspace"
+        st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
     else:
         st.session_state["current_page"] = "Dashboard"
-elif current_user["role"] != "ADMISSION_OFFICER" and st.session_state.get("current_page") == "Admission Workspace":
+elif current_user["role"] == "ADMISSION_OFFICER":
+    if st.session_state["current_page"] not in ADMISSION_SECTION_BY_PAGE:
+        st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
+elif st.session_state["current_page"] in ADMISSION_SECTION_BY_PAGE or st.session_state.get("current_page") == LEGACY_ADMISSION_WORKSPACE_PAGE:
     st.session_state["current_page"] = "Dashboard"
 st.session_state["theme"] = "Light Mode"
 
@@ -96,15 +106,20 @@ with st.sidebar:
 
     # Define Navigation Options based on Centralized RBAC
     if current_user["role"] == "ADMISSION_OFFICER":
+        from services.admission_service import get_active_admissions
+        active_admission_count = len(get_active_admissions())
         nav_options = [
-            "Admission Workspace"
+            ADMISSION_REGISTER_PAGE,
+            ADMISSION_ROSTER_PAGE,
+            ADMISSION_MATRIX_PAGE,
         ]
-        # Force navigation state to permitted workspace
-        if st.session_state["current_page"] != "Admission Workspace":
-            st.session_state["current_page"] = "Admission Workspace"
+        nav_display_labels = {
+            ADMISSION_REGISTER_PAGE: t("adm_tab_register"),
+            ADMISSION_ROSTER_PAGE: t("adm_tab_roster", count=active_admission_count),
+            ADMISSION_MATRIX_PAGE: t("adm_tab_matrix"),
+        }
     else:
         # ADMIN has full executive, analytics, forecasting, optimization, and auditing access
-        # (Admission Workspace is restricted to Admission Officers for patient intake)
         nav_options = [
             "Dashboard",
             "AI Insights & Agent",
@@ -117,27 +132,29 @@ with st.sidebar:
             "Historical Data & Records",
             "Settings"
         ]
-
-    nav_label_keys = {
-        "Dashboard": "nav_dashboard",
-        "Admission Workspace": "nav_admission_workspace",
-        "AI Insights & Agent": "nav_ai_insights",
-        "Resource Management": "nav_resource_mgmt",
-        "Demand Forecasting": "nav_demand_forecast",
-        "Optimization": "nav_optimization",
-        "What-if Simulator": "nav_simulator",
-        "Decision Log": "nav_decision_log",
-        "Inventory Forecasting": "nav_inventory",
-        "Historical Data & Records": "nav_historical",
-        "Settings": "nav_settings",
-    }
+        nav_label_keys = {
+            "Dashboard": "nav_dashboard",
+            "AI Insights & Agent": "nav_ai_insights",
+            "Resource Management": "nav_resource_mgmt",
+            "Demand Forecasting": "nav_demand_forecast",
+            "Optimization": "nav_optimization",
+            "What-if Simulator": "nav_simulator",
+            "Decision Log": "nav_decision_log",
+            "Inventory Forecasting": "nav_inventory",
+            "Historical Data & Records": "nav_historical",
+            "Settings": "nav_settings",
+        }
+        nav_display_labels = {
+            option: t(nav_label_keys.get(option, option))
+            for option in nav_options
+        }
 
     st.html(f'<div class="sidebar-nav-section">{escape_html(t("workspace_modules"))}</div>')
 
     with st.container(key="sidebar_nav_menu"):
         for idx, opt in enumerate(nav_options):
             is_active = (opt == st.session_state["current_page"])
-            display_label = t(nav_label_keys.get(opt, opt))
+            display_label = nav_display_labels[opt]
             if st.button(
                 display_label,
                 key=f"nav_btn_{idx}",
@@ -164,14 +181,16 @@ with st.sidebar:
 # --- Main View Router with Defense-in-Depth Permission Verification ---
 active_view = st.session_state["current_page"]
 
-if active_view == "Admission Workspace":
+if active_view in ADMISSION_SECTION_BY_PAGE:
     if current_user.get("role") != "ADMISSION_OFFICER":
         st.warning(t("admission_restricted_notice"))
         st.session_state["current_page"] = "Dashboard"
         st.rerun()
     else:
         from ui.views.admission_workspace import show_admission_workspace
-        show_admission_workspace()
+        show_admission_workspace(
+            section=ADMISSION_SECTION_BY_PAGE[active_view]
+        )
 elif active_view == "Dashboard":
     if not has_permission(current_user, "analytics.view"):
         st.error(t("access_denied_dashboard"))
