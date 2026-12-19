@@ -16,8 +16,13 @@ from services.surge_service import (
 def render_surge_book(compact=True, user=None):
     book = get_surge_book(event_limit=5 if compact else 30)
     state = book["current"]
-    title = "🚨 Operational Surge Book"
-    st.markdown(f"### {title}")
+    st.html("""
+    <div class="panel-header" style="margin-bottom: 0.35rem;">
+        <div class="panel-title" style="font-size: 0.90rem; white-space: nowrap;">
+            <span style="color:#EF4444;">🚨</span> Operational Surge Book
+        </div>
+    </div>
+    """)
 
     if state["is_active"]:
         st.warning(
@@ -53,14 +58,21 @@ def render_surge_book(compact=True, user=None):
         _render_controls(state, user)
 
     if book["events"]:
-        st.markdown("#### Recent Surge Events")
-        rows = [{
-            "Time": event["occurred_at"],
-            "Event": event["event_type"].replace("_", " ").title(),
-            "Affected Departments": ", ".join(event["affected_departments"]),
-            "Responsible User": event["actor_username"],
-            "Details": event["reason"],
-        } for event in book["events"]]
+        st.html("<div style='font-size:0.82rem; font-weight:700; color:#0F172A; margin:0.5rem 0 0.3rem 0;'>Recent Surge Events</div>")
+        if compact:
+            rows = [{
+                "Event": event["event_type"].replace("_", " ").title(),
+                "Units": ", ".join(event["affected_departments"]) or "—",
+                "By": event["actor_username"],
+            } for event in book["events"]]
+        else:
+            rows = [{
+                "Time": event["occurred_at"],
+                "Event": event["event_type"].replace("_", " ").title(),
+                "Affected Departments": ", ".join(event["affected_departments"]),
+                "Responsible User": event["actor_username"],
+                "Details": event["reason"],
+            } for event in book["events"]]
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     elif not compact:
         st.info("No operational surge events have been recorded.")

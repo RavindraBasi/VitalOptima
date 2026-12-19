@@ -132,8 +132,8 @@ def get_custom_css(theme="Light Mode"):
 
     /* Proper compact padding matching command center screenshots */
     .block-container {
-        padding-top: 1.0rem !important;
-        padding-bottom: 1.25rem !important;
+        padding-top: 2.35rem !important;
+        padding-bottom: 4.5rem !important;
         padding-left: 1.5rem !important;
         padding-right: 1.5rem !important;
         max-width: 100% !important;
@@ -1118,17 +1118,28 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
-    /* Unified Container Panels matching Dashboard Grid */
-    div[class*="st-key-panel_"] > div {
+    /* Tightly adjacent container panels with dynamic responsive sizing */
+    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
         background: VAR_PANEL_BG !important;
         border-radius: 12px !important;
-        padding: 0.75rem 0.95rem !important;
+        padding: 0.85rem 1.0rem !important;
         border: 1px solid VAR_BORDER_COLOR !important;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.02) !important;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04) !important;
         box-sizing: border-box !important;
+        margin-bottom: 0 !important;
+        width: 100% !important;
     }
-    div[class*="st-key-panel_"] {
-        margin-bottom: 0.65rem !important;
+    [data-testid="stColumn"] [data-testid="stVerticalBlock"] {
+        gap: 0.5rem !important;
+    }
+    [data-testid="stHorizontalBlock"] {
+        gap: 0.5rem !important;
+    }
+    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) > div {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 0 !important;
     }
 
     /* Responsive Design System across Desktop, Laptop, Tablet, Mobile */
@@ -1142,6 +1153,16 @@ def get_custom_css(theme="Light Mode"):
         }
         .kpi-mockup-num {
             font-size: 1.35rem !important;
+        }
+    }
+
+    @media (max-width: 1100px) {
+        [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 100% !important;
+            min-width: 100% !important;
         }
     }
 
@@ -1236,21 +1257,17 @@ def get_custom_css(theme="Light Mode"):
     /* =========================================================================
        Dashboard Component Panels & Interactive Action Cards
        ========================================================================= */
-    div[class*="st-key-panel_active_alerts"] > div,
-    div[class*="st-key-panel_ai_recommendation"] > div,
-    div[class*="st-key-panel_whatif_simulator"] > div {
-        background: #FFFFFF !important;
-        border-radius: 12px !important;
-        padding: 0.75rem 0.95rem !important;
-        border: 1px solid #E2E8F0 !important;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.02) !important;
-        gap: 0.3rem !important;
-    }
-
     div[class*="st-key-panel_active_alerts"],
     div[class*="st-key-panel_ai_recommendation"],
     div[class*="st-key-panel_whatif_simulator"] {
-        margin-bottom: 0.55rem !important;
+        margin-bottom: 0 !important;
+    }
+
+    div[class*="st-key-qa_"] button {
+        font-size: 0.78rem !important;
+        padding: 0.42rem 0.5rem !important;
+        white-space: nowrap !important;
+        min-height: 36px !important;
     }
 
     div[class*="st-key-btn_view_all_alerts_link"] button,

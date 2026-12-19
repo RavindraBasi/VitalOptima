@@ -462,7 +462,7 @@ def _render_compact_bed_board(beds):
         </div>
     """)
 
-    st.divider()
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
     # Show a limited number of beds in the dashboard.
     preview_limit = 18
@@ -647,7 +647,7 @@ def _render_full_bed_board(
         f"{occupancy_rate}%"
     )
 
-    st.divider()
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
     # Complete hospital bed visualization
     st.markdown("#### Individual Bed Status")
@@ -670,7 +670,7 @@ def _render_full_bed_board(
         freeing_bed_ids=full_freeing_ids
     )
 
-    st.divider()
+    st.html("<hr style='margin: 0.45rem 0 0.65rem 0; border: none; border-top: 1px solid #E2E8F0;' />")
 
     _render_bed_legend()
 

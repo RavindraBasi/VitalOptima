@@ -149,10 +149,10 @@ def render_interactive_active_alerts():
     t_bed = (now - timedelta(hours=3, minutes=10)).strftime("%H:%M")
 
     with st.container(border=True, key="panel_active_alerts"):
-        hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
 
         with hdr2:
             if st.button("View all →", key="btn_view_all_alerts_link", type="tertiary"):
@@ -207,13 +207,13 @@ def render_interactive_active_alerts():
 
 def render_interactive_ai_recommendation():
     with st.container(border=True, key="panel_ai_recommendation"):
-        hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
 
         with hdr2:
-            if st.button("View details →", key="btn_view_rec_details_link", type="tertiary"):
+            if st.button("Details →", key="btn_view_rec_details_link", type="tertiary"):
                 show_recommendation_details_dialog()
 
         rec_status = st.session_state.get("rec_decision_status")
@@ -312,13 +312,13 @@ def render_interactive_ai_recommendation():
 
 def render_interactive_whatif_simulator_card():
     with st.container(border=True, key="panel_whatif_simulator"):
-        hdr1, hdr2 = st.columns([2.5, 1.5], gap="small")
+        hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
 
         with hdr2:
-            if st.button("Run Simulation →", key="btn_run_sim_trigger_link", type="tertiary"):
+            if st.button("Simulate →", key="btn_run_sim_trigger_link", type="tertiary"):
                 st.session_state["current_page"] = "What-if Simulator"
                 st.rerun()
 
@@ -428,7 +428,7 @@ def render_quick_actions():
         qa1, qa2 = st.columns(2)
 
         with qa1:
-            if st.button("📈 Run Forecast", width="stretch", key="qa_run_forecast"):
+            if st.button("📈 Forecast", width="stretch", key="qa_run_forecast"):
                 st.session_state["current_page"] = "Demand Forecasting"
                 st.rerun()
 
@@ -441,7 +441,7 @@ def render_quick_actions():
                 st.session_state["current_page"] = "Optimization"
                 st.rerun()
 
-            if st.button("📋 Decision Log", width="stretch", key="qa_decision_log"):
+            if st.button("📋 Decisions", width="stretch", key="qa_decision_log"):
                 st.session_state["current_page"] = "Decision Log"
                 st.rerun()
 
@@ -500,25 +500,22 @@ def show_dashboard():
     # 3. Live KPI Cards
     render_live_dashboard_kpis()
 
-    # 4. Main Dashboard Layout
+    # 4. Main Dashboard Grid (tight adjacent columns)
     col_main_left, col_main_right = st.columns(
-        [6.7, 3.3],
-        gap="medium"
+        [6.4, 3.6],
+        gap="small"
     )
 
-    # LEFT COLUMN:
-    # Predicted vs Actual -> Optimization -> Recent Forecasts -> Live Bed Management
     with col_main_left:
-
         # Chart 1: Predicted vs Actual Arrivals
         with st.container(border=True, key="panel_arrivals_chart"):
             st.html("""
-            <div class="panel-header" style="margin-bottom: 0.15rem;">
+            <div class="panel-header" style="display: block; margin-bottom: 0.25rem;">
                 <div class="panel-title" style="font-size: 0.90rem;">
                     <span style="color:#2563EB;">📈</span>
                     Predicted vs Actual Patient Arrivals
                 </div>
-                <div style="font-size: 0.72rem; color: #64748B;">
+                <div style="font-size: 0.72rem; color: #64748B; margin-top: 0.1rem;">
                     Hourly emergency arrival volume with 95% forecast confidence interval
                 </div>
             </div>
@@ -535,20 +532,18 @@ def show_dashboard():
         # Panel 2: Before vs After Optimization
         with st.container(border=True, key="panel_opt_comparison"):
             st.html("""
-            <div class="panel-header" style="margin-bottom: 0.35rem;">
-                <div>
-                    <div class="panel-title" style="font-size: 0.90rem;">
-                        <span style="color:#2563EB;">🔄</span>
-                        Before vs After Optimization
-                    </div>
-                    <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B;">
-                        Comparative allocation efficiency and resource impact
-                    </div>
+            <div class="panel-header" style="display: block; margin-bottom: 0.35rem;">
+                <div class="panel-title" style="font-size: 0.90rem;">
+                    <span style="color:#2563EB;">🔄</span>
+                    Before vs After Optimization
+                </div>
+                <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B; margin-top: 0.1rem;">
+                    Comparative allocation efficiency and resource impact
                 </div>
             </div>
             """)
 
-            opt_c1, opt_c2 = st.columns([1.18, 1.0])
+            opt_c1, opt_c2 = st.columns([1.15, 1.0], gap="small")
 
             with opt_c1:
                 st.html(render_before_after_cards())
@@ -564,20 +559,14 @@ def show_dashboard():
                     config={"displayModeBar": False}
                 )
 
-        # Panel 3: Recent Forecasts (now in the left column)
-        st.html(render_recent_forecasts_table())
-
-        # Panel 4: Live Bed Management (directly below Recent Forecasts)
+        # Panel 3: Live Bed Management (directly under Before vs After Optimization)
         with st.container(border=True, key="panel_live_bed_board"):
             render_bed_board(
                 compact=True,
                 show_expand=True
             )
 
-    # RIGHT COLUMN:
-    # Active Alerts -> AI Recommendation -> What-if Simulator -> Quick Actions
     with col_main_right:
-
         # Card 1: Active Alerts
         render_interactive_active_alerts()
 
@@ -587,9 +576,13 @@ def show_dashboard():
         # Card 3: What-if Simulator
         render_interactive_whatif_simulator_card()
 
-        # Card 4: Quick Actions (aligned horizontally with Live Bed Management)
+        # Card 4: Quick Actions
         render_quick_actions()
 
+        # Card 5: Recent Forecasts
+        st.html(render_recent_forecasts_table())
+
+        # Card 6: Operational Surge Book
         with st.container(border=True, key="panel_operational_surge_book"):
             render_surge_book(compact=True, user=user)
 

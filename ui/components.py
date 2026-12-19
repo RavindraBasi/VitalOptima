@@ -97,36 +97,36 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_shift_name = escape_html(shift["name"])
 
     st.markdown(f"""
-    <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
-        <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
-                <span>🏥</span> {safe_hospital} <span style="font-size: 0.72rem; color: #94A3B8;">▼</span>
+    <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.5rem 0.9rem; margin-bottom: 0.75rem; width: 100%; box-sizing: border-box; gap: 0.55rem; overflow: hidden;">
+        <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
+            <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.6rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
+                <span>🏥</span> {safe_hospital} <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
             </div>
-            <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: {text_sec}; font-weight: 500;">
+            <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: {text_sec}; font-weight: 500; white-space: nowrap; flex-shrink: 0;">
                 <span>🕒</span>
                 <b style="color: {text_pri};">{safe_time}</b>
-                <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.4rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
+                <span style="background: rgba(30, 96, 242, 0.1); color: #1E60F2; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.32rem; border-radius: 5px; border: 1px solid rgba(30, 96, 242, 0.25);">
                     {safe_tz}
                 </span>
-                <span style="font-size: 0.74rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                <span style="font-size: 0.72rem; color: {text_sec}; border-left: 1px solid {border_col}; padding-left: 0.4rem; display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap;">
                     <span>{safe_shift_icon}</span> <b>{safe_shift_name}</b>
                 </span>
             </div>
         </div>
-        <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.3rem 0.75rem; color: {text_sec}; font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; width: 240px;">
-                <span>🔍</span> Search resources, patients...
+        <div style="display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0;">
+            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.25rem 0.55rem; color: {text_sec}; font-size: 0.74rem; display: flex; align-items: center; gap: 0.32rem; width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                <span>🔍</span> Search...
             </div>
-            <div style="position: relative; cursor: pointer; display: flex; align-items: center;">
-                <span style="font-size: 1.1rem;">🔔</span>
+            <div style="position: relative; cursor: pointer; display: flex; align-items: center; flex-shrink: 0;">
+                <span style="font-size: 1.0rem;">🔔</span>
                 <span style="position: absolute; top: -4px; right: -6px; background: #EF4444; color: white; border-radius: 50%; width: 14px; height: 14px; font-size: 9px; display: flex; align-items: center; justify-content: center; font-weight: 700;">1</span>
             </div>
-            <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
-                <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
-                <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+            <div style="display: flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 0.76rem; color: {text_pri}; white-space: nowrap;">
+                <div style="background: #6366F1; color: white; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.70rem; flex-shrink: 0;">{safe_initials}</div>
+                <span style="max-width: 150px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span> <span style="font-size: 0.65rem; color: #94A3B8;">▼</span>
             </div>
-            <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.72rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.3rem;">
-                <span style="color: #10B981; font-size: 0.7rem;">●</span> LIVE SYSTEM
+            <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
+                <span style="color: #10B981; font-size: 0.66rem;">●</span> LIVE SYSTEM
             </div>
         </div>
     </div>
@@ -629,49 +629,44 @@ def render_recent_forecasts_table():
     telemetry_time = (now - timedelta(minutes=now.minute % 15)).strftime("%b %d, %H:%M")
 
     return f"""
-    <div class="dashboard-panel" style="margin-top:0;">
-        <div class="panel-header" style="margin-bottom:0.4rem;">
-            <div class="panel-title"><span style="color:#2563EB;">📈</span> Recent Forecasts</div>
-            <span style="font-size:0.7rem; color:#64748B;">Telemetry sync: <b style="color:#0F172A;">{telemetry_time} IST</b></span>
+    <div class="dashboard-panel" style="margin-top:0; margin-bottom:0.75rem; overflow-x:auto;">
+        <div class="panel-header" style="margin-bottom:0.4rem; flex-wrap:wrap; gap:0.25rem;">
+            <div class="panel-title" style="font-size:0.88rem;"><span style="color:#2563EB;">📈</span> Recent Forecasts</div>
+            <span style="font-size:0.68rem; color:#64748B;">Sync: <b style="color:#0F172A;">{telemetry_time} IST</b></span>
         </div>
-        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+        <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.74rem;">
             <thead>
                 <tr style="border-bottom:1px solid #E2E8F0; color:#64748B; text-align:left;">
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Target</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Model</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Next 24h (±)</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Confidence</th>
-                    <th style="padding:0.4rem 0.5rem; font-weight:600;">Last Telemetry</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:34%;">Target</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:28%;">Model</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:22%;">Next 24h</th>
+                    <th style="padding:0.35rem 0.3rem; font-weight:600; width:16%; text-align:right;">Conf.</th>
                 </tr>
             </thead>
             <tbody>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest (365d)</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">187 (±12)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">89%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">187 (±12)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">89%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Random Forest</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">48 (±4)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">86%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">48 (±4)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">86%</span></td>
                 </tr>
                 <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Gradient Boost</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">4 (±1)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">91%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Gradient Boost</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">4 (±1)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">91%</span></td>
                 </tr>
                 <tr>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">Multi-Regression</td>
-                    <td style="padding:0.45rem 0.5rem; font-weight:700; color:#0F172A;">12 (±2)</td>
-                    <td style="padding:0.45rem 0.5rem;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.15rem 0.5rem; border-radius:12px; font-size:0.72rem;">94%</span></td>
-                    <td style="padding:0.45rem 0.5rem; color:#64748B;">{telemetry_time}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Multi-Reg.</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">12 (±2)</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">94%</span></td>
                 </tr>
             </tbody>
         </table>
@@ -946,12 +941,12 @@ def render_footer():
     ist_time = get_system_timestamp()
 
     st.html(f"""
-    <div class="dashboard-footer">
+    <div class="dashboard-footer" style="padding-right: 4.5rem;">
         <div class="footer-brand">
             <span style="color:#10B981; font-size:1.1rem;">🌱</span>
             <b>VitalOptima</b> <span style="color:#94A3B8;">| AI-powered hospital resource optimization and decision support</span>
         </div>
-        <div>
+        <div style="white-space: nowrap;">
             <span class="footer-dot"></span> Last updated: {ist_time} (IST)
         </div>
     </div>
