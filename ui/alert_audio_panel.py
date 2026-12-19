@@ -56,7 +56,11 @@ def render_audio_bridge(
         a for a in (st.session_state.get("_vo_test_alerts") or [])
         if not a.get("is_dismissed") and not a.get("is_resolved")
     ]
-    combined_alerts = session_test_alerts + list(active_alerts or [])
+    session_demo_alerts = [
+        a for a in (st.session_state.get("_vo_demo_alerts") or [])
+        if not a.get("is_dismissed") and not a.get("is_resolved")
+    ]
+    combined_alerts = session_demo_alerts + session_test_alerts + list(active_alerts or [])
 
     new_alerts, updated_seen = detect_new_audio_alerts(
         active_alerts=combined_alerts,
@@ -161,7 +165,7 @@ def render_audio_bridge(
                         var tgt = ev && ev.target ? ev.target : null;
                         if (!tgt || typeof tgt.closest !== "function") return;
                         var replayBtn = tgt.closest("div[class*='st-key-btn_replay_active_strip'] button");
-                        var enableBtn = tgt.closest("div[class*='st-key-btn_enable_audio_strip'] button");
+                        var enableBtn = tgt.closest("div[class*='st-key-btn_enable_audio_strip'] button, div[class*='st-key-btn_demo_enable_voice'] button, div[class*='st-key-btn_demo_apply_scenario'] button");
                         var activeCtrl = targetWin.__voAudioCtrl;
                         if (!activeCtrl) return;
                         if (enableBtn || replayBtn) {{
@@ -378,10 +382,14 @@ def render_post_view_audio_bridge() -> None:
         cur_user = st.session_state.get("current_user") or {}
         role = cur_user.get("role", "ADMIN")
         alerts = AlertManager().get_active_alerts(user_role=role)
+        demo_alerts = [
+            a for a in (st.session_state.get("_vo_demo_alerts") or [])
+            if not a.get("is_dismissed") and not a.get("is_resolved")
+        ]
         seen = st.session_state.get("_audio_seen_alert_ids") or set()
         has_unseen = any(
             str(a.get("alert_id", "")) and str(a.get("alert_id", "")) not in seen
-            for a in (alerts or [])
+            for a in (demo_alerts + list(alerts or []))
         )
         if has_unseen or st.session_state.get("_audio_pending_action"):
             render_audio_bridge(alerts)
