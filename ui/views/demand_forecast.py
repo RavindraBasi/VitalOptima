@@ -11,6 +11,7 @@ import numpy as np
 import plotly.graph_objects as go
 
 from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.views.r2_validation_panel import render_r2_validation_panel
 from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR
 from models.forecaster import DemandForecaster
 
@@ -34,6 +35,20 @@ def show_demand_forecast():
     </div>
     """, unsafe_allow_html=True)
 
+    tab_ops, tab_r2 = st.tabs([
+        "📈 Operational Demand Forecast",
+        "🔬 R2 Public Dataset Validation & 90% PI Report",
+    ])
+    with tab_ops:
+        _render_operational_forecast()
+
+    with tab_r2:
+        render_r2_validation_panel()
+
+    render_footer()
+
+
+def _render_operational_forecast():
     fc = get_forecaster_instance()
 
     # Load recent census data
@@ -369,5 +384,3 @@ def show_demand_forecast():
     benchmarks = fc.get_benchmark_metrics()
     if not benchmarks.empty:
         st.dataframe(benchmarks, width="stretch", hide_index=True)
-
-    render_footer()

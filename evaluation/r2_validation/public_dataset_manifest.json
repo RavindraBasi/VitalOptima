@@ -1,0 +1,19 @@
+{
+  "name": "NHS Emergency Department Daily Reattendances (HPDM097)",
+  "source": "University of Exeter \u2014 Health Data Science & Operational Research (Prof. Thomas Monks)",
+  "repository": "https://github.com/health-data-science-OR/hpdm097-datasets",
+  "download_url": "https://raw.githubusercontent.com/health-data-science-OR/hpdm097-datasets/master/ed_reattends_day.csv",
+  "target_column": "ed_reattends_day",
+  "description": "Daily count of Emergency Department patient reattendances (within 7 days), UK NHS educational benchmark time series.",
+  "granularity": "Daily",
+  "unit": "ED reattendances/day",
+  "file": "ed_reattends_day.csv",
+  "sha256": "6ce9f240fdd7de6628aa2e186050215d5b6855409aa9f7e8183deed9233a2f10",
+  "rows_raw": 1550,
+  "rows_prepared": 1522,
+  "warmup_rows_dropped": 28,
+  "date_min": "2014-05-01",
+  "date_max": "2018-06-30",
+  "mean_daily": 205.2,
+  "std_daily": 28.54
+}

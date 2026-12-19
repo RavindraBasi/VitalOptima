@@ -1,0 +1,80 @@
+{
+  "status": "OPTIMAL",
+  "is_optimal": true,
+  "solve_time_ms": 4954.7,
+  "total_nurses": 82,
+  "staff_counts": {
+    "ICU": 30,
+    "Emergency": 24,
+    "General Ward": 28
+  },
+  "audit": {
+    "rule_checks": [
+      {
+        "rule": "Max 1 shift per nurse per day",
+        "category": "Safety",
+        "limit": "<= 1 shift/day",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Minimum 11h rest between consecutive shifts",
+        "category": "Safety / Labor",
+        "limit": ">= 11h rest",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Maximum 40 working hours per week",
+        "category": "Labor",
+        "limit": "<= 40h / 7 days",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Minimum 2 days off per 7-day week",
+        "category": "Labor",
+        "limit": ">= 2 days off",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Maximum 3 consecutive night shifts",
+        "category": "Fatigue Safety",
+        "limit": "<= 3 nights",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Skill & department certification match",
+        "category": "Clinical Governance",
+        "limit": "100% certified",
+        "violations": 0,
+        "status": "PASS"
+      },
+      {
+        "rule": "Nurse-to-patient acuity ratio (ICU 1:1, ED 1:3, GW 1:5)",
+        "category": "Acuity Ratio",
+        "limit": "63/63 slots",
+        "violations": 0,
+        "status": "PASS"
+      }
+    ],
+    "labor_rule_violations": 0,
+    "ratio_shortfall_slots": 0,
+    "total_violations": 0,
+    "zero_violations": true,
+    "violation_details": [],
+    "total_slots": 63,
+    "slots_compliant": 63,
+    "slot_compliance_pct": 100.0,
+    "total_required_nurse_shifts": 374,
+    "total_filled_nurse_shifts": 374,
+    "total_nurse_shortfall": 0,
+    "nurse_shift_coverage_pct": 100.0,
+    "estimated_uncovered_patient_shifts": 0.0,
+    "avg_weekly_hours": 36.9,
+    "max_weekly_hours": 40,
+    "utilization_pct": 92.2
+  }
+}
