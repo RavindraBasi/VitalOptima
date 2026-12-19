@@ -138,7 +138,11 @@ def get_bed_board_data():
                    patient_id,
                    patient_name,
                    admission_id,
-                   admitted_at
+                   admitted_at,
+                   data_source,
+                   fhir_encounter_id,
+                   fhir_sync_status,
+                   fhir_last_synced_at
             FROM patient_admissions
             WHERE status = 'Admitted'
               AND bed_number IS NOT NULL
@@ -319,6 +323,22 @@ def get_bed_board_data():
                     ),
                     "admitted_at": (
                         admission.get("admitted_at")
+                        if admission else None
+                    ),
+                    "data_source": (
+                        admission.get("data_source") or "LOCAL"
+                        if admission else "LOCAL"
+                    ),
+                    "fhir_encounter_id": (
+                        admission.get("fhir_encounter_id")
+                        if admission else None
+                    ),
+                    "fhir_sync_status": (
+                        admission.get("fhir_sync_status") or "PENDING"
+                        if admission else None
+                    ),
+                    "fhir_last_synced_at": (
+                        admission.get("fhir_last_synced_at")
                         if admission else None
                     ),
                     "updated_at": (

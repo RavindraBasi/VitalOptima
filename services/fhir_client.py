@@ -1,0 +1,208 @@
+"""
+VitalOptima HL7 FHIR R4 Client Service
+Reusable HTTP client for communicating with an external HAPI FHIR R4 server.
+Uses httpx for resilient HTTP transport and fhir.resources.R4B for typed validation.
+"""
+from __future__ import annotations
+
+import os
+import time
+from typing import Any, Dict, List, Optional
+
+import httpx
+from fhir.resources.R4B.bundle import Bundle
+from fhir.resources.R4B.capabilitystatement import CapabilityStatement
+from fhir.resources.R4B.encounter import Encounter
+from fhir.resources.R4B.location import Location
+from fhir.resources.R4B.patient import Patient
+
+import config
+
+
+class FhirClientError(Exception):
+    """Base error for FHIR client failures."""
+
+
+class FhirRecoverableError(FhirClientError):
+    """Transient network, timeout, rate-limit, or 5xx server failure suitable for retry."""
+
+
+class FhirPermanentError(FhirClientError):
+    """Permanent validation, schema, or 4xx client/mapping failure that must not retry."""
+
+
+_MODEL_MAP = {
+    "Patient": Patient,
+    "Encounter": Encounter,
+    "Location": Location,
+    "Bundle": Bundle,
+    "CapabilityStatement": CapabilityStatement,
+}
+
+
+def get_fhir_base_url(override_url: Optional[str] = None) -> str:
+    """Resolve the configured HAPI FHIR base URL from override or environment."""
+    raw = override_url or os.getenv("FHIR_BASE_URL") or config.FHIR_BASE_URL
+    return str(raw).strip().rstrip("/")
+
+
+def validate_fhir_resource(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Validate a FHIR resource dict using fhir.resources.R4B models.
+    Returns the normalized JSON-compatible dict on success or raises FhirPermanentError.
+    """
+    if not isinstance(payload, dict):
+        raise FhirPermanentError(f"Expected dict payload for {resource_type}, got {type(payload).__name__}.")
+    model_cls = _MODEL_MAP.get(resource_type)
+    if model_cls is None:
+        raise FhirPermanentError(f"Unsupported FHIR resource type: {resource_type}")
+    try:
+        model = model_cls(**payload)
+        return model.model_dump(mode="json", exclude_none=True)
+    except Exception as exc:
+        raise FhirPermanentError(f"Invalid FHIR {resource_type} resource: {exc}") from exc
+
+
+class FhirClient:
+    """Reusable HL7 FHIR R4 client with typed validation and error classification."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+    ):
+        self.base_url = get_fhir_base_url(base_url)
+        self.timeout_seconds = float(
+            timeout_seconds if timeout_seconds is not None else os.getenv("FHIR_TIMEOUT_SECONDS", config.FHIR_TIMEOUT_SECONDS)
+        )
+        self._transport = transport
+        self._headers = {
+            "Accept": "application/fhir+json, application/json",
+            "Content-Type": "application/fhir+json",
+        }
+        bearer = os.getenv("FHIR_AUTH_TOKEN", "").strip()
+        if bearer:
+            self._headers["Authorization"] = f"Bearer {bearer}"
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        try:
+            with httpx.Client(timeout=self.timeout_seconds, transport=self._transport) as client:
+                resp = client.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    headers=self._headers,
+                )
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            raise FhirRecoverableError(f"FHIR server unreachable or timed out ({type(exc).__name__}): {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise FhirRecoverableError(f"FHIR HTTP transport error: {exc}") from exc
+
+        if resp.status_code in (408, 429) or resp.status_code >= 500:
+            raise FhirRecoverableError(f"FHIR server returned transient HTTP {resp.status_code}: {resp.text[:300]}")
+        if resp.status_code >= 400:
+            raise FhirPermanentError(f"FHIR server rejected {method} {path} with HTTP {resp.status_code}: {resp.text[:300]}")
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise FhirPermanentError(f"Invalid JSON returned by FHIR server for {method} {path}: {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise FhirPermanentError(f"Unexpected non-object FHIR response for {method} {path}")
+        if data.get("resourceType") == "OperationOutcome":
+            issues = data.get("issue") or []
+            fatal = [i for i in issues if i.get("severity") in ("fatal", "error")]
+            if fatal:
+                raise FhirPermanentError(f"FHIR OperationOutcome error: {fatal[0].get('diagnostics', fatal[0])}")
+        return data
+
+    def check_connectivity(self) -> Dict[str, Any]:
+        """Verify HAPI FHIR server availability and FHIR R4 CapabilityStatement."""
+        t0 = time.monotonic()
+        try:
+            cap = self._request("GET", "/metadata")
+            latency_ms = round((time.monotonic() - t0) * 1000, 1)
+            if cap.get("resourceType") != "CapabilityStatement":
+                return {
+                    "connected": False,
+                    "base_url": self.base_url,
+                    "fhir_version": None,
+                    "server_name": None,
+                    "latency_ms": latency_ms,
+                    "error": f"Unexpected metadata resourceType: {cap.get('resourceType')}",
+                }
+            fhir_ver = str(cap.get("fhirVersion") or "")
+            software = (cap.get("software") or {}).get("name") or "HAPI FHIR Server"
+            is_r4 = fhir_ver.startswith("4.0")
+            return {
+                "connected": True,
+                "base_url": self.base_url,
+                "fhir_version": fhir_ver or "4.0.1",
+                "r4_compatible": is_r4,
+                "server_name": software,
+                "latency_ms": latency_ms,
+                "error": None if is_r4 else f"Server reports FHIR {fhir_ver}; R4 (4.0.x) preferred.",
+            }
+        except FhirClientError as exc:
+            latency_ms = round((time.monotonic() - t0) * 1000, 1)
+            return {
+                "connected": False,
+                "base_url": self.base_url,
+                "fhir_version": None,
+                "r4_compatible": False,
+                "server_name": None,
+                "latency_ms": latency_ms,
+                "error": str(exc),
+            }
+
+    def create_resource(self, resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Validate and POST a FHIR resource to the server."""
+        validated = validate_fhir_resource(resource_type, payload)
+        created = self._request("POST", f"/{resource_type}", json_body=validated)
+        if created.get("resourceType") != resource_type:
+            raise FhirPermanentError(f"Expected {resource_type} in create response, got {created.get('resourceType')}")
+        return created
+
+    def read_resource(self, resource_type: str, resource_id: str) -> Dict[str, Any]:
+        """GET a single FHIR resource by type and ID."""
+        if not resource_id or not str(resource_id).strip():
+            raise FhirPermanentError(f"Missing {resource_type} resource ID.")
+        res = self._request("GET", f"/{resource_type}/{str(resource_id).strip()}")
+        if res.get("resourceType") != resource_type:
+            raise FhirPermanentError(f"Expected {resource_type}, got {res.get('resourceType')}")
+        return res
+
+    def update_resource(self, resource_type: str, resource_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Validate and PUT an updated FHIR resource."""
+        if not resource_id or not str(resource_id).strip():
+            raise FhirPermanentError(f"Missing {resource_type} ID for update.")
+        body = dict(payload)
+        body["id"] = str(resource_id).strip()
+        validated = validate_fhir_resource(resource_type, body)
+        updated = self._request("PUT", f"/{resource_type}/{body['id']}", json_body=validated)
+        if updated.get("resourceType") != resource_type:
+            raise FhirPermanentError(f"Expected {resource_type} in update response, got {updated.get('resourceType')}")
+        return updated
+
+    def search_resources(self, resource_type: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """Search FHIR resources and extract matching entries from the returned Bundle."""
+        bundle = self._request("GET", f"/{resource_type}", params=params or {})
+        if bundle.get("resourceType") != "Bundle":
+            raise FhirPermanentError(f"Expected Bundle from search, got {bundle.get('resourceType')}")
+        entries = bundle.get("entry") or []
+        results: List[Dict[str, Any]] = []
+        for entry in entries:
+            res = entry.get("resource") if isinstance(entry, dict) else None
+            if isinstance(res, dict) and res.get("resourceType") == resource_type:
+                results.append(res)
+        return results

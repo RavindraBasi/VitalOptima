@@ -63,10 +63,11 @@ def show_settings_view():
 
     st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
 
-    tab_users, tab_add, tab_audit = st.tabs([
+    tab_users, tab_add, tab_audit, tab_fhir = st.tabs([
         f"👥 Existing System Accessors ({len(users_list)})",
         "➕ Provision New Accessor Account",
-        "📜 Security & RBAC Audit Trail"
+        "📜 Security & RBAC Audit Trail",
+        "🏥 HL7 FHIR Exchange & Sync Queue"
     ])
 
     # =========================================================================
@@ -409,5 +410,96 @@ def show_settings_view():
                 })
             df_logs = pd.DataFrame(log_rows)
             st.dataframe(df_logs, width="stretch", hide_index=True)
+
+    # =========================================================================
+    # TAB 4: HL7 FHIR R4 EXCHANGE & SYNC QUEUE
+    # =========================================================================
+    with tab_fhir:
+        from services.fhir_client import FhirClient
+        from services.fhir_sync_service import (
+            get_fhir_mappings,
+            get_fhir_sync_queue,
+            manual_retry_fhir_event,
+            process_fhir_sync_queue,
+            sync_incoming_encounters,
+        )
+
+        st.markdown("""
+        <div style="margin-bottom: 0.75rem;">
+            <h4 style="margin: 0; color: #0F172A; font-weight: 700; font-size: 1.15rem;">HL7 FHIR R4 Server Connectivity & Sync Queue</h4>
+            <p style="margin: 0; font-size: 0.8rem; color: #64748B;">
+                Bidirectional Patient, Encounter, and Location synchronization with HAPI FHIR R4 (3 automatic retries + manual recovery).
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        fc1, fc2 = st.columns([2.5, 1.5])
+        with fc1:
+            conn_status = FhirClient().check_connectivity()
+            if conn_status.get("connected"):
+                st.success(
+                    f"🟢 Connected to {conn_status.get('server_name')} "
+                    f"(FHIR {conn_status.get('fhir_version')} • {conn_status.get('latency_ms')} ms) "
+                    f"at `{conn_status.get('base_url')}`"
+                )
+            else:
+                st.warning(
+                    f"🟠 HAPI FHIR unavailable at `{conn_status.get('base_url')}` — "
+                    f"local VitalOptima operations continue normally. ({conn_status.get('error')})"
+                )
+        with fc2:
+            if st.button("🔄 Sync FHIR Now", key="settings_fhir_sync_now", type="primary", width="stretch"):
+                in_res = sync_incoming_encounters(actor_user=user)
+                out_res = process_fhir_sync_queue(ignore_backoff=True)
+                st.info(
+                    f"Inbound: {in_res.get('imported', 0)} admitted, {in_res.get('discharged', 0)} discharged | "
+                    f"Outbound: {out_res.get('synced', 0)} synced, {out_res.get('retrying', 0)} retrying, {out_res.get('failed', 0)} failed"
+                )
+                if in_res.get("errors"):
+                    st.error(" | ".join(in_res["errors"]))
+                st.rerun()
+
+        queue_rows = get_fhir_sync_queue(limit=50)
+        if queue_rows:
+            st.markdown("##### Synchronization Queue & Retry Status")
+            st.dataframe(pd.DataFrame([{
+                "Queue ID": q["queue_id"],
+                "Local ID": q["local_record_id"],
+                "FHIR ID": q.get("fhir_resource_id") or "—",
+                "Direction": q["sync_direction"],
+                "Op": q["operation_type"],
+                "Status": "SYNC FAILED" if q["status"] == "FAILED" else ("SYNC PENDING" if q["status"] in ("PENDING", "RETRYING") else "SYNCED"),
+                "Attempts": f"{q['attempt_count']}/{q['max_retries'] + 1}",
+                "Next Retry": q.get("next_retry_at") or "—",
+                "Last Error": q.get("last_error") or "—",
+            } for q in queue_rows]), width="stretch", hide_index=True)
+
+            failed_items = [q for q in queue_rows if q["status"] in ("FAILED", "RETRYING")]
+            if failed_items:
+                sel_retry = st.selectbox(
+                    "Select Failed/Retrying Operation for Manual Retry",
+                    [f"{q['queue_id']} ({q['local_record_id']} — {q['status']})" for q in failed_items],
+                    key="fhir_manual_retry_select",
+                )
+                if st.button("🔁 Retry Selected Operation", key="fhir_manual_retry_btn"):
+                    target_qid = sel_retry.split(" ", 1)[0]
+                    r_res = manual_retry_fhir_event(target_qid, actor_user=user)
+                    st.success(f"Retry executed: {r_res}")
+                    st.rerun()
+        else:
+            st.info("No FHIR synchronization queue entries recorded yet.")
+
+        mappings = get_fhir_mappings(limit=50)
+        if mappings:
+            st.markdown("##### Persisted FHIR Resource Mappings")
+            st.dataframe(pd.DataFrame([{
+                "Resource": m["resource_type"],
+                "FHIR ID": m["fhir_id"],
+                "Local ID": m["local_id"],
+                "Department": m.get("department") or "—",
+                "Origin": m["last_origin"],
+                "Status": m["sync_status"],
+                "Last Synced": m.get("last_synced_at") or "—",
+            } for m in mappings]), width="stretch", hide_index=True)
 
     render_footer()

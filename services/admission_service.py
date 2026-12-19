@@ -337,7 +337,11 @@ def create_patient_admission(
     bed_number: Optional[str] = None,
     clinical_notes: Optional[str] = None,
     actor_user: Optional[Dict[str, Any]] = None,
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = None,
+    data_source: str = "LOCAL",
+    fhir_encounter_id: Optional[str] = None,
+    fhir_sync_status: str = "PENDING",
+    origin: str = "LOCAL",
 ) -> Dict[str, Any]:
     """
     Transactionally registers a new patient admission, allocates an available bed,
@@ -452,16 +456,20 @@ def create_patient_admission(
             now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
             # 6. Insert Admission Record
+            src_val = (data_source or "LOCAL").strip().upper()
+            sync_val = (fhir_sync_status or "PENDING").strip().upper()
             cursor.execute("""
                 INSERT INTO patient_admissions (
                     admission_id, patient_id, patient_name, age, gender, department,
                     admission_type, status, bed_number, admitted_at, discharged_at,
-                    admitted_by, discharged_by, clinical_notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    admitted_by, discharged_by, clinical_notes, data_source,
+                    fhir_encounter_id, fhir_sync_status, fhir_last_synced_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 admission_id, cleaned_patient_id, cleaned_name, age, gender, cleaned_dept,
                 admission_type, "Admitted", cleaned_bed, now_ts, None,
-                actor_username, None, clinical_notes or "", now_ts
+                actor_username, None, clinical_notes or "", src_val,
+                fhir_encounter_id, sync_val, now_ts if sync_val == "SYNCED" else None, now_ts
             ))
 
             # 7. Update Department Resource Capacities (Authoritative recalculation)
@@ -548,6 +556,30 @@ def create_patient_admission(
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
 
+            # 10. Queue Outbound HL7 FHIR Sync (only for local admissions; prevents FHIR loop)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=fhir_encounter_id,
+                        resource_type="Encounter",
+                        operation_type="CREATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "patient_id": cleaned_patient_id,
+                            "patient_name": cleaned_name,
+                            "gender": gender,
+                            "department": cleaned_dept,
+                            "bed_number": cleaned_bed,
+                            "admission_type": admission_type,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR queue notice: {e_fhir}")
+
             return {
                 "success": True,
                 "admission_id": admission_id,
@@ -556,6 +588,9 @@ def create_patient_admission(
                 "department": cleaned_dept,
                 "bed_number": cleaned_bed,
                 "status": "Admitted",
+                "data_source": src_val,
+                "fhir_encounter_id": fhir_encounter_id,
+                "fhir_sync_status": sync_val,
                 "admitted_at": now_ts,
                 "updated_department_capacity": {
                     "total": tot_cap,
@@ -606,7 +641,8 @@ def create_patient_admission(
 def discharge_patient(
     admission_id: str,
     discharge_notes: Optional[str] = None,
-    actor_user: Optional[Dict[str, Any]] = None
+    actor_user: Optional[Dict[str, Any]] = None,
+    origin: str = "LOCAL",
 ) -> Dict[str, Any]:
     """
     Transactionally discharges a patient, releases their allocated bed,
@@ -740,6 +776,27 @@ def discharge_patient(
                 sync_pending_outbox()
             except Exception as e_outbox:
                 print(f"[AdmissionService] Outbox sync notice: {e_outbox}")
+
+            # Queue Outbound HL7 FHIR Encounter=finished update (skip if originated from FHIR)
+            if origin != "FHIR":
+                try:
+                    from services.fhir_sync_service import enqueue_fhir_sync_operation
+                    enc_id = admission["fhir_encounter_id"] if "fhir_encounter_id" in admission.keys() else None
+                    enqueue_fhir_sync_operation(
+                        local_record_id=admission_id,
+                        fhir_resource_id=enc_id,
+                        resource_type="Encounter",
+                        operation_type="UPDATE",
+                        sync_direction="OUTBOUND",
+                        origin=origin,
+                        payload={
+                            "admission_id": admission_id,
+                            "status": "Discharged",
+                            "discharged_at": now_ts,
+                        },
+                    )
+                except Exception as e_fhir:
+                    print(f"[AdmissionService] FHIR discharge queue notice: {e_fhir}")
 
             return {
                 "success": True,
