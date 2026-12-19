@@ -66,10 +66,10 @@ def _find_or_create_demo_patient(client: FhirClient) -> Tuple[Dict[str, Any], bo
     return created, True
 
 
-def _pick_available_bed() -> Tuple[str, str]:
+def _pick_available_bed(actor_user: Dict[str, Any]) -> Tuple[str, str]:
     preferred_order = ["Medicine", "ICU", "Surgery", "Emergency", "Pediatrics", "Obstetrics"]
     for dept in preferred_order:
-        beds = get_available_beds_for_department(dept)
+        beds = get_available_beds_for_department(dept, actor_user=actor_user)
         if beds:
             return dept, beds[0]
     raise RuntimeError("No available beds found in VitalOptima database for FHIR demo setup.")
@@ -175,7 +175,10 @@ def seed_demo_fhir_resources(
             "location_ref": f"Location/{loc['id']}",
         }
 
-    department, bed_number = _pick_available_bed()
+    officer = authenticate_user("admit_officer", "Admit@Vital2026!")
+    if not officer:
+        raise RuntimeError("Could not authenticate demo admission officer for bed lookup.")
+    department, bed_number = _pick_available_bed(officer)
     loc, loc_created = _find_or_create_demo_location(fhir_client, department, bed_number)
     loc_id = str(loc["id"])
 

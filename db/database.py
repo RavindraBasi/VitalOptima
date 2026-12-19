@@ -3,9 +3,12 @@ VitalOptima Database Access Layer
 Seamless dual-engine: Neon PostgreSQL (primary cloud) with automatic local SQLite fallback.
 Stores administrator decisions, alert logs, scenarios, and audit trails.
 """
+import os
 import sys
 import sqlite3
 import json
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -259,11 +262,24 @@ def init_db():
     ON active_sessions (username, is_revoked);
     """)
 
-    # Ensure default users exist in SQLite ONLY when seed_demo is enabled (never in production)
-    import os
-    app_env = os.getenv("APP_ENV", "development").lower()
-    seed_demo = os.getenv("SEED_DEMO_USERS", "true" if app_env != "production" else "false").lower() == "true"
-    if seed_demo:
+    # --- 1d. Persistent Operation Rate-Limit Tracking (Requirement R4) ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS rate_limit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bucket_key TEXT NOT NULL,
+        action_name TEXT NOT NULL,
+        event_time REAL NOT NULL
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_rate_limit_lookup
+    ON rate_limit_events (action_name, bucket_key, event_time);
+    """)
+
+    # Ensure default users exist in SQLite ONLY when explicitly permitted in non-production
+    from config import should_seed_demo_users
+
+    if should_seed_demo_users():
         for uname, pw, role, fname, dept in [
             ("admin", "Admin@Vital2026!", "ADMIN", "Dr. Rajesh Sharma (Medical Director)", "Hospital Administration"),
             ("admit_officer", "Admit@Vital2026!", "ADMISSION_OFFICER", "Priya Nair (Lead Admission Officer)", "Central Admissions & Triage")
@@ -647,8 +663,70 @@ def init_db():
     conn.close()
 
 
-def log_decision(category, recommendation, decision, modified_details="", administrator="Admin (AD)", rationale=""):
+def _authorize_db_operation(permission: str, actor_user=None):
+    """Validate authenticated caller identity and RBAC permission for operational DB access."""
+    from services.auth_service import (
+        AuthenticationRequiredError,
+        _resolve_verified_caller,
+        get_user_by_username,
+        require_permission,
+    )
+
+    verified = _resolve_verified_caller(actor_user, permission)
+    if not verified.get("session_token"):
+        db_user = get_user_by_username(str(verified.get("username", "")))
+        if not db_user or not db_user.get("is_active"):
+            raise AuthenticationRequiredError(
+                f"Active authenticated user account required to perform '{permission}'."
+            )
+    require_permission(permission, verified)
+    return verified
+
+
+def _validate_db_read_limit(limit, max_limit: int = 500) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > max_limit:
+        raise ValueError(f"Query limit must be an integer between 1 and {max_limit}.")
+    return limit
+
+
+def log_decision(
+    category,
+    recommendation,
+    decision,
+    modified_details="",
+    administrator=None,
+    rationale="",
+    actor_user=None,
+):
     """Logs an administrator decision into Neon PostgreSQL, with fallback to SQLite."""
+    from services.auth_service import log_audit_event, validate_safe_text
+
+    verified = _authorize_db_operation("decisions.manage", actor_user)
+    clean_category = validate_safe_text(category, "Category", required=True, min_len=2, max_len=100)
+    clean_rec = validate_safe_text(
+        recommendation, "Recommendation", required=True, min_len=2, max_len=1000,
+        allow_newlines=True, allow_angle_brackets=True,
+    )
+    clean_dec = validate_safe_text(decision, "Decision", required=True, min_len=2, max_len=50)
+    clean_mod = validate_safe_text(
+        modified_details or "", "Modified Details", required=False, min_len=1, max_len=1000,
+        allow_newlines=True, allow_angle_brackets=True,
+    ) or ""
+    clean_rat = validate_safe_text(
+        rationale or "", "Rationale", required=False, min_len=1, max_len=1000,
+        allow_newlines=True, allow_angle_brackets=True,
+    ) or ""
+    import re
+    for txt_label, txt_val in (("Recommendation", clean_rec), ("Modified Details", clean_mod), ("Rationale", clean_rat)):
+        if re.search(r"<\s*/?\s*script\b|javascript\s*:|on(?:load|error|click|mouse\w+)\s*=", txt_val, re.IGNORECASE):
+            raise ValueError(f"{txt_label} contains unsafe script content.")
+
+    verified_label = f"{verified.get('full_name') or verified['username']} ({verified['username']})"
+    if administrator is not None and str(administrator).strip():
+        clean_admin = validate_safe_text(administrator, "Administrator", required=True, min_len=2, max_len=100)
+    else:
+        clean_admin = verified_label
+
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
 
     # Try PostgreSQL first
@@ -656,13 +734,16 @@ def log_decision(category, recommendation, decision, modified_details="", admini
     if POSTGRES_AVAILABLE:
         try:
             pg_success = log_decision_pg(
-                category=category,
-                recommendation=recommendation,
-                decision=decision,
-                modified_details=modified_details,
-                administrator=administrator,
-                rationale=rationale
+                category=clean_category,
+                recommendation=clean_rec,
+                decision=clean_dec,
+                modified_details=clean_mod,
+                administrator=clean_admin,
+                rationale=clean_rat,
+                actor_user=verified,
             )
+        except PermissionError:
+            raise
         except Exception:
             pg_success = False
 
@@ -673,15 +754,24 @@ def log_decision(category, recommendation, decision, modified_details="", admini
         cursor.execute("""
         INSERT INTO decision_log (timestamp, category, recommendation, decision, modified_details, administrator, rationale)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (now_str, category, recommendation, decision, modified_details, administrator, rationale))
+        """, (now_str, clean_category, clean_rec, clean_dec, clean_mod, clean_admin, clean_rat))
         conn.commit()
         conn.close()
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="decisions.create",
+            target_type="decision",
+            status="SUCCESS",
+            details=f"Recorded {clean_dec} decision under '{clean_category}'",
+        )
     except Exception as e:
         print(f"[SQLite] Failed to write fallback log: {e}")
 
 
-def get_decision_logs():
-    """Retrieves all decision logs, preferring live PostgreSQL."""
+def get_decision_logs(actor_user=None):
+    """Retrieves all decision logs for authorized administrative review ('decisions.manage')."""
+    verified = _authorize_db_operation("decisions.manage", actor_user)
     if POSTGRES_AVAILABLE:
         try:
             df = fetch_table_df("decision_log", limit=500)
@@ -729,8 +819,29 @@ def get_recent_activities():
         return []
 
 
-def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", results_dict=None):
-    """Saves a simulation scenario into PostgreSQL with SQLite fallback."""
+def save_scenario(
+    name,
+    surge_pct,
+    icu_reduction,
+    staff_loss,
+    results_json="",
+    results_dict=None,
+    actor_user=None,
+):
+    """Saves a simulation scenario into PostgreSQL with SQLite fallback ('simulator.view')."""
+    from services.auth_service import log_audit_event, validate_safe_text
+
+    verified = _authorize_db_operation("simulator.view", actor_user)
+    clean_name = validate_safe_text(name, "Scenario Name", required=True, min_len=2, max_len=150)
+    if isinstance(surge_pct, bool) or not isinstance(surge_pct, (int, float)):
+        raise ValueError("Surge percentage must be numeric.")
+    if isinstance(icu_reduction, bool) or not isinstance(icu_reduction, int):
+        raise ValueError("ICU reduction must be an integer.")
+    if isinstance(staff_loss, bool) or not isinstance(staff_loss, (int, float)):
+        raise ValueError("Staff loss must be numeric.")
+    if not isinstance(results_json, str):
+        raise ValueError("Results JSON must be text.")
+
     if not results_json and results_dict is not None:
         results_json = json.dumps(results_dict, default=str)
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
@@ -738,9 +849,26 @@ def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", r
     # Try PostgreSQL first
     if POSTGRES_AVAILABLE:
         try:
-            ok = save_scenario_pg(name, surge_pct, icu_reduction, staff_loss, results_json)
+            ok = save_scenario_pg(
+                clean_name,
+                surge_pct,
+                icu_reduction,
+                staff_loss,
+                results_json,
+                actor_user=verified,
+            )
             if ok:
+                log_audit_event(
+                    actor_username=verified["username"],
+                    actor_role=verified["role"],
+                    action="simulator.save_scenario",
+                    target_type="scenario",
+                    status="SUCCESS",
+                    details=f"Saved simulation scenario '{clean_name}'",
+                )
                 return True
+        except PermissionError:
+            raise
         except Exception as e:
             print(f"[PostgreSQL] Failed to save scenario: {e}")
 
@@ -751,22 +879,34 @@ def save_scenario(name, surge_pct, icu_reduction, staff_loss, results_json="", r
         cursor.execute("""
         INSERT INTO scenarios (timestamp, name, surge_pct, icu_reduction, staff_loss, results_json)
         VALUES (?, ?, ?, ?, ?, ?)
-        """, (now_str, name, float(surge_pct), int(icu_reduction), float(staff_loss), results_json))
+        """, (now_str, clean_name, float(surge_pct), int(icu_reduction), float(staff_loss), results_json))
         conn.commit()
         conn.close()
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="simulator.save_scenario",
+            target_type="scenario",
+            status="SUCCESS",
+            details=f"Saved simulation scenario '{clean_name}'",
+        )
         return True
     except Exception as e:
         print(f"[SQLite] Failed to save scenario: {e}")
         return False
 
 
-def get_scenarios(limit=50):
-    """Retrieves saved scenarios, preferring live PostgreSQL."""
+def get_scenarios(limit=50, actor_user=None):
+    """Retrieves saved scenarios for authorized users ('simulator.view')."""
+    verified = _authorize_db_operation("simulator.view", actor_user)
+    safe_limit = _validate_db_read_limit(limit, max_limit=500)
     if POSTGRES_AVAILABLE:
         try:
-            df = get_scenarios_pg(limit=limit)
+            df = get_scenarios_pg(limit=safe_limit, actor_user=verified)
             if not df.empty:
                 return df.to_dict(orient="records")
+        except PermissionError:
+            raise
         except Exception as e:
             print(f"[PostgreSQL] Failed to fetch scenarios: {e}")
 
@@ -774,7 +914,7 @@ def get_scenarios(limit=50):
     try:
         conn = get_sqlite_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM scenarios ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM scenarios ORDER BY id DESC LIMIT ?", (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -992,32 +1132,241 @@ def sync_pending_outbox():
     return {"status": "Success" if failed == 0 else "Partial", "synced_count": synced, "failed_count": failed}
 
 
-def backup_database(backup_path=None):
-    """Performs an atomic zero-downtime backup of the SQLite database using SQLite Online Backup API."""
+_DB_ADMIN_LOCK = threading.RLock()
+
+
+def _validate_sqlite_backup_file(path: Path) -> None:
+    """Verify a candidate SQLite backup file passes integrity checks before live restore."""
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+        res = conn.execute("PRAGMA integrity_check").fetchone()
+        if not res or str(res[0]).lower() != "ok":
+            raise sqlite3.DatabaseError(f"SQLite integrity check failed: {res[0] if res else 'unknown'}")
+        tbl_count = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"
+        ).fetchone()[0]
+        if int(tbl_count) <= 0:
+            raise sqlite3.DatabaseError("Backup SQLite file contains no database tables.")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def backup_database(backup_path=None, actor_user=None):
+    """Performs an atomic, ADMIN-authorized zero-downtime backup of the SQLite database."""
     from config import DB_DIR
-    target = backup_path or (DB_DIR / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db")
+    from services.auth_service import log_audit_event, require_verified_admin
+
+    verified = require_verified_admin("db.backup", "audit.view", actor_user)
+
+    if backup_path is not None:
+        if not isinstance(backup_path, (str, Path)):
+            raise ValueError("Backup path must be a valid file path.")
+        if isinstance(backup_path, str) and (not backup_path.strip() or "\x00" in backup_path):
+            raise ValueError("Backup path cannot be empty or contain null bytes.")
+        target = Path(backup_path)
+        if target.exists() and target.is_dir():
+            raise ValueError("Backup path must refer to a file, not a directory.")
+    else:
+        target = DB_DIR / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
+
     target.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = get_sqlite_connection()
-    dst_conn = sqlite3.connect(str(target))
-    with dst_conn:
-        src_conn.backup(dst_conn)
-    dst_conn.close()
-    src_conn.close()
+    tmp_target = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+
+    with _DB_ADMIN_LOCK:
+        src_conn = None
+        dst_conn = None
+        try:
+            src_conn = get_sqlite_connection()
+            dst_conn = sqlite3.connect(str(tmp_target))
+            with dst_conn:
+                src_conn.backup(dst_conn)
+            dst_conn.close()
+            dst_conn = None
+            src_conn.close()
+            src_conn = None
+
+            _validate_sqlite_backup_file(tmp_target)
+            os.replace(tmp_target, target)
+        except Exception as exc:
+            if tmp_target.exists():
+                try:
+                    tmp_target.unlink()
+                except Exception:
+                    pass
+            log_audit_event(
+                actor_username=verified["username"],
+                actor_role=verified["role"],
+                action="db.backup",
+                target_id=target.name,
+                target_type="database",
+                status="FAILED",
+                details=f"Database backup failed ({type(exc).__name__})",
+            )
+            raise
+        finally:
+            if dst_conn is not None:
+                try:
+                    dst_conn.close()
+                except Exception:
+                    pass
+            if src_conn is not None:
+                try:
+                    src_conn.close()
+                except Exception:
+                    pass
+
+    log_audit_event(
+        actor_username=verified["username"],
+        actor_role=verified["role"],
+        action="db.backup",
+        target_id=target.name,
+        target_type="database",
+        status="SUCCESS",
+        details=f"Atomic SQLite online backup created ({target.name})",
+    )
     return target
 
 
-def restore_database(backup_path):
-    """Restores SQLite database from a backup file."""
+def restore_database(backup_path, actor_user=None):
+    """Restores the live SQLite database from an integrity-checked backup for a verified ADMIN."""
+    from config import DB_PATH
+    from services.auth_service import log_audit_event, require_verified_admin
+
+    verified = require_verified_admin("db.restore", "users.manage", actor_user)
+
+    if not isinstance(backup_path, (str, Path)):
+        raise ValueError("Backup path must be a valid file path.")
+    if isinstance(backup_path, str) and (not backup_path.strip() or "\x00" in backup_path):
+        raise ValueError("Backup path cannot be empty or contain null bytes.")
+
     p = Path(backup_path)
     if not p.exists():
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="db.restore",
+            target_id=p.name,
+            target_type="database",
+            status="FAILED",
+            details="Restore rejected: backup file not found",
+        )
         raise FileNotFoundError(f"Backup file not found at {backup_path}")
-    from config import DB_PATH
-    src_conn = sqlite3.connect(str(p))
-    dst_conn = sqlite3.connect(str(DB_PATH))
-    with dst_conn:
-        src_conn.backup(dst_conn)
-    dst_conn.close()
-    src_conn.close()
+    if not p.is_file():
+        raise ValueError("Backup path must refer to a regular SQLite database file.")
+
+    # Pre-flight verify backup BEFORE touching the live database
+    try:
+        _validate_sqlite_backup_file(p)
+    except Exception as exc:
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="db.restore",
+            target_id=p.name,
+            target_type="database",
+            status="FAILED",
+            details=f"Restore rejected during pre-flight integrity verification ({type(exc).__name__})",
+        )
+        raise
+
+    with _DB_ADMIN_LOCK:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        rollback_tmp = DB_PATH.with_name(f".{DB_PATH.name}.pre_restore_{uuid.uuid4().hex[:8]}.tmp")
+        has_rollback_snapshot = False
+        src_conn = None
+        dst_conn = None
+        try:
+            # Take safety rollback snapshot of existing live DB before modifying it
+            if DB_PATH.exists():
+                live_src = sqlite3.connect(str(DB_PATH))
+                snap_dst = sqlite3.connect(str(rollback_tmp))
+                try:
+                    with snap_dst:
+                        live_src.backup(snap_dst)
+                    has_rollback_snapshot = True
+                finally:
+                    snap_dst.close()
+                    live_src.close()
+
+            src_conn = sqlite3.connect(f"file:{p.resolve()}?mode=ro", uri=True)
+            dst_conn = sqlite3.connect(str(DB_PATH))
+            with dst_conn:
+                src_conn.backup(dst_conn)
+            dst_conn.close()
+            dst_conn = None
+            src_conn.close()
+            src_conn = None
+
+            _validate_sqlite_backup_file(DB_PATH)
+        except Exception as exc:
+            if dst_conn is not None:
+                try:
+                    dst_conn.close()
+                except Exception:
+                    pass
+                dst_conn = None
+            if src_conn is not None:
+                try:
+                    src_conn.close()
+                except Exception:
+                    pass
+                src_conn = None
+
+            # Roll back live database from pre-restore snapshot so DB stays consistent
+            if has_rollback_snapshot and rollback_tmp.exists():
+                try:
+                    rb_src = sqlite3.connect(str(rollback_tmp))
+                    rb_dst = sqlite3.connect(str(DB_PATH))
+                    try:
+                        with rb_dst:
+                            rb_src.backup(rb_dst)
+                    finally:
+                        rb_dst.close()
+                        rb_src.close()
+                except Exception:
+                    pass
+
+            log_audit_event(
+                actor_username=verified["username"],
+                actor_role=verified["role"],
+                action="db.restore",
+                target_id=p.name,
+                target_type="database",
+                status="FAILED",
+                details=f"Database restore aborted and rolled back ({type(exc).__name__})",
+            )
+            raise
+        finally:
+            if dst_conn is not None:
+                try:
+                    dst_conn.close()
+                except Exception:
+                    pass
+            if src_conn is not None:
+                try:
+                    src_conn.close()
+                except Exception:
+                    pass
+            if rollback_tmp.exists():
+                try:
+                    rollback_tmp.unlink()
+                except Exception:
+                    pass
+
+    log_audit_event(
+        actor_username=verified["username"],
+        actor_role=verified["role"],
+        action="db.restore",
+        target_id=p.name,
+        target_type="database",
+        status="SUCCESS",
+        details=f"Database restored from verified backup '{p.name}'",
+    )
     return True
 
 

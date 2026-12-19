@@ -14,12 +14,16 @@ venv.bak/
 
 # Environment variables & secrets (Never commit secrets)
 .env
+.env.*
 .env*.local
 *.env
 !.env.example
+*.pem
+*.key
 
 # Streamlit secrets & runtime cache
 .streamlit/secrets.toml
+secrets.toml
 
 # Operating System files
 .DS_Store

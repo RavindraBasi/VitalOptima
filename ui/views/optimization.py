@@ -5,13 +5,16 @@ Mixed-Integer Linear Programming recommendations with Human-in-the-Loop decision
 import streamlit as st
 import pandas as pd
 from config import HOSPITAL_NAME, get_system_timestamp
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import render_top_nav, render_footer, get_user_display_context, enforce_view_permission, format_safe_ui_error
 from ui.views.r2_rostering_panel import render_r2_rostering_panel
 from models.optimizer import ResourceOptimizer
 from db.database import log_decision
 from localization import t
 
 def show_optimization():
+    user = enforce_view_permission("optimization.view")
+    if not user:
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
@@ -70,14 +73,18 @@ def show_optimization():
 
                 with btn_col1:
                     if st.button(t("accept_btn"), key=f"acc_{rec['id']}", width="stretch"):
-                        log_decision(
-                            category=rec["category"],
-                            recommendation=rec["title"],
-                            decision="Accepted",
-                            administrator=f"{u_name} ({u_initials})",
-                            rationale="Approved as formulated by OR-Tools."
-                        )
-                        st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        try:
+                            log_decision(
+                                category=rec["category"],
+                                recommendation=rec["title"],
+                                decision="Accepted",
+                                administrator=f"{u_name} ({u_initials})",
+                                rationale="Approved as formulated by OR-Tools.",
+                                actor_user=user,
+                            )
+                            st.success(f"Recommendation {rec['id']} accepted and logged to audit database.")
+                        except Exception as exc:
+                            st.error(format_safe_ui_error(exc))
 
                 with btn_col2:
                     modify_clicked = st.button(t("modify_btn"), key=f"mod_btn_{rec['id']}", width="stretch")
@@ -90,30 +97,38 @@ def show_optimization():
                     mod_text = st.text_input(f"Specify modification for {rec['id']}:", key=f"mod_in_{rec['id']}", placeholder="e.g. Reduce count to 3, route remaining 2 to surgical annex...")
                     mod_reason = st.text_input("Clinical or operational justification:", key=f"mod_rs_{rec['id']}", placeholder="e.g. Attending physician requested extra isolation buffer...")
                     if st.button("Save Modified Allocation", key=f"save_mod_{rec['id']}"):
-                        log_decision(
-                            category=rec["category"],
-                            recommendation=rec["title"],
-                            decision="Modified",
-                            modified_details=mod_text,
-                            administrator=f"{u_name} ({u_initials})",
-                            rationale=mod_reason
-                        )
-                        st.session_state[f"show_mod_{rec['id']}"] = False
-                        st.success(f"Recommendation {rec['id']} modified and logged.")
+                        try:
+                            log_decision(
+                                category=rec["category"],
+                                recommendation=rec["title"],
+                                decision="Modified",
+                                modified_details=mod_text,
+                                administrator=f"{u_name} ({u_initials})",
+                                rationale=mod_reason,
+                                actor_user=user,
+                            )
+                            st.session_state[f"show_mod_{rec['id']}"] = False
+                            st.success(f"Recommendation {rec['id']} modified and logged.")
+                        except Exception as exc:
+                            st.error(format_safe_ui_error(exc))
 
                 if reject_clicked or st.session_state.get(f"show_rej_{rec['id']}", False):
                     st.session_state[f"show_rej_{rec['id']}"] = True
                     rej_reason = st.text_input(f"State rationale for rejecting {rec['id']}:", key=f"rej_rs_{rec['id']}", placeholder="e.g. Incoming emergency flight from regional hospital requires beds...")
                     if st.button("Confirm Rejection", key=f"save_rej_{rec['id']}"):
-                        log_decision(
-                            category=rec["category"],
-                            recommendation=rec["title"],
-                            decision="Rejected",
-                            administrator=f"{u_name} ({u_initials})",
-                            rationale=rej_reason
-                        )
-                        st.session_state[f"show_rej_{rec['id']}"] = False
-                        st.warning(f"Recommendation {rec['id']} rejected. Decision logged to audit history.")
+                        try:
+                            log_decision(
+                                category=rec["category"],
+                                recommendation=rec["title"],
+                                decision="Rejected",
+                                administrator=f"{u_name} ({u_initials})",
+                                rationale=rej_reason,
+                                actor_user=user,
+                            )
+                            st.session_state[f"show_rej_{rec['id']}"] = False
+                            st.warning(f"Recommendation {rec['id']} rejected. Decision logged to audit history.")
+                        except Exception as exc:
+                            st.error(format_safe_ui_error(exc))
 
         st.markdown("---")
         st.markdown(f"### {t('milp_matrix_title')}")

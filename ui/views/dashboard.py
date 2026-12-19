@@ -21,13 +21,13 @@ from config import (
 from ui.components import (
     render_top_nav, render_welcome_header, render_kpi_card_compact,
     create_predicted_vs_actual_chart, render_before_after_cards, create_optimization_impact_chart,
-    render_recent_forecasts_table, render_footer
+    render_recent_forecasts_table, render_footer, enforce_view_permission, format_safe_ui_error
 )
 
 from datetime import timedelta
 from config import get_ist_now
 from db.database import log_decision
-from services.auth_service import get_current_user, require_permission
+from services.auth_service import get_current_user
 from services.admission_service import get_live_bed_metrics
 from ui.bed_board import render_bed_board
 from ui.surge_book import render_surge_book
@@ -253,62 +253,78 @@ def render_interactive_ai_recommendation():
             if st.button("Acknowledge", key="btn_rec_act_ack"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Acknowledged",
-                    administrator=actor_label,
-                    rationale="Reviewed emergency arrival forecast (+20%) and acknowledged reallocation mandate."
-                )
-                st.session_state["rec_decision_status"] = f"Acknowledged ({get_ist_now().strftime('%H:%M')})"
-                st.toast("✅ Recommendation acknowledged and logged to audit trail.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Acknowledged",
+                        administrator=actor_label,
+                        rationale="Reviewed emergency arrival forecast (+20%) and acknowledged reallocation mandate.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Acknowledged ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("✅ Recommendation acknowledged and logged to audit trail.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b2:
             if st.button("Assign", key="btn_rec_act_assign"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Assigned",
-                    modified_details="Assigned 4 Surgery nurses to ED triage coverage",
-                    administrator=actor_label,
-                    rationale="Shift roster modified to dispatch float nurses to ED."
-                )
-                st.session_state["rec_decision_status"] = f"Assigned ({get_ist_now().strftime('%H:%M')})"
-                st.toast("📋 4 Surgery nurses assigned to ED charge nurse.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Assigned",
+                        modified_details="Assigned 4 Surgery nurses to ED triage coverage",
+                        administrator=actor_label,
+                        rationale="Shift roster modified to dispatch float nurses to ED.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Assigned ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("📋 4 Surgery nurses assigned to ED charge nurse.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b3:
             if st.button("Approve", key="btn_rec_act_approve"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Approved",
-                    administrator=actor_label,
-                    rationale="Approved nurse reallocation to absorb forecasted +20% arrival influx."
-                )
-                st.session_state["rec_decision_status"] = f"Approved ({get_ist_now().strftime('%H:%M')})"
-                st.toast("🚀 Recommendation Approved! Roster committed.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Approved",
+                        administrator=actor_label,
+                        rationale="Approved nurse reallocation to absorb forecasted +20% arrival influx.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Approved ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("🚀 Recommendation Approved! Roster committed.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b4:
             if st.button("Resolve", key="btn_rec_act_resolve"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Resolved",
-                    administrator=actor_label,
-                    rationale="Action completed. Shift coverage satisfied."
-                )
-                st.session_state["rec_decision_status"] = f"Resolved ({get_ist_now().strftime('%H:%M')})"
-                st.toast("✅ Action Resolved. Staffing constraint cleared.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Resolved",
+                        administrator=actor_label,
+                        rationale="Action completed. Shift coverage satisfied.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Resolved ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("✅ Action Resolved. Staffing constraint cleared.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
 
 def render_interactive_whatif_simulator_card():
@@ -464,22 +480,13 @@ def render_ai_helper_tip():
 
 
 def show_dashboard():
-    # Enforce authorization
-    user = get_current_user()
+    # Enforce authorization (never fall back to unauthenticated default identity)
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
 
-    if user:
-        try:
-            require_permission("analytics.view", user)
-        except PermissionError as e:
-            st.error(f"⛔ {str(e)}")
-            return
-
-        user_name = user.get("full_name", ADMIN_USER)
-        user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
-
-    else:
-        user_name = ADMIN_USER
-        user_initials = ADMIN_INITIALS
+    user_name = user.get("full_name", ADMIN_USER)
+    user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
 
     # 1. Top Navigation Bar
     render_top_nav(

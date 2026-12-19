@@ -276,6 +276,19 @@ class ActiveSession(Base):
         return f"<ActiveSession(session_id='{self.session_id[:8]}...', user='{self.username}', revoked={self.is_revoked})>"
 
 
+class RateLimitEvent(Base):
+    """Persistent sliding-window rate-limiting records for admissions and user management."""
+    __tablename__ = "rate_limit_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    bucket_key = Column(String(150), nullable=False, index=True)
+    action_name = Column(String(100), nullable=False, index=True)
+    event_time = Column(Float, nullable=False, index=True)
+
+    def __repr__(self):
+        return f"<RateLimitEvent(action='{self.action_name}', bucket='{self.bucket_key}')>"
+
+
 class PatientAdmission(Base):
     """Database-backed hospital patient admission records, bed allocations, and discharge lifecycles."""
     __tablename__ = "patient_admissions"

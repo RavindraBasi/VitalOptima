@@ -27,12 +27,17 @@ class TestAdmissionConcurrencyAndSecurity(unittest.TestCase):
     def setUp(self):
         self.conn = get_sqlite_conn()
         self.admin_user = {"username": "admin", "role": "ADMIN"}
+        cursor = self.conn.cursor()
+        cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%' OR bed_number = 'MED-B119'")
+        cursor.execute("DELETE FROM bed_status WHERE bed_number = 'MED-B119'")
+        self.conn.commit()
 
     def tearDown(self):
         # Clean up any test admissions
         try:
             cursor = self.conn.cursor()
-            cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%'")
+            cursor.execute("DELETE FROM patient_admissions WHERE patient_id LIKE 'PAT-CONC-%' OR bed_number = 'MED-B119'")
+            cursor.execute("DELETE FROM bed_status WHERE bed_number = 'MED-B119'")
             self.conn.commit()
         except Exception:
             pass
@@ -41,10 +46,10 @@ class TestAdmissionConcurrencyAndSecurity(unittest.TestCase):
     def test_concurrent_admissions_for_same_bed(self):
         """
         Concurrency Invariant Test:
-        Two simultaneous admission attempts targeting the exact same bed (e.g. 'TEST-BED-999')
+        Two simultaneous admission attempts targeting the exact same valid Medicine bed ('MED-B119')
         must never result in double occupancy. Exactly one must succeed and the other must fail cleanly.
         """
-        bed_id = "TEST-BED-999"
+        bed_id = "MED-B119"
         results = []
         errors = []
 

@@ -10,7 +10,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 
-from ui.components import render_top_nav, render_footer, get_user_display_context
+from ui.components import render_top_nav, render_footer, get_user_display_context, enforce_view_permission
 from ui.views.r2_validation_panel import render_r2_validation_panel
 from config import HOSPITAL_NAME, get_system_timestamp, DATA_DIR
 from models.forecaster import DemandForecaster
@@ -22,6 +22,8 @@ def get_forecaster_instance() -> DemandForecaster:
 
 
 def show_demand_forecast():
+    if not enforce_view_permission("forecasting.view"):
+        return
     u_initials, u_name = get_user_display_context()
     render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
