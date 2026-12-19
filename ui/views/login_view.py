@@ -298,12 +298,12 @@ def _get_login_static_css() -> str:
         100% { stroke-dashoffset: -1000; opacity: 0; }
     }
 
-    /* 2D Heart Logo: slightly larger, always positioned above VitalOptima */
+    /* 2D Heart Logo: slightly larger, clean on plain white with no surrounding circle */
     .vo-heart-anchor {
         position: relative;
         z-index: 3;
-        width: clamp(96px, 12.5vh, 122px);
-        height: clamp(96px, 12.5vh, 122px);
+        width: clamp(112px, 15vh, 144px);
+        height: clamp(112px, 15vh, 144px);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -315,24 +315,8 @@ def _get_login_static_css() -> str:
     }
 
     [data-testid="stAppViewContainer"]:has(.vo-login-revealed-marker) .vo-heart-anchor {
-        width: clamp(76px, 9.8vh, 92px);
-        height: clamp(76px, 9.8vh, 92px);
-    }
-
-    .vo-heart-halo {
-        position: absolute;
-        inset: 4%;
-        border-radius: 50%;
-        background: radial-gradient(
-            circle at 50% 50%,
-            rgba(74, 222, 128, 0.28) 0%,
-            rgba(52, 211, 153, 0.16) 52%,
-            transparent 80%
-        );
-        filter: blur(15px);
-        z-index: 1;
-        will-change: transform, opacity;
-        animation: vo-halo-beat 1.6s cubic-bezier(0.4, 0, 0.2, 1) 1.55s infinite;
+        width: clamp(88px, 11.5vh, 108px);
+        height: clamp(88px, 11.5vh, 108px);
     }
 
     .vo-heart-pump {
@@ -349,22 +333,21 @@ def _get_login_static_css() -> str:
     }
 
     .vo-heart-2d {
-        width: clamp(68px, 11vh, 92px);
-        height: clamp(68px, 11vh, 92px);
+        width: clamp(86px, 13.5vh, 114px);
+        height: clamp(86px, 13.5vh, 114px);
         object-fit: contain;
-        border-radius: 50%;
+        border-radius: 0;
         mix-blend-mode: multiply;
         display: inline-block;
         transform: translateY(-4px);
         user-select: none;
-        filter: drop-shadow(0 8px 18px rgba(16, 185, 129, 0.22));
         transition: width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
                     height 0.55s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     [data-testid="stAppViewContainer"]:has(.vo-login-revealed-marker) .vo-heart-2d {
-        width: clamp(54px, 8vh, 68px);
-        height: clamp(54px, 8vh, 68px);
+        width: clamp(66px, 9.5vh, 84px);
+        height: clamp(66px, 9.5vh, 84px);
         transform: translateY(5px);
     }
 
@@ -380,15 +363,6 @@ def _get_login_static_css() -> str:
         31% { transform: scale(1.044); }
         46% { transform: scale(1); }
         100% { transform: scale(1); }
-    }
-
-    @keyframes vo-halo-beat {
-        0% { transform: scale(0.95); opacity: 0.58; }
-        13% { transform: scale(1.18); opacity: 0.92; }
-        24% { transform: scale(0.98); opacity: 0.68; }
-        34% { transform: scale(1.12); opacity: 0.85; }
-        52% { transform: scale(0.95); opacity: 0.58; }
-        100% { transform: scale(0.95); opacity: 0.58; }
     }
 
     /* VitalOptima Branding (always below heart logo) */
@@ -694,6 +668,13 @@ def _get_login_static_css() -> str:
         background: transparent !important;
     }
 
+    /* Hide Streamlit's "Press Enter to submit form" helper text inside text inputs */
+    div[class*="st-key-login_glass_card"] [data-testid="InputInstructions"],
+    [data-testid="stForm"] [data-testid="InputInstructions"] {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
     div[class*="st-key-login_glass_card"] [data-baseweb="input"] {
         background: rgba(241, 245, 249, 0.45) !important;
         backdrop-filter: blur(6px) !important;
@@ -788,8 +769,8 @@ def _get_login_static_css() -> str:
             height: clamp(114px, 16vh, 148px);
         }
         .vo-heart-anchor {
-            width: clamp(86px, 11.5vh, 110px);
-            height: clamp(86px, 11.5vh, 110px);
+            width: clamp(98px, 13vh, 124px);
+            height: clamp(98px, 13vh, 124px);
         }
     }
 
@@ -808,8 +789,8 @@ def _get_login_static_css() -> str:
             height: 112px;
         }
         .vo-heart-anchor {
-            width: 82px;
-            height: 82px;
+            width: 94px;
+            height: 94px;
         }
     }
 
@@ -822,7 +803,6 @@ def _get_login_static_css() -> str:
         .vo-ecg-right-pulse,
         .vo-heart-morph,
         .vo-heart-anchor,
-        .vo-heart-halo,
         .vo-heart-pump,
         .vo-brand-block,
         div[class*="st-key-btn_get_started"],
@@ -846,9 +826,6 @@ def _get_login_static_css() -> str:
         div[class*="st-key-btn_get_started"] {
             opacity: 1 !important;
             transform: none !important;
-        }
-        .vo-heart-halo {
-            opacity: 0.65 !important;
         }
     }
     </style>
@@ -928,7 +905,6 @@ def _build_hero_html() -> str:
         '</svg>',
         '<div class="vo-heart-morph">',
         '<div class="vo-heart-anchor">',
-        '<div class="vo-heart-halo" aria-hidden="true"></div>',
         f'<div class="vo-heart-pump">{heart_media}</div>',
         '</div>',
         '</div>',
