@@ -429,50 +429,215 @@ class ResourceOptimizer:
         self,
         demands_per_period: List[Dict[str, int]],
         capacities_per_period: List[Dict[str, int]],
-        allow_float_pool: bool = True
+        allow_float_pool: bool = True,
+        stay_retention_rate: float = 0.25,
     ) -> Dict[str, Any]:
         """
-        Solves a multi-period (time-indexed) resource allocation over sequential planning horizons
-        (e.g. 3 successive shifts: Morning, Evening, Night).
+        Solves a coupled multi-period (time-indexed) MILP over sequential planning horizons
+        (e.g. Morning, Evening, Night) with inter-period length-of-stay carryover constraints.
         """
         start_time = time.time()
         horizon_len = len(demands_per_period)
-        period_results = []
-        total_obj = 0.0
+        retention = max(0.0, min(0.75, float(stay_retention_rate)))
+
+        if horizon_len == 0:
+            return {
+                "status": "Optimal",
+                "horizon_periods": 0,
+                "solver_backend": f"Google OR-Tools MILP Time-Indexed ({self.solver_name})",
+                "period_breakdown": [],
+                "total_horizon_allocated": 0,
+                "total_horizon_unmet": 0,
+                "coupled_carryover_patients": 0,
+                "aggregate_objective": 0.0,
+                "is_verified": True,
+                "execution_time_ms": 0.0,
+            }
+
+        solver = None
+        if ORTOOLS_AVAILABLE and pywraplp is not None:
+            solver = pywraplp.Solver.CreateSolver(self.preferred_solver)
+            if not solver:
+                solver = pywraplp.Solver.CreateSolver("CBC")
+                if solver:
+                    self.solver_name = "CBC"
+
+        if solver is None:
+            # Priority fallback when OR-Tools unavailable
+            period_results = []
+            total_obj = 0.0
+            carryover_by_dept: Dict[str, int] = {}
+            total_carry = 0
+            for t_idx in range(horizon_len):
+                d_t = demands_per_period[t_idx]
+                c_t = {
+                    dept: max(0, int(cap) - carryover_by_dept.get(dept, 0))
+                    for dept, cap in capacities_per_period[t_idx].items()
+                }
+                res_t = self._solve_priority_fallback(d_t, c_t, start_time)
+                next_carry: Dict[str, int] = {}
+                for a in res_t.get("allocations", []):
+                    dept = a["Assigned_Department"]
+                    carry_cnt = int(round(a["Count"] * retention))
+                    next_carry[dept] = next_carry.get(dept, 0) + carry_cnt
+                    total_carry += carry_cnt
+                carryover_by_dept = next_carry
+                period_results.append({
+                    "period_index": t_idx + 1,
+                    "demands": d_t,
+                    "capacities": c_t,
+                    "result": res_t,
+                })
+                if res_t["objective_value"] != float("inf"):
+                    total_obj += res_t["objective_value"]
+
+            return {
+                "status": "Feasible",
+                "horizon_periods": horizon_len,
+                "solver_backend": "Priority Heuristic Time-Indexed Fallback",
+                "period_breakdown": period_results,
+                "total_horizon_allocated": sum(p["result"]["total_allocated"] for p in period_results),
+                "total_horizon_unmet": sum(p["result"]["total_unmet"] for p in period_results),
+                "coupled_carryover_patients": total_carry,
+                "aggregate_objective": round(total_obj, 1),
+                "is_verified": all(p["result"]["is_verified"] for p in period_results),
+                "execution_time_ms": round((time.time() - start_time) * 1000, 2),
+            }
+
+        # Build joint coupled MILP across all horizon periods t = 0..H-1
+        x: Dict[Tuple[int, str, str], Any] = {}
+        u: Dict[Tuple[int, str], Any] = {}
+        carry: Dict[Tuple[int, str], Any] = {}
+        obj_terms = []
 
         for t_idx in range(horizon_len):
             d_t = demands_per_period[t_idx]
             c_t = capacities_per_period[t_idx]
-            res_t = self.optimize_bed_allocation(d_t, c_t, allow_float_pool=allow_float_pool)
+            for g, req in d_t.items():
+                req_int = max(0, int(req))
+                u[(t_idx, g)] = solver.NumVar(0, req_int, f"u_{t_idx}_{g}")
+                comp_depts = [d for d in CLINICAL_COMPATIBILITY.get(g, []) if d in c_t]
+                for d in comp_depts:
+                    cap_d = max(0, int(c_t[d]))
+                    x[(t_idx, g, d)] = solver.IntVar(0, min(req_int, cap_d), f"x_{t_idx}_{g}_{d}")
+
+                # Demand balance in period t
+                solver.Add(
+                    solver.Sum([x[(t_idx, g, d)] for d in comp_depts]) + u[(t_idx, g)] == req_int
+                )
+                obj_terms.append(UNMET_PENALTIES.get(g, 100) * u[(t_idx, g)])
+                for d in comp_depts:
+                    obj_terms.append(TRANSFER_PENALTIES.get((g, d), 0) * x[(t_idx, g, d)])
+
+            # Inter-period carryover & capacity conservation per department in period t
+            for d, cap_d in c_t.items():
+                cap_int = max(0, int(cap_d))
+                inflow_vars = [x[(t_idx, g, d)] for (ti, g, dd) in x if ti == t_idx and dd == d]
+                if t_idx > 0 and retention > 0.0:
+                    prev_inflow = [x[(t_idx - 1, g, d)] for (ti, g, dd) in x if ti == t_idx - 1 and dd == d]
+                    carry[(t_idx, d)] = solver.IntVar(0, cap_int, f"carry_{t_idx}_{d}")
+                    if prev_inflow:
+                        # Coupled constraint: carried-over beds cannot exceed remaining capacity
+                        solver.Add(carry[(t_idx, d)] <= retention * solver.Sum(prev_inflow) + 0.5)
+                        solver.Add(carry[(t_idx, d)] >= retention * solver.Sum(prev_inflow) - 0.5)
+                    else:
+                        solver.Add(carry[(t_idx, d)] == 0)
+                    solver.Add(solver.Sum(inflow_vars) + carry[(t_idx, d)] <= cap_int)
+                    # Encourage balanced utilization across shifts without holding unnecessary carryovers
+                    obj_terms.append(1.0 * carry[(t_idx, d)])
+                else:
+                    if inflow_vars:
+                        solver.Add(solver.Sum(inflow_vars) <= cap_int)
+
+        solver.Minimize(solver.Sum(obj_terms))
+        status_code = solver.Solve()
+        status_map = {
+            pywraplp.Solver.OPTIMAL: "Optimal",
+            pywraplp.Solver.FEASIBLE: "Feasible",
+            pywraplp.Solver.INFEASIBLE: "Infeasible",
+        }
+        status_str = status_map.get(status_code, "Unknown")
+        if status_code not in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
+            return {
+                "status": status_str,
+                "horizon_periods": horizon_len,
+                "solver_backend": f"Google OR-Tools MILP Time-Indexed ({self.solver_name})",
+                "period_breakdown": [],
+                "total_horizon_allocated": 0,
+                "total_horizon_unmet": sum(sum(max(0, int(v)) for v in d_t.values()) for d_t in demands_per_period),
+                "coupled_carryover_patients": 0,
+                "aggregate_objective": float("inf"),
+                "is_verified": False,
+                "execution_time_ms": round((time.time() - start_time) * 1000, 2),
+            }
+
+        period_results = []
+        total_alloc = 0
+        total_unmet = 0
+        total_carry = 0
+        all_verified = True
+        for t_idx in range(horizon_len):
+            d_t = demands_per_period[t_idx]
+            c_t = capacities_per_period[t_idx]
+            p_carry = {d: int(round(carry[(t_idx, d)].solution_value())) for (ti, d) in carry if ti == t_idx}
+            total_carry += sum(p_carry.values())
+            eff_c_t = {d: max(0, int(cap) - p_carry.get(d, 0)) for d, cap in c_t.items()}
+
+            allocs = []
+            for (ti, g, d), var in x.items():
+                if ti != t_idx:
+                    continue
+                val = int(round(var.solution_value()))
+                if val > 0:
+                    pen = TRANSFER_PENALTIES.get((g, d), 0)
+                    allocs.append({
+                        "Patient_Group": g,
+                        "Assigned_Department": d,
+                        "Count": val,
+                        "Type": "Primary Match" if pen == 0 else "Secondary Overflow",
+                        "Transfer_Penalty": pen,
+                    })
+            unmet_t = {g: int(round(u[(t_idx, g)].solution_value())) for (ti, g) in u if ti == t_idx}
+            is_valid, viols = validate_allocation(allocs, d_t, eff_c_t, unmet_t)
+            all_verified = all_verified and is_valid
+            p_alloc = sum(a["Count"] for a in allocs)
+            p_unmet = sum(unmet_t.values())
+            total_alloc += p_alloc
+            total_unmet += p_unmet
             period_results.append({
                 "period_index": t_idx + 1,
                 "demands": d_t,
-                "capacities": c_t,
-                "result": res_t
+                "capacities": eff_c_t,
+                "carryover_occupied": p_carry,
+                "result": {
+                    "status": status_str,
+                    "is_proven_optimal": status_code == pywraplp.Solver.OPTIMAL,
+                    "is_verified": is_valid,
+                    "validation_errors": viols,
+                    "allocations": allocs,
+                    "unmet_demand": unmet_t,
+                    "total_allocated": p_alloc,
+                    "total_unmet": p_unmet,
+                },
             })
-            if res_t["objective_value"] != float("inf"):
-                total_obj += res_t["objective_value"]
-
-        all_verified = all(p["result"]["is_verified"] for p in period_results)
-        total_alloc = sum(p["result"]["total_allocated"] for p in period_results)
-        total_unmet = sum(p["result"]["total_unmet"] for p in period_results)
 
         return {
-            "status": "Optimal" if all(p["result"]["status"] == "Optimal" for p in period_results) else "Feasible",
+            "status": status_str,
             "horizon_periods": horizon_len,
-            "solver_backend": f"Google OR-Tools MILP Time-Indexed ({self.solver_name})",
+            "solver_backend": f"Google OR-Tools MILP Coupled Time-Indexed ({self.solver_name})",
             "period_breakdown": period_results,
             "total_horizon_allocated": total_alloc,
             "total_horizon_unmet": total_unmet,
-            "aggregate_objective": round(total_obj, 1),
+            "coupled_carryover_patients": total_carry,
+            "aggregate_objective": round(float(solver.Objective().Value()), 1),
             "is_verified": all_verified,
-            "execution_time_ms": round((time.time() - start_time) * 1000, 2)
+            "execution_time_ms": round((time.time() - start_time) * 1000, 2),
         }
 
     def generate_recommendations(self, use_live_db: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """
         Executes bed allocation for hospital demands against live department capacities
-        (falling back to baseline capacities if the database is unavailable),
+        and live forecasted departmental demand (when use_live_db=True),
         returning (recommendations_list, result_dictionary).
         """
         default_demands = {
@@ -482,13 +647,47 @@ class ResourceOptimizer:
             "Surgery_PostOp": 8,
             "Pediatric": 6
         }
-        default_capacities = {
-            "Internal Medicine": 22,
-            "Emergency": 15,
-            "ICU": 6,
-            "Surgery": 12,
-            "Pediatrics": 10
-        }
+        if use_live_db:
+            try:
+                from db.database import get_sqlite_connection
+                conn = get_sqlite_connection()
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT department, resource_type, forecast_demand, occupied_capacity FROM department_resources"
+                )
+                rows = cur.fetchall()
+                conn.close()
+                if rows:
+                    gen_dem = surg_dem = ed_dem = icu_dem = ped_dem = 0
+                    for r in rows:
+                        dept = (r["department"] or "").lower()
+                        rtype = (r["resource_type"] or "").lower()
+                        if "operating" in rtype:
+                            continue
+                        fc_val = int(r["forecast_demand"] or 0)
+                        occ_val = int(r["occupied_capacity"] or 0)
+                        turnover_dem = max(1, int(round(max(fc_val, occ_val) * 0.25)))
+                        if "icu" in dept or "icu" in rtype:
+                            icu_dem += max(1, int(round(fc_val * 0.20)))
+                        elif "pediatric" in dept:
+                            ped_dem += turnover_dem
+                        elif "surgery" in dept:
+                            surg_dem += turnover_dem
+                        elif dept.startswith("ed") or "ed " in rtype or "emergency" in dept:
+                            ed_dem += max(4, int(round(fc_val * 0.45)))
+                        else:
+                            gen_dem += turnover_dem
+                    live_demands = {
+                        "General_Medical": max(12, gen_dem) if gen_dem > 0 else default_demands["General_Medical"],
+                        "Emergency_Trauma": max(6, ed_dem) if ed_dem > 0 else default_demands["Emergency_Trauma"],
+                        "ICU_Critical": max(3, icu_dem) if icu_dem > 0 else default_demands["ICU_Critical"],
+                        "Surgery_PostOp": max(4, surg_dem) if surg_dem > 0 else default_demands["Surgery_PostOp"],
+                        "Pediatric": max(3, ped_dem) if ped_dem > 0 else default_demands["Pediatric"],
+                    }
+                    default_demands = live_demands
+            except Exception:
+                pass
+
         from services.surge_service import get_optimizer_operational_context
 
         context = get_optimizer_operational_context()
@@ -631,12 +830,19 @@ class ResourceOptimizer:
         total_icu = sum(a["Count"] for a in icu_alloc) if icu_alloc else 0
         icu_cap = capacities.get("ICU", 5)
         rem = max(0, icu_cap - total_icu)
+
+        total_req = max(1, sum(demands.values()))
+        total_alloc = sum(a["Count"] for a in allocations)
+        resolved_pct = total_alloc / total_req
+        icu_conf = max(80, min(99, int(round(88 + min(8, rem * 2)))))
+        staff_conf = max(80, min(99, int(round(85 + resolved_pct * 13))))
+        overflow_conf = max(78, min(97, int(round(84 + resolved_pct * 10))))
         recs.append({
             "id": f"REC-{rec_idx:02d}",
             "category": "Bed Management",
             "title": f"Allocate {max(1, total_icu)} Critical Care Admissions to MICU/SICU Available Beds",
             "impact": f"Satisfies acute ICU demand while preserving a reserve safety buffer of {rem} ICU beds.",
-            "confidence": "96%",
+            "confidence": f"{icu_conf}%",
             "status": "Pending Administrator Action",
             "suggested_action": "Accept"
         })
@@ -651,7 +857,7 @@ class ResourceOptimizer:
                 "category": "Staffing",
                 "title": f"Authorize Overtime and Mobilize Float Pool for {total_unmet} Unallocated Patients",
                 "impact": f"Immediate clinical nurse reinforcement required to mitigate acute deficits in: {unmet_desc}.",
-                "confidence": "93%",
+                "confidence": f"{staff_conf}%",
                 "status": "Pending Administrator Action",
                 "suggested_action": "Accept"
             })
@@ -662,7 +868,7 @@ class ResourceOptimizer:
                 "category": "Staffing",
                 "title": "Maintain Baseline Staffing Ratios Across Acute Services",
                 "impact": "Current bed assignments operate within licensed nurse-to-patient thresholds.",
-                "confidence": "98%",
+                "confidence": f"{staff_conf}%",
                 "status": "Operational Baseline",
                 "suggested_action": "Monitor"
             })
@@ -677,7 +883,7 @@ class ResourceOptimizer:
                 "category": "Surgical Standby",
                 "title": f"Activate Flex Bed Overflow Protocols for {sum(a['Count'] for a in overflows)} Patients",
                 "impact": f"Secondary cross-department placement active: {over_desc}.",
-                "confidence": "91%",
+                "confidence": f"{overflow_conf}%",
                 "status": "Pending Administrator Action",
                 "suggested_action": "Accept"
             })
@@ -687,7 +893,7 @@ class ResourceOptimizer:
                 "category": "Surgical Standby",
                 "title": f"Defer Elective Surgical Admissions to Protect Acute Headroom in {', '.join(saturated_depts)}",
                 "impact": f"Preserves emergency surge reserve in {len(saturated_depts)} saturated units.",
-                "confidence": "94%",
+                "confidence": f"{overflow_conf}%",
                 "status": "Pending Administrator Action",
                 "suggested_action": "Accept"
             })

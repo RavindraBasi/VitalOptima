@@ -154,7 +154,9 @@ class StochasticResourceOptimizer:
         base_nurse_cost: float = 50.0,
         overtime_nurse_cost: float = 120.0,
         damaged_beds: Optional[Dict[str, int]] = None,
-        max_supplemental_per_dept: int = 5
+        max_supplemental_per_dept: int = 5,
+        cvar_weight: float = 0.0,
+        cvar_alpha: float = 0.80,
     ) -> Dict[str, Any]:
         """
         Formulates and solves the extensive form of the two-stage stochastic program.
@@ -255,8 +257,31 @@ class StochasticResourceOptimizer:
                     )
 
             # -------------------------------------------------------------
-            # Expected Cost Objective Function
+            # Risk-Neutral + Optional Rockafellar-Uryasev CVaR Objective
             # -------------------------------------------------------------
+            lam = max(0.0, min(1.0, float(cvar_weight)))
+            alpha_clamped = max(0.05, min(0.95, float(cvar_alpha)))
+            exp_weight = 1.0 - lam
+
+            scenario_cost_vars: List[Any] = []
+            for s_idx, scenario in enumerate(scenarios):
+                sc_cost_expr = []
+                for ptype in scenario.demands:
+                    w = UNMET_PENALTIES.get(ptype, 500)
+                    sc_cost_expr.append(float(w) * u[(ptype, s_idx)])
+                for ptype in scenario.demands:
+                    for dept in clean_caps:
+                        if (ptype, dept, s_idx) in x:
+                            t_cost = TRANSFER_PENALTIES.get((ptype, dept), 0)
+                            if t_cost > 0:
+                                sc_cost_expr.append(float(t_cost) * x[(ptype, dept, s_idx)])
+                for dept in clean_caps:
+                    sc_cost_expr.append(float(overtime_nurse_cost) * v[(dept, s_idx)])
+
+                q_var = solver.NumVar(0.0, solver.infinity(), f"Q_{s_idx}")
+                solver.Add(q_var == solver.Sum(sc_cost_expr))
+                scenario_cost_vars.append(q_var)
+
             objective = solver.Objective()
 
             # Base nurse commitment costs (Stage 1)
@@ -265,25 +290,17 @@ class StochasticResourceOptimizer:
 
             # Expected recourse costs (Stage 2)
             for s_idx, scenario in enumerate(scenarios):
-                p_s = scenario.probability
+                objective.SetCoefficient(scenario_cost_vars[s_idx], float(scenario.probability * exp_weight))
 
-                # Unmet penalties
-                for ptype in scenario.demands:
-                    w = UNMET_PENALTIES.get(ptype, 500)
-                    objective.SetCoefficient(u[(ptype, s_idx)], float(p_s * w))
-
-                # Placement / Transfer penalties
-                for ptype in scenario.demands:
-                    allowed = CLINICAL_COMPATIBILITY.get(ptype, [])
-                    for dept in clean_caps:
-                        if (ptype, dept, s_idx) in x:
-                            t_cost = TRANSFER_PENALTIES.get((ptype, dept), 0)
-                            if t_cost > 0:
-                                objective.SetCoefficient(x[(ptype, dept, s_idx)], float(p_s * t_cost))
-
-                # Supplemental nurse overtime costs
-                for dept in clean_caps:
-                    objective.SetCoefficient(v[(dept, s_idx)], float(p_s * overtime_nurse_cost))
+            # Rockafellar-Uryasev linear CVaR tail-risk term
+            if lam > 0.0 and scenario_cost_vars:
+                eta = solver.NumVar(0.0, solver.infinity(), "cvar_eta")
+                tail_denom = max(1e-6, 1.0 - alpha_clamped)
+                objective.SetCoefficient(eta, lam)
+                for s_idx, scenario in enumerate(scenarios):
+                    z_s = solver.NumVar(0.0, solver.infinity(), f"cvar_excess_{s_idx}")
+                    solver.Add(z_s >= scenario_cost_vars[s_idx] - eta)
+                    objective.SetCoefficient(z_s, float(lam * (scenario.probability / tail_denom)))
 
             objective.SetMinimization()
             solver.set_time_limit(15000)
@@ -358,6 +375,19 @@ class StochasticResourceOptimizer:
             })
 
         obj_val = round(objective.Value(), 2)
+        sc_costs = [float(v_q.solution_value()) for v_q in scenario_cost_vars] if scenario_cost_vars else [0.0]
+        worst_sc_unmet = max((s["unmet_count"] for s in scenario_results), default=0)
+        sorted_pairs = sorted(zip(sc_costs, [s.probability for s in scenarios], strict=True), key=lambda t: t[0], reverse=True)
+        tail_mass = max(1e-6, 1.0 - alpha_clamped)
+        acc_p = 0.0
+        cvar_accum = 0.0
+        for sc_c, p_c in sorted_pairs:
+            if acc_p >= tail_mass:
+                break
+            take = min(p_c, tail_mass - acc_p)
+            cvar_accum += take * sc_c
+            acc_p += take
+        cvar_cost_val = round(cvar_accum / max(1e-6, acc_p), 2)
 
         return {
             "status": "Optimal" if is_optimal else "Feasible",
@@ -375,7 +405,11 @@ class StochasticResourceOptimizer:
                 "expected_allocated_patients": round(expected_allocated, 2),
                 "expected_unmet_demand": round(expected_unmet, 2),
                 "expected_supplemental_nurses": round(expected_overtime_nurses, 2),
-                "expected_recourse_cost": round(obj_val - (total_committed_nurses * base_nurse_cost), 2)
+                "expected_recourse_cost": round(sum(s.probability * c for s, c in zip(scenarios, sc_costs, strict=True)), 2),
+                "cvar_recourse_cost": cvar_cost_val,
+                "worst_scenario_unmet": worst_sc_unmet,
+                "cvar_weight": round(lam, 2),
+                "cvar_alpha": round(alpha_clamped, 2),
             },
             "scenarios_evaluated": scenario_results,
             "diagnostics": [

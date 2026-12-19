@@ -95,12 +95,28 @@ class ScenarioSimulator:
 
         staff_total = 180
         staff_available = 142
+        daily_arrivals_baseline = 180.0
+        admission_conversion = 0.25
 
         try:
             conn = get_sqlite_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT resource_type, department, total_capacity, occupied_capacity, available_capacity FROM department_resources")
             rows = cursor.fetchall()
+            try:
+                cursor.execute(
+                    "SELECT emergency_arrivals, inpatient_admissions FROM hospital_census_daily ORDER BY date DESC LIMIT 14"
+                )
+                census_rows = cursor.fetchall()
+                if census_rows:
+                    arr_vals = [float(cr["emergency_arrivals"] or 0) for cr in census_rows if (cr["emergency_arrivals"] or 0) > 0]
+                    adm_vals = [float(cr["inpatient_admissions"] or 0) for cr in census_rows if (cr["inpatient_admissions"] or 0) > 0]
+                    if arr_vals:
+                        daily_arrivals_baseline = sum(arr_vals) / len(arr_vals)
+                        if adm_vals:
+                            admission_conversion = max(0.15, min(0.45, (sum(adm_vals) / len(adm_vals)) / daily_arrivals_baseline))
+            except Exception:
+                pass
             conn.close()
             if rows:
                 db_gen_total = db_gen_occ = db_gen_avail = 0
@@ -145,6 +161,8 @@ class ScenarioSimulator:
             "general_beds": {"total": gen_total, "occupied": gen_occupied, "available": gen_avail},
             "icu_beds": {"total": icu_total, "occupied": icu_occupied, "available": icu_avail},
             "staffing": {"total": staff_total, "available": staff_available},
+            "daily_arrivals_baseline": daily_arrivals_baseline,
+            "admission_conversion": admission_conversion,
             "available_capacities": {
                 "ICU": icu_avail,
                 "Surgery": surgery_avail,
@@ -206,15 +224,14 @@ class ScenarioSimulator:
         from services.surge_service import apply_active_surge_capacity_reductions
         caps = apply_active_surge_capacity_reductions(caps)
 
-        # Step 2 & 3: Apply Shock Parameters to Demands & Capacities
-        # Baseline emergency hourly arrival ~63.1 arrivals/hr (~180/day)
-        # Admissions conversion ~ 22% of arrivals
-        incremental_arrivals = int(round(180 * (s_pct / 100.0)))
-        incremental_admissions = int(round(incremental_arrivals * 0.25))
+        # Step 2 & 3: Apply Shock Parameters to Demands & Capacities from live baselines
+        base_arrivals = float(base.get("daily_arrivals_baseline", 180.0))
+        conv_rate = float(base.get("admission_conversion", 0.25))
+        incremental_arrivals = int(round(base_arrivals * (s_pct / 100.0)))
+        incremental_admissions = int(round(incremental_arrivals * conv_rate))
 
         # Damaged Capacities
         effective_icu_avail = max(0, caps["ICU"] - icu_loss)
-        effective_gen_avail = caps["Internal Medicine"]
         effective_caps = dict(caps)
         effective_caps["ICU"] = effective_icu_avail
 
@@ -240,6 +257,17 @@ class ScenarioSimulator:
         # Safe acuity standard: 1 nurse per 4 general patients, 1 nurse per 2 ICU patients
         required_nurses = int(round((unmitigated_gen_occ / 4.0) + (unmitigated_icu_occ / 2.0)))
         unmitigated_staff_deficit = max(0, required_nurses - post_shock_staff_available)
+
+        # Nurse-to-bed coupling: staffing loss constrains operational bed throughput in MILP
+        staff_cap_factor = 1.0
+        if staff_loss_pct > 0 or unmitigated_staff_deficit > 0:
+            ratio_factor = post_shock_staff_available / max(1.0, float(required_nurses))
+            loss_factor = 1.0 - (staff_loss_pct / 100.0)
+            staff_cap_factor = max(0.25, min(1.0, min(ratio_factor, loss_factor)))
+            effective_caps = {
+                dept: max(0, int(round(cap * staff_cap_factor)))
+                for dept, cap in effective_caps.items()
+            }
 
         # Baseline unmitigated total bed deficit
         total_avail_beds_post_shock = sum(effective_caps.values())
@@ -346,7 +374,8 @@ class ScenarioSimulator:
                 "allocations": opt_result["allocations"],
                 "resilience_index": after_resilience_idx,
                 "solver_execution_ms": opt_result["execution_time_ms"],
-                "is_verified": is_valid
+                "is_verified": is_valid,
+                "staffing_cap_factor": round(staff_cap_factor, 3),
             },
             "bottlenecks": bottlenecks,
             "mitigations": mitigations,
