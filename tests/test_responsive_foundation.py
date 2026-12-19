@@ -1,0 +1,53 @@
+"""
+Tests for R5.3 Commit 1: Responsive CSS foundation, global application layout, and navigation.
+"""
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from ui.styles import get_custom_css
+
+
+def test_responsive_css_breakpoints_and_overflow_guards():
+    css = get_custom_css("Light Mode")
+    assert isinstance(css, str) and "<style>" in css and "</style>" in css
+
+    # Key breakpoints covering 1440 -> 1024 -> 768 -> 390 -> 360
+    for bp in ("1280px", "1100px", "1024px", "768px", "480px"):
+        assert f"@media (max-width: {bp})" in css
+
+    # Global overflow & fluid flex/grid discipline
+    assert "overflow-x: clip !important;" in css
+    assert "min-width: 0 !important;" in css
+    assert "max-width: 100% !important;" in css
+
+    # Internal scroll containers for wide tables, charts, and tabs
+    assert '[data-testid="stDataFrame"]' in css
+    assert '[data-testid="stPlotlyChart"]' in css
+    assert '[data-baseweb="tab-list"]' in css
+
+    # Mobile sidebar, navigation, dialog, and 44px touch targets
+    assert '[data-testid="stSidebarCollapsedControl"]' in css
+    assert "min-height: 44px !important;" in css
+    assert "calc(100vw - 16px)" in css
+    assert "overflow-wrap: anywhere !important;" in css
+
+
+def test_app_renders_with_responsive_foundation():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT_DIR / "app.py"), default_timeout=25)
+    at.run()
+    if any(b.key == "btn_get_started" for b in at.button):
+        at.button(key="btn_get_started").click()
+        at.run()
+    if any(b.key == "quick_admin_btn" for b in at.button):
+        at.button(key="quick_admin_btn").click()
+        at.run()
+
+    assert not at.exception
+    assert len(at.main) > 0
+    assert len(at.sidebar) > 0
