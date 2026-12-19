@@ -51,3 +51,35 @@ def test_app_renders_with_responsive_foundation():
     assert not at.exception
     assert len(at.main) > 0
     assert len(at.sidebar) > 0
+
+
+def test_dashboard_forecast_and_optimization_mobile_responsive():
+    from streamlit.testing.v1 import AppTest
+
+    dash_src = (ROOT_DIR / "ui" / "views" / "dashboard.py").read_text(encoding="utf-8")
+    fc_src = (ROOT_DIR / "ui" / "views" / "demand_forecast.py").read_text(encoding="utf-8")
+    opt_src = (ROOT_DIR / "ui" / "views" / "optimization.py").read_text(encoding="utf-8")
+
+    # Verify responsive HTML/Plotly layout attributes in source
+    assert "flex-wrap: wrap" in dash_src
+    assert "overflow-wrap: anywhere" in dash_src
+    assert "autosize=True" in fc_src
+    assert "automargin=True" in fc_src
+    assert '"responsive": True' in fc_src
+    assert "flex-wrap:wrap" in opt_src
+    assert "overflow-wrap:anywhere" in opt_src
+
+    at = AppTest.from_file(str(ROOT_DIR / "app.py"), default_timeout=30)
+    at.run()
+    if any(b.key == "btn_get_started" for b in at.button):
+        at.button(key="btn_get_started").click()
+        at.run()
+    if any(b.key == "quick_admin_btn" for b in at.button):
+        at.button(key="quick_admin_btn").click()
+        at.run()
+
+    for page in ("Dashboard", "Demand Forecasting", "Optimization"):
+        at.session_state["current_page"] = page
+        at.run()
+        assert not at.exception, f"Exception on {page}: {at.exception}"
+        assert len(at.main) > 0
