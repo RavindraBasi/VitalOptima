@@ -1,5 +1,6 @@
 [server]
-runOnSave = true
+runOnSave = false
+fileWatcherType = "none"
 headless = true
 
 [browser]

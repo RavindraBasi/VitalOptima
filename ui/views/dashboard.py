@@ -1,20 +1,34 @@
+
 """
 VitalOptima Hospital Command Center Dashboard View
 Pixel-accurate, zero-gap recreation of the target hospital operations dashboard.
 """
+
 import streamlit as st
+import pandas as pd
+from pathlib import Path
+
 from config import (
     HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER,
-    ASSETS_DIR, get_system_timestamp, get_greeting,
-    GENERAL_BEDS_TOTAL, GENERAL_BEDS_OCCUPIED, GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
-    ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED, ICU_BEDS_AVAILABLE, ICU_BEDS_RATE,
-    STAFF_TOTAL, STAFF_AVAILABLE, STAFF_RATE,
-    OR_TOTAL, OR_OPERATIONAL, OR_AVAILABLE_SLOTS, OR_RATE
+    ASSETS_DIR, DATA_DIR,
+    get_system_timestamp, get_greeting,
+    GENERAL_BEDS_TOTAL, GENERAL_BEDS_OCCUPIED,
+    GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
+    ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED,
+    ICU_BEDS_AVAILABLE, ICU_BEDS_RATE,
+    STAFF_TOTAL, STAFF_SCHEDULED, STAFF_AVAILABLE,
+    STAFF_ASSIGNED, STAFF_SHORTAGE, STAFF_RATE,
+    OR_TOTAL, OR_OPERATIONAL, OR_UNAVAILABLE,
+    OR_SCHEDULED, OR_AVAILABLE_SLOTS, OR_RATE
 )
+
 from ui.components import (
     render_top_nav, render_welcome_header, render_kpi_card_compact,
-    create_predicted_vs_actual_chart, render_before_after_cards, create_optimization_impact_chart,
-    render_recent_forecasts_table, render_footer
+    create_predicted_vs_actual_chart, render_forecast_confidence_panel,
+    render_compact_active_alerts, render_compact_ai_recommendation,
+    render_before_after_cards, create_optimization_impact_chart,
+    render_recent_forecasts_table, render_whatif_simulator_card,
+    render_footer
 )
 
 from datetime import timedelta
@@ -22,6 +36,7 @@ from config import get_ist_now
 from db.database import log_decision
 from services.auth_service import get_current_user, require_permission
 from services.admission_service import get_live_bed_metrics
+from ui.bed_board import render_bed_board
 
 
 @st.dialog("🚨 Hospital Incident Alerts & Active Constraints", width="large")
@@ -44,6 +59,7 @@ def show_all_alerts_dialog():
     for a in alerts:
         sev_color = "#DC2626" if a["severity"] == "High" else ("#D97706" if a["severity"] == "Medium" else "#2563EB")
         sev_bg = "#FEE2E2" if a["severity"] == "High" else ("#FEF3C7" if a["severity"] == "Medium" else "#EFF6FF")
+
         st.html(f"""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center;">
             <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
@@ -61,11 +77,14 @@ def show_all_alerts_dialog():
         """)
 
     st.html("<hr style='margin: 0.75rem 0;' />")
+
     c1, c2 = st.columns(2)
+
     with c1:
         if st.button("📊 Open Resource Management & Capacity", key="dlg_btn_res_mgmt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Resource Management"
             st.rerun()
+
     with c2:
         if st.button("💬 Search Alerts in Hospital Records (AI)", key="dlg_btn_db_search", width="stretch"):
             st.session_state["current_page"] = "Historical Data & Records"
@@ -93,10 +112,13 @@ def show_recommendation_details_dialog():
     """)
 
     k1, k2, k3 = st.columns(3)
+
     with k1:
         st.metric("Expected Improvement", "+18%", "Throughput gain")
+
     with k2:
         st.metric("ED Boarding Queue", "-42 Min", "Wait reduction")
+
     with k3:
         st.metric("Surgery Buffer Impact", "0 Overtime", "Block preserved")
 
@@ -112,11 +134,14 @@ def show_recommendation_details_dialog():
     """)
 
     st.html("<hr style='margin: 0.75rem 0;' />")
+
     c1, c2 = st.columns(2)
+
     with c1:
         if st.button("⚙️ Open Optimization View ➔", key="dlg_btn_goto_opt", width="stretch", type="primary"):
             st.session_state["current_page"] = "Optimization"
             st.rerun()
+
     with c2:
         if st.button("📋 Open Decision Log Audit Trail ➔", key="dlg_btn_goto_declog", width="stretch"):
             st.session_state["current_page"] = "Decision Log"
@@ -131,8 +156,10 @@ def render_interactive_active_alerts():
 
     with st.container(border=True, key="panel_active_alerts"):
         hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+
         with hdr1:
             st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
+
         with hdr2:
             if st.button("View all →", key="btn_view_all_alerts_link", type="tertiary"):
                 show_all_alerts_dialog()
@@ -187,13 +214,16 @@ def render_interactive_active_alerts():
 def render_interactive_ai_recommendation():
     with st.container(border=True, key="panel_ai_recommendation"):
         hdr1, hdr2 = st.columns([2.6, 1.4], gap="small")
+
         with hdr1:
             st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
+
         with hdr2:
             if st.button("View details →", key="btn_view_rec_details_link", type="tertiary"):
                 show_recommendation_details_dialog()
 
         rec_status = st.session_state.get("rec_decision_status")
+
         if rec_status:
             badge_html = f"""
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
@@ -223,6 +253,7 @@ def render_interactive_ai_recommendation():
         """)
 
         b1, b2, b3, b4 = st.columns([1.25, 0.85, 0.95, 0.95], gap="small")
+
         with b1:
             if st.button("Acknowledge", key="btn_rec_act_ack"):
                 log_decision(
@@ -280,8 +311,10 @@ def render_interactive_ai_recommendation():
 def render_interactive_whatif_simulator_card():
     with st.container(border=True, key="panel_whatif_simulator"):
         hdr1, hdr2 = st.columns([2.5, 1.5], gap="small")
+
         with hdr1:
             st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
+
         with hdr2:
             if st.button("Run Simulation →", key="btn_run_sim_trigger_link", type="tertiary"):
                 st.session_state["current_page"] = "What-if Simulator"
@@ -303,13 +336,14 @@ def render_interactive_whatif_simulator_card():
             st.rerun()
 
 
-
 def render_live_dashboard_kpis():
     """
     Authoritative KPI rendering that queries database metrics.
     Live synchronization status with on-demand refresh capability.
     """
+
     metrics = get_live_bed_metrics()
+
     gen_occ = metrics.get("general_occupied", GENERAL_BEDS_OCCUPIED)
     gen_tot = metrics.get("general_total", GENERAL_BEDS_TOTAL)
     gen_rate = metrics.get("general_rate", GENERAL_BEDS_RATE)
@@ -323,8 +357,8 @@ def render_live_dashboard_kpis():
     sync_v = metrics.get("sync_version", 1)
     sync_time = metrics.get("last_updated", "")
 
-    # Live synchronization status tag with manual refresh button
     col_status_info, col_status_action = st.columns([5, 1])
+
     with col_status_info:
         st.html(f"""
         <div style="display: flex; align-items: center; gap: 0.4rem; background: #F8FAFC; border: 1px solid #E2E8F0; padding: 0.38rem 0.75rem; border-radius: 6px; margin-bottom: 0.65rem; font-size: 0.75rem; color: #475569;">
@@ -332,12 +366,13 @@ def render_live_dashboard_kpis():
             <b>Live Operational Metrics:</b> Synced with Hospital DB (Cycle #{sync_v} • Updated: {sync_time or 'Just now'})
         </div>
         """)
+
     with col_status_action:
-        if st.button("🔄 Refresh", key="kpi_manual_refresh", help="Re-sync bed counts from database", width="stretch"):
+        if st.button("🔄 Refresh", key="kpi_manual_refresh", help="Re-sync bed counts from database", use_container_width=True):
             st.rerun()
 
-    # Top Row - 4 Precision Compact KPI Cards
     k1, k2, k3, k4 = st.columns(4)
+
     with k1:
         st.html(render_kpi_card_compact(
             "🛏️", "General Beds",
@@ -345,6 +380,7 @@ def render_live_dashboard_kpis():
             gen_rate, "#3B82F6",
             gen_avail, "available", "#10B981"
         ))
+
     with k2:
         st.html(render_kpi_card_compact(
             "🫀", "ICU Beds",
@@ -352,6 +388,7 @@ def render_live_dashboard_kpis():
             icu_rate, "#8B5CF6",
             icu_avail, "available", "#10B981"
         ))
+
     with k3:
         st.html(render_kpi_card_compact(
             "👥", "Staff Availability",
@@ -359,6 +396,7 @@ def render_live_dashboard_kpis():
             STAFF_RATE, "#10B981",
             STAFF_TOTAL - STAFF_AVAILABLE, "off duty", "#3B82F6"
         ))
+
     with k4:
         st.html(render_kpi_card_compact(
             "🩺", "Operating Rooms",
@@ -368,113 +406,185 @@ def render_live_dashboard_kpis():
         ))
 
 
+def render_quick_actions():
+    """Quick Actions panel used in the lower dashboard row."""
+
+    with st.container(border=True, key="panel_quick_actions"):
+        st.html("""
+        <div class="panel-header" style="margin-bottom: 0.35rem;">
+            <div class="panel-title" style="font-size: 0.88rem;">
+                <span style="color:#F59E0B;">⚡</span> Quick Actions
+            </div>
+        </div>
+        """)
+
+        qa1, qa2 = st.columns(2)
+
+        with qa1:
+            if st.button("📈 Run Forecast", width="stretch", key="qa_run_forecast"):
+                st.session_state["current_page"] = "Demand Forecasting"
+                st.rerun()
+
+            if st.button("🎛️ Simulator", width="stretch", key="qa_simulator"):
+                st.session_state["current_page"] = "What-if Simulator"
+                st.rerun()
+
+        with qa2:
+            if st.button("⚙️ Optimize", width="stretch", key="qa_optimize"):
+                st.session_state["current_page"] = "Optimization"
+                st.rerun()
+
+            if st.button("📋 Decision Log", width="stretch", key="qa_decision_log"):
+                st.session_state["current_page"] = "Decision Log"
+                st.rerun()
+
+
+def render_ai_helper_tip():
+    """Existing dashboard AI helper tip."""
+
+    st.html("""
+    <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 0.65rem 0.85rem; display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02); margin-bottom: 0.65rem;">
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+            <span style="font-size: 1.1rem; color: #3B82F6;">💡</span>
+            <span style="font-size: 0.72rem; color: #475569; line-height: 1.35;">Using real-time data and predictive analytics to help you make better decisions.</span>
+        </div>
+        <div style="width: 24px; height: 24px; border-radius: 50%; background: #EFF6FF; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #2563EB; font-size: 0.75rem;">
+            💙
+        </div>
+    </div>
+    """)
+
+
 def show_dashboard():
     # Enforce authorization
     user = get_current_user()
+
     if user:
         try:
             require_permission("analytics.view", user)
         except PermissionError as e:
             st.error(f"⛔ {str(e)}")
             return
+
         user_name = user.get("full_name", ADMIN_USER)
         user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
+
     else:
         user_name = ADMIN_USER
         user_initials = ADMIN_INITIALS
 
-    # 1. Top Navigation Bar with live IST timestamp & clinical shift indicator
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), user_initials, user_name)
+    # 1. Top Navigation Bar
+    render_top_nav(
+        HOSPITAL_NAME,
+        get_system_timestamp(),
+        user_initials,
+        user_name
+    )
 
-    # 2. Dynamic Time-of-Day Greeting & Hospital Exterior Header
+    # 2. Dynamic Greeting and Hospital Exterior Header
     greeting_title, greeting_subtitle = get_greeting(user_name)
-    render_welcome_header(ASSETS_DIR / "hospital_building.jpg", title=greeting_title, subtitle=greeting_subtitle)
 
-    # 3. Top Row - Live Auto-Refreshing KPI Fragment
+    render_welcome_header(
+        ASSETS_DIR / "hospital_building.jpg",
+        title=greeting_title,
+        subtitle=greeting_subtitle
+    )
+
+    # 3. Live KPI Cards
     render_live_dashboard_kpis()
 
-    # 4. Continuous Two-Column Layout (eliminating 400px empty chasm and balancing left vs right)
-    col_main_left, col_main_right = st.columns([6.7, 3.3], gap="medium")
+    # 4. Main Dashboard Layout
+    col_main_left, col_main_right = st.columns(
+        [6.7, 3.3],
+        gap="medium"
+    )
 
+    # LEFT COLUMN:
+    # Predicted vs Actual -> Optimization -> Recent Forecasts -> Live Bed Management
     with col_main_left:
+
         # Chart 1: Predicted vs Actual Arrivals
         with st.container(border=True, key="panel_arrivals_chart"):
-            st.html('''
+            st.html("""
             <div class="panel-header" style="margin-bottom: 0.15rem;">
-                <div class="panel-title" style="font-size: 0.90rem;"><span style="color:#2563EB;">📈</span> Predicted vs Actual Patient Arrivals</div>
-                <div style="font-size: 0.72rem; color: #64748B;">Hourly emergency arrival volume with 95% forecast confidence interval</div>
+                <div class="panel-title" style="font-size: 0.90rem;">
+                    <span style="color:#2563EB;">📈</span>
+                    Predicted vs Actual Patient Arrivals
+                </div>
+                <div style="font-size: 0.72rem; color: #64748B;">
+                    Hourly emergency arrival volume with 95% forecast confidence interval
+                </div>
             </div>
-            ''')
+            """)
+
             fig_arr = create_predicted_vs_actual_chart()
-            st.plotly_chart(fig_arr, width="stretch", config={"displayModeBar": False})
+
+            st.plotly_chart(
+                fig_arr,
+                width="stretch",
+                config={"displayModeBar": False}
+            )
 
         # Panel 2: Before vs After Optimization
         with st.container(border=True, key="panel_opt_comparison"):
-            st.html('''
+            st.html("""
             <div class="panel-header" style="margin-bottom: 0.35rem;">
                 <div>
-                    <div class="panel-title" style="font-size: 0.90rem;"><span style="color:#2563EB;">🔄</span> Before vs After Optimization</div>
-                    <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B;">Comparative allocation efficiency and resource impact</div>
+                    <div class="panel-title" style="font-size: 0.90rem;">
+                        <span style="color:#2563EB;">🔄</span>
+                        Before vs After Optimization
+                    </div>
+                    <div class="panel-subtitle" style="font-size: 0.72rem; color: #64748B;">
+                        Comparative allocation efficiency and resource impact
+                    </div>
                 </div>
             </div>
-            ''')
+            """)
+
             opt_c1, opt_c2 = st.columns([1.18, 1.0])
+
             with opt_c1:
                 st.html(render_before_after_cards())
+
             with opt_c2:
                 st.html('<div style="font-size:0.76rem; font-weight:700; color:#0F172A; margin-bottom:0.15rem;">Optimization Impact</div>')
-                fig_opt = create_optimization_impact_chart()
-                st.plotly_chart(fig_opt, width="stretch", config={"displayModeBar": False})
 
-        # Panel 3: Recent Forecasts Table
+                fig_opt = create_optimization_impact_chart()
+
+                st.plotly_chart(
+                    fig_opt,
+                    width="stretch",
+                    config={"displayModeBar": False}
+                )
+
+        # Panel 3: Recent Forecasts (now in the left column)
         st.html(render_recent_forecasts_table())
 
+        # Panel 4: Live Bed Management (directly below Recent Forecasts)
+        with st.container(border=True, key="panel_live_bed_board"):
+            render_bed_board(
+                compact=True,
+                show_expand=True
+            )
+
+    # RIGHT COLUMN:
+    # Active Alerts -> AI Recommendation -> What-if Simulator -> Quick Actions
     with col_main_right:
+
         # Card 1: Active Alerts
         render_interactive_active_alerts()
 
         # Card 2: AI Recommendation
         render_interactive_ai_recommendation()
 
-        # Card 3: What-if Simulator Quick Triggers Card
+        # Card 3: What-if Simulator
         render_interactive_whatif_simulator_card()
 
-        # Card 4: Quick Actions Card
-        with st.container(border=True, key="panel_quick_actions"):
-            st.html('''
-            <div class="panel-header" style="margin-bottom: 0.35rem;">
-                <div class="panel-title" style="font-size: 0.88rem;"><span style="color:#F59E0B;">⚡</span> Quick Actions</div>
-            </div>
-            ''')
-            qa1, qa2 = st.columns(2)
-            with qa1:
-                if st.button("📈 Run Forecast", width="stretch"):
-                    st.session_state["current_page"] = "Demand Forecasting"
-                    st.rerun()
-                if st.button("🎛️ Simulator", width="stretch"):
-                    st.session_state["current_page"] = "What-if Simulator"
-                    st.rerun()
+        # Card 4: Quick Actions (aligned horizontally with Live Bed Management)
+        render_quick_actions()
 
-            with qa2:
-                if st.button("⚙️ Optimize", width="stretch"):
-                    st.session_state["current_page"] = "Optimization"
-                    st.rerun()
-                if st.button("📋 Decision Log", width="stretch"):
-                    st.session_state["current_page"] = "Decision Log"
-                    st.rerun()
+    # 7. AI Helper Tip
+    render_ai_helper_tip()
 
-        # Card 5: AI Helper Tip Box
-        st.html('''
-        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 0.65rem 0.85rem; display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; box-shadow: 0 1px 3px rgba(0,0,0,0.02); margin-bottom: 0.65rem;">
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
-                <span style="font-size: 1.1rem; color: #3B82F6;">💡</span>
-                <span style="font-size: 0.72rem; color: #475569; line-height: 1.35;">Using real-time data and predictive analytics to help you make better decisions.</span>
-            </div>
-            <div style="width: 24px; height: 24px; border-radius: 50%; background: #EFF6FF; display: flex; align-items: center; justify-content: center; flex-shrink: 0; color: #2563EB; font-size: 0.75rem;">
-                💙
-            </div>
-        </div>
-        ''')
-
-    # 5. Footer
+    # 8. Footer
     render_footer()

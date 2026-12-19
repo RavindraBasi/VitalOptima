@@ -300,6 +300,28 @@ def init_db():
         except Exception as e:
             print(f"[DB] Notice syncing default users to Postgres: {e}")
 
+    # --- Bed-level operational status registry (non-destructive migration) ---
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bed_status (
+            bed_number TEXT PRIMARY KEY,
+            department TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Available'
+                CHECK (status IN (
+                    'Available',
+                    'Occupied',
+                    'EVS Cleaning',
+                    'Maintenance'
+                )),
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT 'system'
+        )
+    """)
+
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_bed_status_department
+        ON bed_status(department)
+    """)
+
     # --- 2. Patient Admissions Table ---
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS patient_admissions (

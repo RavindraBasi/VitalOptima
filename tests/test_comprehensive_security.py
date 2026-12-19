@@ -13,6 +13,8 @@ import time
 import uuid
 import secrets
 import sqlite3
+from unittest.mock import patch
+from pathlib import Path
 from config import DB_PATH
 from services.auth_service import (
     authenticate_user, hash_password, verify_password,
@@ -21,11 +23,13 @@ from services.auth_service import (
     create_server_session, validate_server_session, revoke_server_session,
     revoke_all_user_sessions, provision_initial_admin, change_user_password,
     reauthenticate_admin, create_new_user, get_user_by_username,
-    require_permission, has_permission, get_current_user, log_audit_event, verify_audit_log_chain, export_audit_chain_checkpoint,
+    require_permission, has_permission, get_current_user, logout_user,
+    log_audit_event, verify_audit_log_chain, export_audit_chain_checkpoint,
     verify_audit_checkpoint, ROLE_ADMIN, ROLE_ADMISSION_OFFICER,
-    _FAILED_LOGINS, _FAILED_LOGIN_LOCK, DEFAULT_PBKDF2_ITERATIONS
+    _FAILED_LOGINS, _FAILED_LOGIN_LOCK, LOCKOUT_WINDOW_SECONDS,
+    DEFAULT_PBKDF2_ITERATIONS
 )
-from db.database import init_db
+from db.database import init_db, get_sqlite_connection
 
 
 class TestComprehensiveSecuritySuite(unittest.TestCase):
@@ -223,6 +227,32 @@ class TestComprehensiveSecuritySuite(unittest.TestCase):
         revoke_server_session(token)
 
         self.assertIsNone(validate_server_session(token))
+
+    def test_session_validation_store_error_does_not_log_out_user(self):
+        """A transient user-store error must not be treated as an invalid account."""
+        import streamlit as st
+
+        token = create_server_session("admin")
+        cached_user = {
+            "username": "admin",
+            "role": ROLE_ADMIN,
+            "session_token": token,
+        }
+        st.session_state["authenticated_user"] = cached_user.copy()
+        st.session_state["_last_token_validation_ts"] = 0
+
+        try:
+            with patch(
+                "services.auth_service.get_user_by_username",
+                side_effect=RuntimeError("temporary user-store failure")
+            ):
+                resolved_user = get_current_user()
+
+            self.assertIsNotNone(resolved_user)
+            self.assertEqual(resolved_user["session_token"], token)
+            self.assertIsNotNone(validate_server_session(token))
+        finally:
+            revoke_server_session(token)
 
     def test_13_deactivated_account_invalidates_all_active_sessions(self):
         """Scenario 13: Deactivating user immediately invalidates active sessions."""

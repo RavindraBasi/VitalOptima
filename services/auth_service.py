@@ -399,7 +399,7 @@ def validate_server_session(
         return None
 
     # Verify user account in database remains active
-    user = get_user_by_username(session_row["username"])
+    user = get_user_by_username(session_row["username"], raise_on_error=True)
     if not user or not user.get("is_active"):
         revoke_server_session(session_token)
         return None
@@ -456,7 +456,11 @@ def revoke_all_user_sessions(username: str):
     except Exception:
         pass
 
-def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
+def get_user_by_username(
+    username: str,
+    *,
+    raise_on_error: bool = False
+) -> Optional[Dict[str, Any]]:
     """
     Retrieves an active user record by username.
     Checks local SQLite first for zero-latency, reliable response (<1ms),
@@ -465,6 +469,7 @@ def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
     if not username:
         return None
     username_clean = username.strip().lower()
+    lookup_error = None
 
     # 1. Local SQLite first (instantaneous local authoritative source)
     try:
@@ -476,6 +481,7 @@ def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
         if row:
             return dict(row)
     except Exception as e:
+        lookup_error = e
         print(f"[Auth] Notice reading user from SQLite: {e}")
 
     # 2. Fallback to PostgreSQL if not found in SQLite
@@ -494,6 +500,10 @@ def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
     except Exception:
         pass
 
+    if raise_on_error and lookup_error is not None:
+        raise RuntimeError(
+            f"Unable to validate user '{username_clean}' because the user store could not be read."
+        ) from lookup_error
     return None
 
 
