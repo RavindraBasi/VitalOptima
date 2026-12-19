@@ -740,24 +740,42 @@ def show_ai_insights():
 
         st.html("<div style='height: 0.45rem;'></div>")
 
-        # Question Input Form (atomic submission prevents first-click blur race condition)
-        with st.form("form_ai_insights_qa", clear_on_submit=True):
-            user_prompt = st.text_input(
-                t("ai_enter_inquiry_lbl"),
-                placeholder=t("ai_inquiry_placeholder"),
-                key="ai_insights_query_box"
-            )
-            col_sub1, col_sub2 = st.columns([1.4, 3.6])
+        from ui.voice_input import render_voice_query_widget
+
+        if st.session_state.pop("ai_insights_clear_flag", False):
+            st.session_state["ai_insights_query_box"] = ""
+
+        # Question Input Container with Voice symbol positioned cleanly above Clear Chat
+        with st.container(border=True):
+            in_col, voice_col = st.columns([4.2, 0.8], gap="small")
+            with in_col:
+                user_prompt = st.text_input(
+                    t("ai_enter_inquiry_lbl"),
+                    placeholder=t("ai_inquiry_placeholder"),
+                    key="ai_insights_query_box"
+                )
+            with voice_col:
+                st.html("<div style='height: 1.55rem;'></div>")
+                voice_prompt = render_voice_query_widget(
+                    key_prefix="agent",
+                    language=get_current_language(),
+                )
+
+            col_sub1, _, col_sub2 = st.columns([1.4, 2.8, 0.8], gap="small")
             with col_sub1:
-                send_btn = st.form_submit_button(t("ai_ask_ai_btn"), type="primary", width="stretch")
+                send_btn = st.button(t("ai_ask_ai_btn"), key="btn_send_ai_insights", type="primary", width="stretch")
             with col_sub2:
-                clear_btn = st.form_submit_button(t("ai_clear_chat_btn"))
+                clear_btn = st.button(t("ai_clear_chat_btn"), key="btn_clear_ai_insights", width="stretch")
+
+        if st.session_state.get("agent_voice_msg"):
+            st.warning(st.session_state.pop("agent_voice_msg"))
 
         if clear_btn:
             st.session_state["ai_chat_history"] = []
+            st.session_state["ai_insights_clear_flag"] = True
             st.rerun()
 
-        clean_prompt = clicked_chip_prompt or ((user_prompt or "").strip() if send_btn else "")
+        clean_prompt = clicked_chip_prompt or voice_prompt or ((user_prompt or "").strip() if send_btn else "")
         if send_btn and not clean_prompt:
             st.warning(t("ai_empty_question_warn"))
         elif clean_prompt:
@@ -782,6 +800,7 @@ def show_ai_insights():
                         "content": ans,
                         "tools": tools_trace
                     })
+                    st.session_state["ai_insights_clear_flag"] = True
                     st.rerun()
 
         # Display Chat History

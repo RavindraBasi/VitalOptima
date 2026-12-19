@@ -13,6 +13,7 @@ from typing import Dict, Any
 from services.dashboard_summarizer import DashboardSummarizerService, handle_dashboard_qa_request
 from config import ADMIN_USER, get_ist_now
 from localization import get_current_language, t
+from ui.voice_input import render_voice_query_widget
 
 
 def _escape_html(value: Any) -> str:
@@ -488,28 +489,51 @@ def render_floating_ai_assistant():
             if st.button(t("fab_chip_staff"), key="btn_qa_chip_6", width="stretch"):
                 clicked_chip_query = "What is the current nurse and doctor availability?"
 
-        # Continuous Multi-Query Input with Clear-on-Submit form
-        with st.form("form_ai_summary_qa", clear_on_submit=True):
-            user_q = st.text_input(
-                t("fab_ask_hdr"),
-                placeholder=t("fab_ask_ph"),
-                label_visibility="collapsed",
-                key="ai_qa_text_input_box"
-            )
-            q_btn_col1, q_btn_col2 = st.columns([3.2, 1.0])
+        if st.session_state.pop("ai_qa_clear_input_flag", False):
+            st.session_state["ai_qa_text_input_box"] = ""
+
+        # Continuous Multi-Query Input with Voice symbol directly above Clear
+        with st.container(border=True):
+            q_in_col, q_voice_col = st.columns([3.2, 1.0], gap="small")
+            with q_in_col:
+                user_q = st.text_input(
+                    t("fab_ask_hdr"),
+                    placeholder=t("fab_ask_ph"),
+                    label_visibility="collapsed",
+                    key="ai_qa_text_input_box",
+                )
+            with q_voice_col:
+                voice_query = render_voice_query_widget(key_prefix="drawer", language=cur_lang)
+
+            q_btn_col1, q_btn_col2 = st.columns([3.2, 1.0], gap="small")
             with q_btn_col1:
-                submit_qa = st.form_submit_button(t("fab_send_btn"), width="stretch", type="primary")
+                submit_qa = st.button(
+                    t("fab_send_btn"),
+                    key="btn_send_ai_qa",
+                    width="stretch",
+                    type="primary",
+                )
             with q_btn_col2:
-                reset_submit = st.form_submit_button(t("fab_clear_btn"), width="stretch")
+                reset_submit = st.button(
+                    t("fab_clear_btn"),
+                    key="btn_reset_ai_qa",
+                    width="stretch",
+                )
+
+        if st.session_state.get("drawer_voice_msg"):
+            st.warning(st.session_state.pop("drawer_voice_msg"))
 
         if reset_submit:
             st.session_state["ai_qa_history"] = []
+            st.session_state["ai_qa_clear_input_flag"] = True
             st.rerun()
 
-        # Execute query if chip clicked OR form submitted
+        # Execute query if chip clicked, voice query ready, OR Send clicked
         target_query = None
         if clicked_chip_query:
             target_query = clicked_chip_query
+        elif voice_query:
+            target_query = voice_query
         elif submit_qa and user_q and user_q.strip():
             target_query = user_q.strip()
 
@@ -540,6 +564,7 @@ def render_floating_ai_assistant():
                     # Retain conversation history up to 25 items
                     if len(st.session_state["ai_qa_history"]) > 25:
                         st.session_state["ai_qa_history"].pop()
+                    st.session_state["ai_qa_clear_input_flag"] = True
                     st.rerun()
         elif submit_qa and not (user_q and user_q.strip()):
             st.warning(t("fab_empty_warn"))
