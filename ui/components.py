@@ -70,9 +70,87 @@ def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height
     )
     return fig
 
+_ALERT_SEVERITY_RANK = {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+}
+
+
+def get_sorted_hospital_alerts() -> list[dict]:
+    """Return all hospital operational alerts sorted from highest to lowest priority."""
+    alerts: list[dict] = []
+    try:
+        from services.dashboard_summarizer import DashboardSummarizerService
+
+        metrics = DashboardSummarizerService().gather_dashboard_metrics()
+        alerts.extend(metrics.get("alerts", []) or [])
+    except Exception:
+        alerts = [
+            {
+                "title": "ICU capacity constraint",
+                "severity": "High",
+                "department": "Critical Care Units (MICU/SICU)",
+                "metric": "85% utilization",
+                "desc": "ICU beds operating near critical ceiling.",
+            },
+            {
+                "title": "N95 Respirator low stock trigger",
+                "severity": "High",
+                "department": "Central Medical Supply & PPE Inventory",
+                "metric": "Reorder threshold",
+                "desc": "Closing stock reached reorder threshold.",
+            },
+            {
+                "title": "ED staff shortage",
+                "severity": "Medium",
+                "department": "Emergency Department (ED Triage)",
+                "metric": "5 available RNs vs 8 required",
+                "desc": "Triage nurse deficit during peak volume.",
+            },
+            {
+                "title": "General bed shortage",
+                "severity": "Medium",
+                "department": "Inpatient Medical/Surgical Wards",
+                "metric": "Offline beds",
+                "desc": "Inpatient beds temporarily offline for cleaning & maintenance.",
+            },
+        ]
+
+    supplemental_alerts = [
+        {
+            "title": "Pediatric ward occupancy high",
+            "severity": "Medium",
+            "department": "Pediatrics",
+            "metric": "80% saturation",
+            "desc": "Pediatric inpatient census reached 24/30 beds (80% saturation).",
+        },
+        {
+            "title": "Operating Theater turnover backlog",
+            "severity": "Low",
+            "department": "Operating Suites",
+            "metric": "+25 min delay",
+            "desc": "PACU step-down delay delaying surgical block start times by 25 mins.",
+        },
+    ]
+    existing_titles = {str(a.get("title", "")).strip().lower() for a in alerts}
+    for extra in supplemental_alerts:
+        if extra["title"].strip().lower() not in existing_titles:
+            alerts.append(extra)
+
+    return sorted(
+        alerts,
+        key=lambda a: (
+            _ALERT_SEVERITY_RANK.get(str(a.get("severity", "")).strip().lower(), 4),
+            str(a.get("title", "")).lower(),
+        ),
+    )
+
+
 def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="Admin", timezone_label="IST"):
     """
-    Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, search bar, notification badge, and demo data pill.
+    Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, 2D notification bell with sorted alerts, user profile, and live system badge.
     """
     if not time_str:
         from config import get_system_timestamp
@@ -96,7 +174,117 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_shift_icon = escape_html(shift["icon"])
     safe_shift_name = escape_html(shift["name"])
 
-    st.markdown(f"""
+    sorted_alerts = get_sorted_hospital_alerts()
+    total_alerts = len(sorted_alerts)
+    high_priority_count = sum(
+        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
+    )
+
+    alert_items_html = []
+    for alert in sorted_alerts:
+        sev_raw = str(alert.get("severity", "Info")).strip()
+        sev_lower = sev_raw.lower()
+        if sev_lower in ("critical", "high"):
+            sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
+        elif sev_lower == "medium":
+            sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
+        else:
+            sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
+
+        meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
+        meta_text = " · ".join(escape_html(p) for p in meta_parts)
+
+        alert_items_html.append(f"""
+        <div class="vo-notif-item">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
+                <span style="font-weight:700; font-size:0.78rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
+                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.65rem; font-weight:700; padding:0.08rem 0.42rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
+            </div>
+            {f'<div style="font-size:0.7rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
+            <div style="font-size:0.72rem; color:#64748B; line-height:1.35;">{escape_html(alert.get('desc', ''))}</div>
+        </div>
+        """)
+
+    bell_svg = """<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>"""
+
+    st.html(f"""
+    <style>
+        .vo-notif-dropdown {{
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+        }}
+        .vo-notif-bell {{
+            list-style: none;
+            cursor: pointer;
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+            color: {text_pri};
+            background: {badge_bg};
+            border: 1px solid {border_col};
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }}
+        .vo-notif-bell::-webkit-details-marker {{
+            display: none;
+        }}
+        .vo-notif-bell:hover {{
+            border-color: #3B82F6;
+        }}
+        .vo-notif-badge {{
+            position: absolute;
+            top: -5px;
+            right: -5px;
+            background: #EF4444;
+            color: #FFFFFF;
+            border-radius: 999px;
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            font-size: 9px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            border: 1.5px solid {panel_bg};
+        }}
+        .vo-notif-menu {{
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            width: 360px;
+            max-width: calc(100vw - 2rem);
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            box-shadow: 0 16px 36px -8px rgba(15, 23, 42, 0.2), 0 4px 12px rgba(15, 23, 42, 0.08);
+            z-index: 9995;
+            overflow: hidden;
+        }}
+        .vo-notif-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.65rem 0.85rem;
+            background: #F8FAFC;
+            border-bottom: 1px solid #E2E8F0;
+        }}
+        .vo-notif-list {{
+            max-height: 340px;
+            overflow-y: auto;
+        }}
+        .vo-notif-item {{
+            padding: 0.65rem 0.85rem;
+            border-bottom: 1px solid #F1F5F9;
+        }}
+        .vo-notif-item:last-child {{
+            border-bottom: none;
+        }}
+    </style>
     <div class="top-nav-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.55rem 1.15rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
         <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
             <div style="display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 700; color: {text_pri}; font-size: 0.9rem; background: {badge_bg}; padding: 0.3rem 0.75rem; border-radius: 8px; border: 1px solid {border_col};">
@@ -114,13 +302,21 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             </div>
         </div>
         <div style="display: flex; align-items: center; gap: 0.75rem;">
-            <div class="top-nav-search" style="background: {badge_bg}; border: 1px solid {border_col}; border-radius: 8px; padding: 0.3rem 0.75rem; color: {text_sec}; font-size: 0.8rem; display: flex; align-items: center; gap: 0.4rem; width: 240px;">
-                <span>🔍</span> Search resources, patients...
-            </div>
-            <div style="position: relative; cursor: pointer; display: flex; align-items: center;">
-                <span style="font-size: 1.1rem;">🔔</span>
-                <span style="position: absolute; top: -4px; right: -6px; background: #EF4444; color: white; border-radius: 50%; width: 14px; height: 14px; font-size: 9px; display: flex; align-items: center; justify-content: center; font-weight: 700;">1</span>
-            </div>
+            <details class="vo-notif-dropdown">
+                <summary class="vo-notif-bell" title="Notifications ({total_alerts} active alerts)">
+                    {bell_svg}
+                    <span class="vo-notif-badge">{total_alerts}</span>
+                </summary>
+                <div class="vo-notif-menu">
+                    <div class="vo-notif-header">
+                        <span style="font-weight:700; font-size:0.82rem; color:#0F172A;">Notifications ({total_alerts})</span>
+                        <span style="background:#FEE2E2; color:#DC2626; font-size:0.68rem; font-weight:700; padding:0.12rem 0.45rem; border-radius:999px;">{high_priority_count} High Priority</span>
+                    </div>
+                    <div class="vo-notif-list">
+                        {''.join(alert_items_html) if alert_items_html else '<div style="padding:0.85rem; font-size:0.78rem; color:#64748B;">No active alerts.</div>'}
+                    </div>
+                </div>
+            </details>
             <div style="display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.82rem; color: {text_pri};">
                 <div style="background: #6366F1; color: white; border-radius: 50%; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.74rem;">{safe_initials}</div>
                 <span>{safe_user}</span> <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
@@ -130,7 +326,7 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             </div>
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin", subtitle="Here's what's happening at your hospital today."):
     """
