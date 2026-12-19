@@ -104,7 +104,7 @@ def show_simulator():
             with k_col1:
                 entered_key = st.text_input(
                     "Enter xAI Grok or Gemini API Key:",
-                    value=active_gemini_key if has_key else "",
+                    value="",
                     type="password",
                     placeholder="xai-... or AIzaSy...",
                     label_visibility="collapsed",

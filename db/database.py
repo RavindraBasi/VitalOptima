@@ -11,7 +11,6 @@ import sqlite3
 import sys
 import threading
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -22,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import DB_PATH, get_ist_now, is_postgres_primary, utc_now_str
+from config import DB_PATH, get_ist_now, is_postgres_primary, utc_now, utc_now_str
 
 # Try importing PostgreSQL engine
 try:
@@ -1236,7 +1235,7 @@ def backup_database(backup_path=None, actor_user=None):
         if target.exists() and target.is_dir():
             raise ValueError("Backup path must refer to a file, not a directory.")
     else:
-        target = DB_DIR / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
+        target = DB_DIR / f"vitaloptima_backup_{utc_now().strftime('%Y%m%d_%H%M%S')}.db"
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_target = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
 

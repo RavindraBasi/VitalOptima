@@ -339,7 +339,8 @@ ALLOWED_TABLES = {
 }
 
 _RESTRICTED_SQL_TABLES = re.compile(
-    r"\b(users|login_attempts|active_sessions|patient_admissions|audit_logs|rate_limit_events)\b",
+    r"\b(users|login_attempts|active_sessions|patient_admissions|audit_logs|rate_limit_events|"
+    r"sqlite_master|sqlite_temp_master|sqlite_schema|pg_catalog|information_schema)\b",
     re.IGNORECASE,
 )
 
@@ -413,7 +414,7 @@ def get_table_summary():
                     }
             return summary
         except Exception as e:
-            print(f"[PostgreSQL] Error inspecting tables: {e}")
+            logger.warning("[PostgreSQL] Error inspecting tables: %s", e)
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
@@ -486,7 +487,7 @@ def run_custom_query(sql_str: str):
                 df = pd.read_sql(text(cleaned), conn)
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error in query, attempting SQLite fallback: {e}")
+            logger.warning("[PostgreSQL] Error in query, attempting SQLite fallback: %s", e)
 
     # Fallback to local SQLite embedded database opened in read-only mode when available
     from config import DB_PATH

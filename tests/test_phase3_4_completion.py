@@ -193,6 +193,17 @@ def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatc
     from streamlit.testing.v1 import AppTest
 
     _setup_isolated_db(tmp_path, monkeypatch)
+    import services.auth_service as auth_svc
+
+    conn = auth_svc.get_sqlite_conn()
+    conn.execute("UPDATE users SET full_name = 'Dr. Test Identity', must_change_password = 0 WHERE LOWER(username) = 'admin'")
+    conn.execute("UPDATE users SET full_name = 'Priya Test Officer', must_change_password = 0 WHERE LOWER(username) = 'admit_officer'")
+    conn.commit()
+    conn.close()
+
+    admin_tok = auth_svc.create_server_session("admin")
+    admin_user = auth_svc.validate_server_session(admin_tok)
+    assert admin_user is not None
 
     for page_name in (
         "Dashboard",
@@ -207,13 +218,7 @@ def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatc
         "Settings",
     ):
         at = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
-        at.session_state["authenticated_user"] = {
-            "username": "admin",
-            "role": "ADMIN",
-            "full_name": "Dr. Test Identity",
-            "department": "Hospital Administration",
-            "must_change_password": False,
-        }
+        at.session_state["authenticated_user"] = dict(admin_user)
         at.session_state["current_page"] = page_name
         at.run()
         assert not at.exception, f"Page '{page_name}' raised exception: {at.exception}"
@@ -225,14 +230,12 @@ def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatc
             )
             assert "Dr. Test Identity" in rendered_html
 
+    adm_tok = auth_svc.create_server_session("admit_officer")
+    adm_user = auth_svc.validate_server_session(adm_tok)
+    assert adm_user is not None
+
     at_adm = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
-    at_adm.session_state["authenticated_user"] = {
-        "username": "admit_officer",
-        "role": "ADMISSION_OFFICER",
-        "full_name": "Priya Test Officer",
-        "department": "Central Admissions & Triage",
-        "must_change_password": False,
-    }
+    at_adm.session_state["authenticated_user"] = dict(adm_user)
     at_adm.session_state["current_page"] = "Admission Workspace"
     at_adm.run()
     assert not at_adm.exception, f"Admission Workspace raised exception: {at_adm.exception}"

@@ -157,6 +157,7 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "optimization.manage",
         "simulator.view",
         "inventory.view",
+        "resources.manage",
         "decisions.manage",
         "audit.view",
         "users.manage",
@@ -771,6 +772,24 @@ def require_permission(permission: str, user: Optional[Dict[str, Any]] = None):
         )
         raise AccessDeniedError(
             f"Access Denied: Role '{verified_user.get('role')}' is not authorized to perform '{permission}'"
+        )
+
+    if bool(verified_user.get("must_change_password", False)) and permission in {
+        "users.manage",
+        "resources.manage",
+        "decisions.manage",
+        "settings.view",
+        "optimization.manage",
+    }:
+        log_audit_event(
+            actor_username=verified_user.get("username", "unknown"),
+            actor_role=verified_user.get("role", "unknown"),
+            action=permission,
+            status="DENIED",
+            details="Blocked privileged action until forced password change completes",
+        )
+        raise AccessDeniedError(
+            "Password rotation required before performing privileged administrative actions."
         )
 
 

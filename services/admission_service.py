@@ -111,7 +111,7 @@ def _validate_iso_datetime(
     if value is None or (isinstance(value, str) and not value.strip()):
         if not default_now:
             return None
-        return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        return utc_now_str()
 
     if isinstance(value, bool) or isinstance(value, (int, float)):
         raise ValueError(f"{field_name} must be a valid ISO date or datetime string.")
@@ -138,7 +138,7 @@ def _validate_iso_datetime(
     else:
         raise ValueError(f"{field_name} must be a valid date or datetime.")
 
-    if parsed.year < 1900 or parsed > datetime.utcnow() + timedelta(days=1):
+    if parsed.year < 1900 or parsed > utc_now_naive() + timedelta(days=1):
         raise ValueError(f"{field_name} must fall between 1900-01-01 and 1 day from current UTC time.")
 
     if min_dt_str:
