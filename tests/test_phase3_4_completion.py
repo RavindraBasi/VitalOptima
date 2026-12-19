@@ -236,3 +236,13 @@ def test_apptest_core_views_render_cleanly_with_active_user(tmp_path, monkeypatc
     at_adm.session_state["current_page"] = "Admission Workspace"
     at_adm.run()
     assert not at_adm.exception, f"Admission Workspace raised exception: {at_adm.exception}"
+
+
+def test_gemini_provider_answer_question_signature():
+    """Verify GeminiProvider.answer_question passes conversation_history cleanly."""
+    from src.ai_provider import GeminiProvider
+
+    provider = GeminiProvider(api_key=None)
+    ans, tools = provider.answer_question("What is ICU occupancy?", chat_history=[])
+    assert isinstance(ans, str) and len(ans) > 0
+    assert isinstance(tools, list)

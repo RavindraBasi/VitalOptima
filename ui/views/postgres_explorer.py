@@ -173,7 +173,10 @@ def show_historical_data_view():
                 st.session_state["_pending_nl2sql_query"] = q_val
                 st.session_state["nlp_user_input_box"] = ""
 
-        input_col, submit_col = st.columns([5, 1])
+        from localization import get_current_language
+        from ui.voice_input import render_voice_query_widget
+
+        input_col, voice_col, submit_col = st.columns([4.3, 0.7, 1.0], gap="small")
         with input_col:
             user_question = st.text_input(
                 "Enter your question in natural English:",
@@ -181,6 +184,11 @@ def show_historical_data_view():
                 label_visibility="collapsed",
                 key="nlp_user_input_box",
                 on_change=_capture_nl2sql_query,
+            )
+        with voice_col:
+            voice_explorer_query = render_voice_query_widget(
+                key_prefix="explorer",
+                language=get_current_language(),
             )
         with submit_col:
             search_clicked = st.button(
@@ -191,11 +199,16 @@ def show_historical_data_view():
                 on_click=_capture_nl2sql_query,
             )
 
+        if st.session_state.get("explorer_voice_msg"):
+            st.warning(st.session_state.pop("explorer_voice_msg"))
+
         # Determine effective query to execute
         query_to_run = None
         pending_q = st.session_state.pop("_pending_nl2sql_query", None)
         if clicked_query:
             query_to_run = clicked_query
+        elif voice_explorer_query:
+            query_to_run = voice_explorer_query
         elif pending_q:
             query_to_run = pending_q
         elif search_clicked:

@@ -743,7 +743,6 @@ def log_decision(
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
 
     # Try PostgreSQL first
-    pg_success = False
     if POSTGRES_AVAILABLE:
         try:
             pg_success = log_decision_pg(
@@ -757,7 +756,8 @@ def log_decision(
             )
         except PermissionError:
             raise
-        except Exception:
+        except Exception as exc:
+            logger.debug("PostgreSQL decision log skipped; using SQLite: %s", exc)
             pg_success = False
 
     # Also record in SQLite for local durability/fallback
