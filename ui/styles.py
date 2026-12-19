@@ -480,27 +480,33 @@ def get_custom_css(theme="Light Mode"):
 
     div[class*="st-key-btn_top_nav_notifications"] button::before {
         content: "";
-        width: 18px;
-        height: 18px;
-        display: inline-block;
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: 26px;
+        height: 26px;
+        display: block;
         background-repeat: no-repeat;
         background-position: center;
         background-size: contain;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%230F172A' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9'/%3E%3Cpath d='M13.73 21a2 2 0 0 1-3.46 0'/%3E%3C/svg%3E");
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='none' stroke='%230F172A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9'/%3E%3Cpath d='M13.73 21a2 2 0 0 1-3.46 0'/%3E%3C/svg%3E");
     }
 
     div[class*="st-key-btn_top_nav_notifications"] button::after {
         content: "";
         position: absolute;
-        top: 6px;
-        right: 7px;
+        top: 5px;
+        right: 5px;
         width: 8px;
         height: 8px;
         border-radius: 50%;
         background: #EF4444;
         border: 1.5px solid #FFFFFF;
+        z-index: 2;
     }
 
+    div[class*="st-key-btn_top_nav_notifications"] button > div,
     div[class*="st-key-btn_top_nav_notifications"] button p {
         position: absolute !important;
         width: 1px !important;
@@ -511,6 +517,8 @@ def get_custom_css(theme="Light Mode"):
         clip: rect(0, 0, 0, 0) !important;
         white-space: nowrap !important;
         border: 0 !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {
