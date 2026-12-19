@@ -6,13 +6,12 @@ idempotency checking, transactional resource recalculation, bed release upon dis
 import secrets
 import threading
 import sqlite3
-from datetime import datetime
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from config import DB_PATH
+from config import DB_PATH, utc_now, utc_now_naive, utc_now_str
 from services.auth_service import require_permission, log_audit_event
 
 # Global re-entrant lock to prevent race conditions during concurrent bed allocations in multi-threaded runtime
@@ -56,7 +55,7 @@ def invalidate_caches():
 
 def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int:
     """Bumps version counter and timestamp in hospital_data_sync for cross-session polling."""
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = utc_now_str()
     new_version = 1
 
     # SQLite
@@ -103,7 +102,7 @@ def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int
                     VALUES (:ent, 1, :now_ts, :actor)
                     ON CONFLICT (entity_type) 
                     DO UPDATE SET version = hospital_data_sync.version + 1, last_updated_at = :now_ts, updated_by = :actor;
-                """), {"ent": entity_type, "now_ts": datetime.utcnow(), "actor": actor})
+                """), {"ent": entity_type, "now_ts": utc_now_naive(), "actor": actor})
     except Exception:
         pass
 
@@ -127,7 +126,7 @@ def get_sync_status(entity_type: str = "global") -> Dict[str, Any]:
             }
     except Exception:
         pass
-    return {"version": 1, "last_updated_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), "updated_by": "system"}
+    return {"version": 1, "last_updated_at": utc_now_str(), "updated_by": "system"}
 
 
 def get_all_departments() -> List[Dict[str, Any]]:
@@ -450,10 +449,10 @@ def create_patient_admission(
                     )
 
             # 5. Generate Unique Admission ID
-            today_str = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+            today_str = utc_now().strftime("%Y%m%d%H%M%S")
             rand_suffix = secrets.token_hex(4).upper()
             admission_id = idempotency_key or f"ADM-{today_str}-{rand_suffix}"
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
 
             # 6. Insert Admission Record
             src_val = (data_source or "LOCAL").strip().upper()
@@ -678,7 +677,7 @@ def discharge_patient(
                 conn.close()
                 raise ValueError(f"Admission '{admission_id}' is already discharged on {admission['discharged_at']}.")
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             dept_name = admission["department"]
             bed_num = admission["bed_number"]
 
@@ -903,7 +902,7 @@ def transfer_patient(
                     "after active surge restrictions."
                 )
 
-            now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            now_ts = utc_now_str()
             previous_department = admission["department"]
             previous_bed = admission["bed_number"]
 
@@ -1198,7 +1197,7 @@ def get_live_bed_metrics() -> Dict[str, Any]:
             "or_available": OR_AVAILABLE_SLOTS,
             "or_rate": OR_RATE,
             "sync_version": 1,
-            "last_updated": datetime.utcnow().strftime("%H:%M:%S")
+            "last_updated": utc_now().strftime("%H:%M:%S")
         }
 
     gen_total = 0

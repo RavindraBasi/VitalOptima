@@ -5,12 +5,13 @@ heartbeat sequence, 2D heart emblem above VitalOptima branding, bouncing downwar
 reveal arrow, glassmorphic credential reveal, server-side verification,
 brute-force lockout protection, and mandatory password rotation.
 """
-import os
 import time
 
 import streamlit as st
 
+from config import get_demo_credentials, is_demo_mode_enabled
 from localization import t
+from ui.components import escape_html
 from services.auth_service import (
     authenticate_user,
     change_user_password,
@@ -1001,17 +1002,21 @@ def _render_login_card(is_demo_mode: bool):
                 unsafe_allow_html=True,
             )
 
+            demo_creds = get_demo_credentials()
+            admin_user, admin_pw = demo_creds.get("admin", ("admin", ""))
+            officer_user, officer_pw = demo_creds.get("admit_officer", ("admit_officer", ""))
+
             demo_c1, demo_c2 = st.columns(2)
             with demo_c1:
                 if st.button(t("login_admin_btn"), type="secondary", width="stretch", key="quick_admin_btn"):
-                    u = authenticate_user("admin", "Admin@Vital2026!")
+                    u = authenticate_user(admin_user, admin_pw)
                     if u:
                         _complete_login(u)
                     else:
                         st.error(t("login_admin_fail"))
             with demo_c2:
                 if st.button(t("login_admit_btn"), type="secondary", width="stretch", key="quick_admit_btn"):
-                    u = authenticate_user("admit_officer", "Admit@Vital2026!")
+                    u = authenticate_user(officer_user, officer_pw)
                     if u:
                         _complete_login(u)
                     else:
@@ -1021,12 +1026,12 @@ def _render_login_card(is_demo_mode: bool):
             <div style="margin-top: 0.38rem; padding: 0.48rem 0.7rem; background: rgba(241, 245, 249, 0.44); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.85); border-radius: 10px; font-size: 0.7rem;">
                 <div style="font-weight: 700; color: #1E293B; margin-bottom: 0.25rem;">{t('login_demo_creds')}</div>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 0.18rem; gap: 0.5rem; flex-wrap: wrap;">
-                    <span><b>Admin:</b> <code>admin</code></span>
-                    <span><code>Admin@Vital2026!</code></span>
+                    <span><b>Admin:</b> <code>{escape_html(admin_user)}</code></span>
+                    <span><code>{escape_html(admin_pw)}</code></span>
                 </div>
                 <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                    <span><b>Admission Officer:</b> <code>admit_officer</code></span>
-                    <span><code>Admit@Vital2026!</code></span>
+                    <span><b>Admission Officer:</b> <code>{escape_html(officer_user)}</code></span>
+                    <span><code>{escape_html(officer_pw)}</code></span>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1041,9 +1046,7 @@ def _render_login_card(is_demo_mode: bool):
 
 def show_login_view():
     """Render the animated medical-tech VitalOptima login landing experience."""
-    app_env = os.getenv("APP_ENV", "development").lower()
-    seed_demo = os.getenv("SEED_DEMO_USERS", "true").lower() == "true"
-    is_demo_mode = seed_demo or (app_env != "production")
+    is_demo_mode = is_demo_mode_enabled()
 
     st.html(_get_login_static_css())
 

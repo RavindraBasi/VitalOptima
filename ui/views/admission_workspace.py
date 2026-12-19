@@ -5,8 +5,7 @@ and Safe Patient Discharge with Automatic Synchronization Telemetry.
 """
 import streamlit as st
 import pandas as pd
-from datetime import datetime
-from config import HOSPITAL_NAME, get_system_timestamp
+from config import HOSPITAL_NAME, get_system_timestamp, utc_now
 from localization import t
 from services.auth_service import get_current_user, has_permission
 from services.admission_service import (
@@ -110,7 +109,7 @@ def render_live_admission_workspace(user: dict):
 
                 p_c1, p_c2 = st.columns(2)
                 with p_c1:
-                    default_mrn = f"PAT-{int(datetime.utcnow().timestamp()) % 100000:05d}"
+                    default_mrn = f"PAT-{int(utc_now().timestamp()) % 100000:05d}"
                     in_patient_id = st.text_input("Patient ID / MRN *", value=default_mrn, help="Hospital Unique Medical Record Number")
                 with p_c2:
                     in_patient_name = st.text_input("Patient Full Name *", placeholder="e.g. Ramesh Chandra")
@@ -442,7 +441,7 @@ def show_admission_workspace():
                 </span>
             </div>
             <p style="color: #64748B; margin-top: 0.25rem; font-size: 0.88rem;">
-                Register inpatient admissions, assign clinical beds transactionally, monitor active rosters, and manage discharges.
+                {t('adm_subtitle')}
             </p>
         </div>
         """, unsafe_allow_html=True)

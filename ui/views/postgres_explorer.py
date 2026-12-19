@@ -7,8 +7,8 @@ import os
 import time
 import pandas as pd
 import streamlit as st
-from config import HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER, get_system_timestamp
-from ui.components import render_top_nav, render_footer
+from config import HOSPITAL_NAME, get_system_timestamp
+from ui.components import get_user_display_context, render_footer, render_top_nav
 from localization import t
 from db.postgres import (
     test_connection, get_table_summary, fetch_table_df,
@@ -21,7 +21,8 @@ def show_postgres_explorer():
     show_historical_data_view()
 
 def show_historical_data_view():
-    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), ADMIN_INITIALS, ADMIN_USER)
+    u_initials, u_name = get_user_display_context()
+    render_top_nav(HOSPITAL_NAME, get_system_timestamp(), u_initials, u_name)
 
     # Initialize chat history in session state
     if "nlp_chat_history" not in st.session_state:

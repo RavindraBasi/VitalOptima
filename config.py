@@ -25,6 +25,21 @@ from datetime import datetime, timezone, timedelta
 # IST Timezone (UTC+5:30)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 
+def utc_now() -> datetime:
+    """Returns the current timezone-aware datetime in UTC."""
+    return datetime.now(timezone.utc)
+
+
+def utc_now_naive() -> datetime:
+    """Returns the current UTC datetime without tzinfo for SQLite/SQLAlchemy compatibility."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def utc_now_str() -> str:
+    """Returns the current UTC timestamp formatted as '%Y-%m-%d %H:%M:%S'."""
+    return utc_now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def get_ist_now() -> datetime:
     """Returns the current datetime in Indian Standard Time (IST)."""
     return datetime.now(IST_TZ)
@@ -139,3 +154,27 @@ COLORS = {
     "info": "#3B82F6",
     "border": "#E2E8F0"
 }
+
+
+def is_demo_mode_enabled() -> bool:
+    """Return True only when demo accounts/quick-access are permitted outside production."""
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    default_seed = "true" if app_env != "production" else "false"
+    seed_demo = os.getenv("SEED_DEMO_USERS", default_seed).strip().lower() == "true"
+    return seed_demo and (app_env != "production" or os.getenv("SEED_DEMO_USERS", "false").strip().lower() == "true")
+
+
+def get_demo_credentials() -> dict:
+    """Return centralized development/testing demo credentials when demo mode is active."""
+    if not is_demo_mode_enabled():
+        return {}
+    return {
+        "admin": (
+            os.getenv("DEMO_ADMIN_USER", "admin").strip() or "admin",
+            os.getenv("DEMO_ADMIN_PASSWORD", "Admin@Vital2026!"),
+        ),
+        "admit_officer": (
+            os.getenv("DEMO_OFFICER_USER", "admit_officer").strip() or "admit_officer",
+            os.getenv("DEMO_OFFICER_PASSWORD", "Admit@Vital2026!"),
+        ),
+    }

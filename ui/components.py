@@ -10,6 +10,11 @@ import html
 from datetime import timedelta
 from pathlib import Path
 from localization import t
+from services.resource_service import (
+    get_dashboard_optimization_snapshot,
+    get_recent_forecasts_snapshot,
+)
+from ui.notifications import get_sorted_hospital_alerts, show_notifications_dialog
 
 def escape_html(value) -> str:
     """Safely escape dynamic values before embedding into HTML templates."""
@@ -103,255 +108,6 @@ def render_donut_gauge(value, label, color="#2563EB", bg_color="#E2E8F0", height
     )
     return fig
 
-_ALERT_SEVERITY_RANK = {
-    "critical": 0,
-    "high": 1,
-    "medium": 2,
-    "low": 3,
-}
-
-
-def get_sorted_hospital_alerts() -> list[dict]:
-    """Return all hospital operational alerts sorted from highest to lowest priority."""
-    alerts: list[dict] = []
-    try:
-        from services.dashboard_summarizer import DashboardSummarizerService
-
-        metrics = DashboardSummarizerService().gather_dashboard_metrics()
-        alerts.extend(metrics.get("alerts", []) or [])
-    except Exception:
-        alerts = [
-            {
-                "title": "ICU capacity constraint",
-                "severity": "High",
-                "department": "Critical Care Units (MICU/SICU)",
-                "metric": "85% utilization",
-                "desc": "ICU beds operating near critical ceiling.",
-            },
-            {
-                "title": "N95 Respirator low stock trigger",
-                "severity": "High",
-                "department": "Central Medical Supply & PPE Inventory",
-                "metric": "Reorder threshold",
-                "desc": "Closing stock reached reorder threshold.",
-            },
-            {
-                "title": "ED staff shortage",
-                "severity": "Medium",
-                "department": "Emergency Department (ED Triage)",
-                "metric": "5 available RNs vs 8 required",
-                "desc": "Triage nurse deficit during peak volume.",
-            },
-            {
-                "title": "General bed shortage",
-                "severity": "Medium",
-                "department": "Inpatient Medical/Surgical Wards",
-                "metric": "Offline beds",
-                "desc": "Inpatient beds temporarily offline for cleaning & maintenance.",
-            },
-        ]
-
-    supplemental_alerts = [
-        {
-            "title": "Pediatric ward occupancy high",
-            "severity": "Medium",
-            "department": "Pediatrics",
-            "metric": "80% saturation",
-            "desc": "Pediatric inpatient census reached 24/30 beds (80% saturation).",
-        },
-        {
-            "title": "Operating Theater turnover backlog",
-            "severity": "Low",
-            "department": "Operating Suites",
-            "metric": "+25 min delay",
-            "desc": "PACU step-down delay delaying surgical block start times by 25 mins.",
-        },
-    ]
-    existing_titles = {str(a.get("title", "")).strip().lower() for a in alerts}
-    for extra in supplemental_alerts:
-        if extra["title"].strip().lower() not in existing_titles:
-            alerts.append(extra)
-
-    return sorted(
-        alerts,
-        key=lambda a: (
-            _ALERT_SEVERITY_RANK.get(str(a.get("severity", "")).strip().lower(), 4),
-            str(a.get("title", "")).lower(),
-        ),
-    )
-
-
-_ALERT_DETAILS_BY_TITLE = {
-    "icu capacity constraint": (
-        "Critical care units (MICU/SICU) are operating close to maximum licensed capacity, leaving a narrow surge buffer for acute arrivals or post-operative ICU transfers.",
-        "Review step-down candidates for transfer to General/Telemetry wards and prepare surge overflow beds in Resource Management.",
-    ),
-    "n95 respirator low stock trigger": (
-        "Central supply telemetry indicates N95 Respirator stock has dropped to or below its reorder threshold, creating a supply-chain risk for isolation and airborne precautions.",
-        "Initiate expedited purchase order replenishment and verify central PPE buffer allocations in Inventory Forecasting.",
-    ),
-    "ed staff shortage": (
-        "Emergency Department triage currently has fewer registered nurses on duty than required for peak acuity coverage, increasing triage wait and boarding times.",
-        "Reallocate float pool nurses from low-acuity units to ED Triage for the current shift window via Optimization.",
-    ),
-    "general bed shortage": (
-        "Multiple inpatient Medical/Surgical beds are temporarily offline due to EVS terminal cleaning or engineering maintenance, reducing net admit-ready capacity.",
-        "Prioritize EVS turnaround on pending discharges and track offline holds in Live Bed Management.",
-    ),
-    "pediatric ward occupancy high": (
-        "Pediatric inpatient bed utilization has reached 80% saturation, limiting buffer capacity for unexpected pediatric emergency admissions.",
-        "Monitor pediatric discharge readiness and pre-clear adjacent flex beds if admissions continue rising.",
-    ),
-    "operating theater turnover backlog": (
-        "PACU step-down delays are slowing operating room turnover between scheduled procedures, causing ~25-minute block start delays.",
-        "Coordinate PACU-to-ward bed handoffs to restore on-time surgical suite turnover.",
-    ),
-}
-
-
-def _close_notifications_dialog():
-    st.session_state["vo_notif_dialog_open"] = False
-    st.session_state["vo_notif_review_all"] = False
-
-
-@st.dialog("Notifications", width="large", on_dismiss=_close_notifications_dialog)
-def show_notifications_dialog():
-    """Render all operational alerts sorted by priority, with detailed Review All view."""
-    sorted_alerts = get_sorted_hospital_alerts()
-    total_alerts = len(sorted_alerts)
-    high_priority_count = sum(
-        1 for a in sorted_alerts if str(a.get("severity", "")).strip().lower() in ("critical", "high")
-    )
-    review_all = bool(st.session_state.get("vo_notif_review_all", False))
-
-    if not review_all:
-        alert_items_html = []
-        for alert in sorted_alerts:
-            sev_raw = str(alert.get("severity", "Info")).strip()
-            sev_lower = sev_raw.lower()
-            if sev_lower in ("critical", "high"):
-                sev_bg, sev_fg, sev_border = "#FEE2E2", "#DC2626", "#FECACA"
-            elif sev_lower == "medium":
-                sev_bg, sev_fg, sev_border = "#FEF3C7", "#D97706", "#FDE68A"
-            else:
-                sev_bg, sev_fg, sev_border = "#EFF6FF", "#2563EB", "#BFDBFE"
-
-            meta_parts = [p for p in (alert.get("department"), alert.get("metric")) if p]
-            meta_text = " · ".join(escape_html(p) for p in meta_parts)
-
-            alert_items_html.append(f"""
-            <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:10px; padding:0.7rem 0.9rem;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.2rem;">
-                    <span style="font-weight:700; font-size:0.84rem; color:#0F172A;">{escape_html(alert.get('title', 'Alert'))}</span>
-                    <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.68rem; font-weight:700; padding:0.1rem 0.5rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())}</span>
-                </div>
-                {f'<div style="font-size:0.73rem; color:#475569; font-weight:600; margin-bottom:0.15rem;">{meta_text}</div>' if meta_text else ''}
-                <div style="font-size:0.77rem; color:#64748B; line-height:1.4;">{escape_html(alert.get('desc', ''))}</div>
-            </div>
-            """)
-
-        st.html(f"""
-        <div>
-            <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:0.6rem; margin-bottom:0.7rem; border-bottom:1px solid #E2E8F0;">
-                <span style="font-weight:700; font-size:0.9rem; color:#0F172A;">Priority Alert Queue ({total_alerts})</span>
-                <span style="background:#FEE2E2; color:#DC2626; font-size:0.72rem; font-weight:700; padding:0.16rem 0.55rem; border-radius:999px;">{high_priority_count} High Priority</span>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:0.5rem; max-height:360px; overflow-y:auto;">
-                {''.join(alert_items_html) if alert_items_html else '<div style="padding:0.5rem; font-size:0.82rem; color:#64748B;">No active alerts.</div>'}
-            </div>
-        </div>
-        """)
-
-        c_rev, c_close = st.columns([3, 1], gap="small")
-        with c_rev:
-            if st.button("📋 Review All Alerts", key="btn_review_all_alerts", type="primary", width="stretch"):
-                st.session_state["vo_notif_review_all"] = True
-                st.rerun()
-        with c_close:
-            if st.button("Close", key="btn_notif_close", width="stretch"):
-                _close_notifications_dialog()
-                st.rerun()
-        return
-
-    # Expanded detailed "Review All Alerts" view
-    hdr_l, hdr_r = st.columns([4, 1], vertical_alignment="center")
-    with hdr_l:
-        st.html(f"""
-        <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
-            <span style="font-weight:800; font-size:0.95rem; color:#0F172A;">Detailed Alert Review ({total_alerts})</span>
-            <span style="background:#FEE2E2; color:#DC2626; font-size:0.7rem; font-weight:700; padding:0.14rem 0.5rem; border-radius:999px;">{high_priority_count} High Priority</span>
-        </div>
-        """)
-    with hdr_r:
-        if st.button("← Back", key="btn_notif_back", width="stretch"):
-            st.session_state["vo_notif_review_all"] = False
-            st.rerun()
-
-    detailed_cards = []
-    for idx, alert in enumerate(sorted_alerts, start=1):
-        title_str = str(alert.get("title", "Alert"))
-        sev_raw = str(alert.get("severity", "Info")).strip()
-        sev_lower = sev_raw.lower()
-        if sev_lower in ("critical", "high"):
-            sev_bg, sev_fg, sev_border, accent = "#FEE2E2", "#DC2626", "#FECACA", "#EF4444"
-        elif sev_lower == "medium":
-            sev_bg, sev_fg, sev_border, accent = "#FEF3C7", "#D97706", "#FDE68A", "#F59E0B"
-        else:
-            sev_bg, sev_fg, sev_border, accent = "#EFF6FF", "#2563EB", "#BFDBFE", "#3B82F6"
-
-        default_detail, default_action = _ALERT_DETAILS_BY_TITLE.get(
-            title_str.strip().lower(),
-            (
-                str(alert.get("desc", "Active operational constraint detected in hospital telemetry.")),
-                "Inspect live department metrics and adjust allocations accordingly.",
-            ),
-        )
-        dept_str = escape_html(alert.get("department", "Hospital Operations"))
-        metric_str = escape_html(alert.get("metric", "Live Telemetry"))
-        desc_str = escape_html(alert.get("desc", ""))
-
-        detailed_cards.append(f"""
-        <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:4px solid {accent}; border-radius:10px; padding:0.85rem 1rem;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.35rem;">
-                <span style="font-weight:800; font-size:0.88rem; color:#0F172A;">#{idx} · {escape_html(title_str)}</span>
-                <span style="background:{sev_bg}; color:{sev_fg}; border:1px solid {sev_border}; font-size:0.68rem; font-weight:700; padding:0.12rem 0.52rem; border-radius:999px; white-space:nowrap;">{escape_html(sev_raw.upper())} PRIORITY</span>
-            </div>
-            <div style="font-size:0.74rem; color:#475569; font-weight:600; margin-bottom:0.4rem;">
-                <b>Department:</b> {dept_str} &nbsp;|&nbsp; <b>Telemetry:</b> {metric_str}
-            </div>
-            <div style="font-size:0.8rem; color:#1E293B; line-height:1.45; margin-bottom:0.35rem;">
-                <b>Issue Details:</b> {desc_str} {escape_html(default_detail)}
-            </div>
-            <div style="font-size:0.77rem; color:#0F172A; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:7px; padding:0.45rem 0.65rem; line-height:1.4;">
-                <b>Recommended Action:</b> {escape_html(default_action)}
-            </div>
-        </div>
-        """)
-
-    st.html(f"""
-    <div style="display:flex; flex-direction:column; gap:0.65rem; max-height:430px; overflow-y:auto; padding-right:2px;">
-        {''.join(detailed_cards)}
-    </div>
-    """)
-
-    act1, act2, act3 = st.columns([2, 2, 1], gap="small")
-    with act1:
-        if st.button("📊 Open Resource Management", key="btn_notif_goto_res", type="primary", width="stretch"):
-            _close_notifications_dialog()
-            st.session_state["current_page"] = "Resource Management"
-            st.rerun()
-    with act2:
-        if st.button("💬 Search in Hospital Records", key="btn_notif_goto_db", width="stretch"):
-            _close_notifications_dialog()
-            st.session_state["current_page"] = "Historical Data & Records"
-            st.session_state["last_nlp_query"] = "List all active high severity hospital alerts"
-            st.rerun()
-    with act3:
-        if st.button("Close", key="btn_notif_detail_close", width="stretch"):
-            _close_notifications_dialog()
-            st.rerun()
-
-
 def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="Admin", timezone_label="IST"):
     """
     Renders the modern top bar with hospital selector, live IST clock, clinical shift pill, 2D notification bell with sorted alerts, user profile, and live system badge.
@@ -377,8 +133,6 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
     safe_user = escape_html(user_name)
     safe_shift_icon = escape_html(shift["icon"])
     safe_shift_name = escape_html(shift["name"])
-    safe_search_txt = escape_html(t("search_placeholder"))
-
     sorted_alerts = get_sorted_hospital_alerts()
     total_alerts = len(sorted_alerts)
 
@@ -388,8 +142,8 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
         with left_col:
             st.html(f"""
             <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
-                <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.6rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
-                    <span>🏥</span> {safe_hospital} <span style="font-size: 0.68rem; color: #94A3B8;">▼</span>
+                <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.65rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
+                    <span>🏥</span> {safe_hospital}
                 </div>
                 <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: {text_sec}; font-weight: 500; white-space: nowrap; flex-shrink: 0;">
                     <span>🕒</span>
@@ -414,7 +168,7 @@ def render_top_nav(hospital_name, time_str=None, user_initials="AD", user_name="
             <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.55rem; flex-wrap: nowrap;">
                 <div style="display: flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 0.76rem; color: {text_pri}; white-space: nowrap;">
                     <div style="background: #6366F1; color: white; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.70rem; flex-shrink: 0;">{safe_initials}</div>
-                    <span style="max-width: 155px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span> <span style="font-size: 0.65rem; color: #94A3B8;">▼</span>
+                    <span style="max-width: 170px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span>
                 </div>
                 <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
                     <span style="color: #10B981; font-size: 0.66rem;">●</span> LIVE SYSTEM
@@ -739,21 +493,22 @@ def render_recent_activity(activities):
 
 def render_before_after_cards():
     """
-    Renders the Before vs After (Optimized) comparison cards matching the target mockup.
+    Renders the Before vs After (Optimized) comparison cards using live DB & OR-Tools metrics.
     """
-    return '''
+    snap = get_dashboard_optimization_snapshot()
+    return f'''
     <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
         <div class="before-card">
             <div>
                 <div class="opt-tag-before">Before</div>
                 <div class="opt-subtext" style="margin-top:0.35rem;">Unmet Demand</div>
-                <div class="opt-num-large">18</div>
+                <div class="opt-num-large">{snap["before_unmet"]}</div>
                 <div class="opt-subtext">(patients)</div>
             </div>
             <div style="margin-top:0.6rem;">
                 <div style="display:flex; justify-content:space-between; font-size:0.75rem; font-weight:700;">
                     <span style="color:#64748B;">Resource Utilization</span>
-                    <span style="color:#0F172A;">72%</span>
+                    <span style="color:#0F172A;">{snap["before_util"]}%</span>
                 </div>
                 <div class="opt-progress-track">
                     <div class="opt-progress-fill-blue"></div>
@@ -765,13 +520,13 @@ def render_before_after_cards():
             <div>
                 <div class="opt-tag-after">After (Optimized)</div>
                 <div class="opt-subtext" style="margin-top:0.35rem;">Unmet Demand</div>
-                <div class="opt-num-large" style="color:#059669 !important;">5</div>
+                <div class="opt-num-large" style="color:#059669 !important;">{snap["after_unmet"]}</div>
                 <div class="opt-subtext">(patients)</div>
             </div>
             <div style="margin-top:0.6rem;">
                 <div style="display:flex; justify-content:space-between; font-size:0.75rem; font-weight:700;">
                     <span style="color:#64748B;">Resource Utilization</span>
-                    <span style="color:#10B981;">86%</span>
+                    <span style="color:#10B981;">{snap["after_util"]}%</span>
                 </div>
                 <div class="opt-progress-track">
                     <div class="opt-progress-fill-green"></div>
@@ -785,10 +540,11 @@ def create_optimization_impact_chart():
     """
     Renders the Optimization Impact bar chart comparing Before vs After for Beds, Staff, and ORs.
     """
+    snap = get_dashboard_optimization_snapshot()
     fig = go.Figure()
-    categories = ["Beds", "Staff", "ORs"]
-    before_vals = [52, 54, 53]
-    after_vals = [65, 68, 67]
+    categories = snap["categories"]
+    before_vals = snap["before_vals"]
+    after_vals = snap["after_vals"]
 
     fig.add_trace(go.Bar(
         x=categories,
@@ -913,17 +669,24 @@ def render_whatif_simulator_card():
 
 def render_recent_forecasts_table():
     """
-    Renders the Recent Forecasts table with dynamic IST telemetry timestamps.
+    Renders the Recent Forecasts table from ML evaluation outputs and census metrics.
     """
-    from config import get_ist_now
-    now = get_ist_now()
-    telemetry_time = (now - timedelta(minutes=now.minute % 15)).strftime("%b %d, %H:%M")
+    fc_snap = get_recent_forecasts_snapshot()
+    rows_html = []
+    for item in fc_snap["rows"]:
+        rows_html.append(f"""
+                <tr style="border-bottom:1px solid #F1F5F9;">
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">{escape_html(item['target'])}</td>
+                    <td style="padding:0.4rem 0.3rem; color:#64748B;">{escape_html(item['model'])}</td>
+                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">{escape_html(item['forecast'])}</td>
+                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">{escape_html(item['confidence'])}</span></td>
+                </tr>""")
 
     return f"""
     <div class="dashboard-panel" style="margin-top:0; margin-bottom:0.75rem; overflow-x:auto;">
         <div class="panel-header" style="margin-bottom:0.4rem; flex-wrap:wrap; gap:0.25rem;">
             <div class="panel-title" style="font-size:0.88rem;"><span style="color:#2563EB;">📈</span> {t('recent_forecasts_hdr')}</div>
-            <span style="font-size:0.68rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{telemetry_time} IST</b></span>
+            <span style="font-size:0.68rem; color:#64748B;">{t('telemetry_sync_lbl')} <b style="color:#0F172A;">{escape_html(fc_snap['timestamp'])}</b></span>
         </div>
         <table style="width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.74rem;">
             <thead>
@@ -935,30 +698,7 @@ def render_recent_forecasts_table():
                 </tr>
             </thead>
             <tbody>
-                <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Emergency Arrivals</td>
-                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">187 (±12)</td>
-                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">89%</span></td>
-                </tr>
-                <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Inpatient Admissions</td>
-                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Random Forest</td>
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">48 (±4)</td>
-                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">86%</span></td>
-                </tr>
-                <tr style="border-bottom:1px solid #F1F5F9;">
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">ICU Admissions</td>
-                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Gradient Boost</td>
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">4 (±1)</td>
-                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">91%</span></td>
-                </tr>
-                <tr>
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A;">Scheduled Surgeries</td>
-                    <td style="padding:0.4rem 0.3rem; color:#64748B;">Multi-Reg.</td>
-                    <td style="padding:0.4rem 0.3rem; font-weight:700; color:#0F172A; white-space:nowrap;">12 (±2)</td>
-                    <td style="padding:0.4rem 0.3rem; text-align:right;"><span style="background:#DCFCE7; color:#15803D; font-weight:700; padding:0.12rem 0.42rem; border-radius:12px; font-size:0.69rem;">94%</span></td>
-                </tr>
+                {''.join(rows_html)}
             </tbody>
         </table>
     </div>

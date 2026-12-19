@@ -10,9 +10,10 @@ import sqlite3
 import threading
 import time
 import re
-from datetime import datetime
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
+
+from config import utc_now_naive, utc_now_str
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -623,7 +624,7 @@ def authenticate_user(
         print(f"[Auth] Notice during rehash-on-login upgrade: {e}")
 
     # Update last login timestamp
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = utc_now_str()
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
@@ -854,7 +855,7 @@ def log_audit_event(
     Never logs plaintext passwords, tokens, or sensitive patient identifiable keys.
     """
     with _AUDIT_LOG_LOCK:
-        now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = utc_now_str()
 
         # Local SQLite serialized append
         prev_hash = "GENESIS"
@@ -909,7 +910,7 @@ def log_audit_event(
                             INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
                             VALUES (:ts, :act_user, :act_role, :action, :tgt_id, :tgt_type, :status, :details, :phash, :rhash);
                         """), {
-                            "ts": datetime.utcnow(),
+                            "ts": utc_now_naive(),
                             "act_user": actor_username,
                             "act_role": actor_role,
                             "action": action,
@@ -1114,7 +1115,7 @@ def create_new_user(
         raise ValueError(f"User account '{clean_user}' already exists.")
 
     pw_hash, salt = hash_password(password.strip())
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = utc_now_str()
     must_change_int = 1 if must_change_password else 0
 
     # 1. SQLite insert
@@ -1141,7 +1142,7 @@ def create_new_user(
                     ON CONFLICT (username) DO NOTHING;
                 """), {
                     "u": clean_user, "h": pw_hash, "s": salt, "r": clean_role,
-                    "fn": clean_name, "d": clean_dept, "ts": datetime.utcnow(), "mcp": bool(must_change_password)
+                    "fn": clean_name, "d": clean_dept, "ts": utc_now_naive(), "mcp": bool(must_change_password)
                 })
     except Exception as e:
         print(f"[Auth] Warning writing new user to Postgres: {e}")
@@ -1512,7 +1513,7 @@ def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
 
     curr_hash = latest["record_hash"] if latest else "GENESIS"
     checkpoint_data = {
-        "checkpoint_timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "checkpoint_timestamp": f"{utc_now_str()} UTC",
         "total_records": total_count,
         "latest_record_id": latest["id"] if latest else 0,
         "latest_record_hash": curr_hash,
@@ -1618,7 +1619,7 @@ def provision_initial_admin(
         raise ValueError(f"Initial administrator password invalid: {msg}")
 
     pw_hash, salt = hash_password(initial_pw)
-    now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_ts = utc_now_str()
 
     # Insert into SQLite
     conn = get_sqlite_conn()

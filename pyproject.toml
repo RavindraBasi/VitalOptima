@@ -63,6 +63,10 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "slow: long-running benchmark or AppTest integration suites",
+    "integration: tests requiring local HTTP servers or multi-process DB contention",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",

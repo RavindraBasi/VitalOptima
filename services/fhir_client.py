@@ -55,12 +55,43 @@ class FhirPermanentError(FhirClientError):
 
 
 _SUPPORTED_TYPES = {"Patient", "Encounter", "Location", "Bundle", "CapabilityStatement"}
+_LOCAL_HTTP_HOSTS = {"localhost", "127.0.0.1", "::1", "hapi-fhir"}
+
+
+def _validate_fhir_base_url(url: str, has_bearer: bool = False) -> str:
+    """Ensure FHIR base URL uses HTTP(S), has a valid host, and protects bearer tokens."""
+    cleaned = str(url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        raise FhirPermanentError(
+            f"Invalid FHIR_BASE_URL '{cleaned}': expected http:// or https:// URL with hostname."
+        )
+    host = (parsed.hostname or "").lower()
+    if (
+        has_bearer
+        and scheme == "http"
+        and host not in _LOCAL_HTTP_HOSTS
+        and os.getenv("FHIR_ALLOW_INSECURE_HTTP", "false").lower() != "true"
+    ):
+        raise FhirPermanentError(
+            f"Refusing to send FHIR_AUTH_TOKEN over insecure http:// to remote host '{host}'."
+        )
+    return cleaned
+
+
+def _validate_resource_id(resource_type: str, resource_id: str) -> str:
+    """Validate FHIR resource identifier to prevent path traversal or query injection."""
+    rid = str(resource_id or "").strip()
+    if not rid or any(ch in rid for ch in ("/", "\\", "..", "?", "#")) or any(c.isspace() for c in rid):
+        raise FhirPermanentError(f"Invalid {resource_type} resource ID: '{resource_id}'.")
+    return rid
 
 
 def get_fhir_base_url(override_url: Optional[str] = None) -> str:
-    """Resolve the configured HAPI FHIR base URL from override or environment."""
+    """Resolve and validate the configured HAPI FHIR base URL from override or environment."""
     raw = override_url or os.getenv("FHIR_BASE_URL") or config.FHIR_BASE_URL
-    return str(raw).strip().rstrip("/")
+    return _validate_fhir_base_url(str(raw), has_bearer=bool(os.getenv("FHIR_AUTH_TOKEN", "").strip()))
 
 
 def _fallback_validate_fhir_resource(resource_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -124,6 +155,24 @@ class FhirClient:
         bearer = os.getenv("FHIR_AUTH_TOKEN", "").strip()
         if bearer:
             self._headers["Authorization"] = f"Bearer {bearer}"
+        self._http_client: Optional["_httpx_types.Client"] = None
+
+    def close(self) -> None:
+        """Close pooled HTTP transport resources when initialized."""
+        if self._http_client is not None:
+            try:
+                self._http_client.close()
+            finally:
+                self._http_client = None
+
+    def _get_httpx_client(self) -> "_httpx_types.Client":
+        """Lazily initialize a reusable pooled httpx.Client."""
+        if self._http_client is None:
+            self._http_client = httpx.Client(
+                timeout=self.timeout_seconds,
+                transport=self._transport,
+            )
+        return self._http_client
 
     def _request_urllib(
         self,
@@ -133,6 +182,9 @@ class FhirClient:
         json_body: Optional[Dict[str, Any]] = None,
     ) -> tuple[int, str]:
         """Stdlib HTTP transport used when optional httpx package is unavailable."""
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise FhirPermanentError(f"Blocked non-HTTP URL scheme: '{parsed.scheme}'")
         if params:
             qs = urllib.parse.urlencode(params)
             sep = "&" if "?" in url else "?"
@@ -140,7 +192,7 @@ class FhirClient:
         data_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else None
         req = urllib.request.Request(url=url, data=data_bytes, method=method.upper(), headers=self._headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310  # nosec B310
                 return resp.status, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8", errors="replace")
@@ -157,14 +209,14 @@ class FhirClient:
         url = f"{self.base_url}/{path.lstrip('/')}"
         if httpx is not None:
             try:
-                with httpx.Client(timeout=self.timeout_seconds, transport=self._transport) as client:
-                    resp = client.request(
-                        method=method,
-                        url=url,
-                        params=params,
-                        json=json_body,
-                        headers=self._headers,
-                    )
+                client = self._get_httpx_client()
+                resp = client.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    headers=self._headers,
+                )
                 status_code = resp.status_code
                 body_text = resp.text
             except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
@@ -244,19 +296,17 @@ class FhirClient:
 
     def read_resource(self, resource_type: str, resource_id: str) -> Dict[str, Any]:
         """GET a single FHIR resource by type and ID."""
-        if not resource_id or not str(resource_id).strip():
-            raise FhirPermanentError(f"Missing {resource_type} resource ID.")
-        res = self._request("GET", f"/{resource_type}/{str(resource_id).strip()}")
+        rid = _validate_resource_id(resource_type, resource_id)
+        res = self._request("GET", f"/{resource_type}/{rid}")
         if res.get("resourceType") != resource_type:
             raise FhirPermanentError(f"Expected {resource_type}, got {res.get('resourceType')}")
         return res
 
     def update_resource(self, resource_type: str, resource_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Validate and PUT an updated FHIR resource."""
-        if not resource_id or not str(resource_id).strip():
-            raise FhirPermanentError(f"Missing {resource_type} ID for update.")
+        rid = _validate_resource_id(resource_type, resource_id)
         body = dict(payload)
-        body["id"] = str(resource_id).strip()
+        body["id"] = rid
         validated = validate_fhir_resource(resource_type, body)
         updated = self._request("PUT", f"/{resource_type}/{body['id']}", json_body=validated)
         if updated.get("resourceType") != resource_type:

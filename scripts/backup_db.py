@@ -9,7 +9,7 @@ import argparse
 import hashlib
 import sqlite3
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -40,10 +40,10 @@ def main():
     backups_dir = BASE_DIR / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
 
-    dest_path = Path(args.output) if args.output else backups_dir / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
+    dest_path = Path(args.output) if args.output else backups_dir / f"vitaloptima_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.db"
 
     print(f"[*] Initiating atomic zero-downtime backup to: {dest_path}")
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
 
     try:
         created_path = backup_database(dest_path)
@@ -70,7 +70,7 @@ def main():
 
     checksum = sha256_file(Path(created_path))
     file_size_kb = round(Path(created_path).stat().st_size / 1024, 2)
-    elapsed = (datetime.utcnow() - start_time).total_seconds()
+    elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
 
     print("[+] SUCCESS: Database backup created and verified.")
     print(f"    - File: {created_path}")

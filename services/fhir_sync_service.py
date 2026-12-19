@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 from config import FHIR_MAX_RETRIES, FHIR_VERSION
 from db.database import get_sqlite_connection
@@ -22,7 +25,7 @@ from services.fhir_client import (
 
 
 def _utc_now() -> datetime:
-    return datetime.utcnow()
+    return datetime.now(timezone.utc)
 
 
 def _utc_str(dt: Optional[datetime] = None) -> str:
@@ -61,7 +64,8 @@ def _extract_patient_age(fhir_patient: Dict[str, Any]) -> Optional[int]:
         year = int(str(birth_date)[:4])
         age = _utc_now().year - year
         return max(0, min(120, age))
-    except Exception:
+    except (TypeError, ValueError) as exc:
+        logger.debug("Unparseable FHIR birthDate '%s': %s", birth_date, exc)
         return None
 
 
