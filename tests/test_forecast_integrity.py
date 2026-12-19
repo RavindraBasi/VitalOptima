@@ -14,7 +14,6 @@ import pandas as pd
 from models.forecaster import (
     ACI_CONFIG,
     DemandForecaster,
-    DIURNAL_WEIGHTS_24H,
     aci_step_alpha,
     compute_mape,
     compute_split_conformal_quantile,

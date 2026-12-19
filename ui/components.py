@@ -7,9 +7,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import base64
 import html
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from config import ASSETS_DIR
 
 def escape_html(value) -> str:
     """Safely escape dynamic values before embedding into HTML templates."""
@@ -959,7 +958,6 @@ def render_footer():
     """)
 
 
-from ui.ai_summary_panel import render_floating_ai_assistant
 
 
 def render_metric_card(title: str, value: str, subtext: str, card_type: str = "default", icon: str = "") -> None:
