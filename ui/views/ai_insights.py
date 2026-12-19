@@ -483,7 +483,7 @@ def show_ai_insights():
             st.markdown("##### ⚖️ Out-of-Sample Holdout Metrics (80/20 Split)")
             if not metrics_df.empty:
                 # Highlight available numeric columns safely to avoid KeyError
-                avail_numeric = [c for c in ["MAE", "RMSE", "WAPE_pct", "WAPE"] if c in metrics_df.columns]
+                avail_numeric = [c for c in ["MAE", "RMSE", "WAPE_pct", "WAPE", "MAPE_pct", "MAPE"] if c in metrics_df.columns]
                 if avail_numeric:
                     st.dataframe(
                         metrics_df.style.highlight_min(subset=avail_numeric, color="#DCFCE7", axis=0),
