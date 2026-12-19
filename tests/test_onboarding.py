@@ -226,3 +226,54 @@ def test_onboarding_per_user_isolation(tmp_path):
         assert get_persisted_onboarding_status("officer_beta", db_path=str(db_file)) == "skipped"
     finally:
         db_mod.DB_PATH = orig
+
+
+def test_onboarding_multi_user_session_switch_and_pref_isolation(tmp_path, monkeypatch):
+    import db.database as db_mod
+    from types import SimpleNamespace
+    import services.onboarding_service as onb_svc
+
+    db_file = tmp_path / "onb_switch.db"
+    monkeypatch.setattr(db_mod, "DB_PATH", db_file)
+    db_mod.init_db()
+
+    fake_st = SimpleNamespace(session_state={})
+    monkeypatch.setattr(onb_svc, "_get_st", lambda: fake_st)
+
+    # Seed unrelated preferences for User A
+    db_mod.set_user_preference("language", "te", db_path=str(db_file))
+    db_mod.set_user_preference("audio_volume", "0.75", db_path=str(db_file))
+    onb_svc.mark_onboarding_status("user_a", "completed", db_path=str(db_file))
+
+    # User A requests replay -> opens at Step 1 without erasing completed status or other prefs
+    onb_svc.request_onboarding_replay("user_a")
+    assert fake_st.session_state["_onboarding_replay_requested"] is True
+    assert fake_st.session_state["_onboarding_step"] == 1
+    assert onb_svc.get_persisted_onboarding_status("user_a", db_path=str(db_file)) == "completed"
+    assert db_mod.get_user_preference("language", db_path=str(db_file)) == "te"
+    assert db_mod.get_user_preference("audio_volume", db_path=str(db_file)) == "0.75"
+
+    # Switch authenticated user to User B in the same session -> replay request must not leak
+    fake_st.session_state["_onboarding_step"] = 4
+    assert onb_svc.should_show_onboarding({"username": "user_b", "role": "ADMIN"}, db_path=str(db_file)) is True
+    assert fake_st.session_state["_onboarding_active_user"] == "user_b"
+    assert fake_st.session_state["_onboarding_replay_requested"] is False
+    assert fake_st.session_state["_onboarding_step"] == 1
+
+
+def test_onboarding_does_not_collide_with_notification_dialog(tmp_path, monkeypatch):
+    import db.database as db_mod
+    import streamlit as st
+    import ui.onboarding as onb_ui
+
+    db_file = tmp_path / "onb_collision.db"
+    monkeypatch.setattr(db_mod, "DB_PATH", db_file)
+    db_mod.init_db()
+
+    called = {"dialog": False}
+    monkeypatch.setattr(onb_ui, "_show_onboarding_dialog", lambda username: called.__setitem__("dialog", True))
+    monkeypatch.setitem(st.session_state, "vo_notif_dialog_open", True)
+
+    onb_ui.render_onboarding_if_needed({"username": "fresh_user", "role": "ADMIN"})
+    assert called["dialog"] is False
+    st.session_state.pop("vo_notif_dialog_open", None)
