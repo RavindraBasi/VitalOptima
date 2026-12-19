@@ -251,17 +251,18 @@ def test_voice_widget_renders_cleanly_without_exposed_keys_or_model_clutter(tmp_
     assert not any("voice_engine" in (sb.key or "") for sb in at_drawer.selectbox)
     assert not any("voice_key" in (ti.key or "") for ti in at_drawer.text_input)
 
-    # 2. Full-page AI Insights & Agent Q&A tab
-    at_agent = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
-    at_agent.session_state["authenticated_user"] = {
-        "username": "admin",
-        "role": "ADMIN",
-        "full_name": "Dr. Voice Tester",
-        "department": "Hospital Administration",
-        "must_change_password": False,
-    }
-    at_agent.session_state["current_page"] = "AI Insights & Agent"
-    at_agent.run()
-    assert not at_agent.exception, f"AI Insights raised exception: {at_agent.exception}"
-    assert not any("voice_engine" in (sb.key or "") for sb in at_agent.selectbox)
-    assert not any("voice_key" in (ti.key or "") for ti in at_agent.text_input)
+    # 2. Full-page AI Insights & Agent, What-if Simulator, and Historical Data & Records
+    for page_name in ("AI Insights & Agent", "What-if Simulator", "Historical Data & Records"):
+        at_page = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
+        at_page.session_state["authenticated_user"] = {
+            "username": "admin",
+            "role": "ADMIN",
+            "full_name": "Dr. Voice Tester",
+            "department": "Hospital Administration",
+            "must_change_password": False,
+        }
+        at_page.session_state["current_page"] = page_name
+        at_page.run()
+        assert not at_page.exception, f"{page_name} raised exception: {at_page.exception}"
+        assert not any("voice_engine" in (sb.key or "") for sb in at_page.selectbox)
+        assert not any("voice_key" in (ti.key or "") for ti in at_page.text_input)
