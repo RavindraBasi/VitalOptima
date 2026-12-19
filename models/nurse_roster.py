@@ -28,9 +28,9 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
@@ -56,12 +56,12 @@ except Exception:
 SHIFT_NAMES: Tuple[str, ...] = ("Morning", "Evening", "Night")
 SHIFT_HOURS: Dict[str, int] = {"Morning": 8, "Evening": 8, "Night": 8}
 SHIFT_TIMES: Dict[str, str] = {
-    "Morning": "07:00–15:00",
-    "Evening": "15:00–23:00",
-    "Night": "23:00–07:00",
+    "Morning": "06:00–14:00",
+    "Evening": "14:00–22:00",
+    "Night": "22:00–06:00",
 }
-SHIFT_START_HOUR: Dict[str, int] = {"Morning": 7, "Evening": 15, "Night": 23}
-SHIFT_END_HOUR: Dict[str, int] = {"Morning": 15, "Evening": 23, "Night": 31}  # +24 for next day 07:00
+SHIFT_START_HOUR: Dict[str, int] = {"Morning": 6, "Evening": 14, "Night": 22}
+SHIFT_END_HOUR: Dict[str, int] = {"Morning": 14, "Evening": 22, "Night": 30}  # +24 for next day 06:00
 
 DAY_NAMES: Tuple[str, ...] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -151,14 +151,196 @@ MAX_HOURS_PER_WEEK = 40
 MIN_REST_HOURS = 11
 MIN_DAYS_OFF = 2
 MAX_CONSECUTIVE_NIGHTS = 3
+MAX_CONSECUTIVE_WORKING_DAYS = 5
+DEFAULT_SHIFT_DURATION_HOURS = 8
 
-# Precomputed forbidden (shift_day_d, shift_day_d_plus_1) transitions violating 11h rest
-FORBIDDEN_TRANSITIONS: Tuple[Tuple[str, str], ...] = tuple(
-    (s1, s2)
-    for s1 in SHIFT_NAMES
-    for s2 in SHIFT_NAMES
-    if (24 + SHIFT_START_HOUR[s2] - SHIFT_END_HOUR[s1]) < MIN_REST_HOURS
-)
+
+def compute_forbidden_transitions(
+    min_rest_hours: int = MIN_REST_HOURS,
+    shift_duration_hours: int = DEFAULT_SHIFT_DURATION_HOURS,
+) -> Tuple[Tuple[str, str], ...]:
+    """Computes consecutive-day (shift_d, shift_d+1) transitions violating min_rest_hours."""
+    return tuple(
+        (s1, s2)
+        for s1 in SHIFT_NAMES
+        for s2 in SHIFT_NAMES
+        if (24 + SHIFT_START_HOUR[s2] - (SHIFT_START_HOUR[s1] + shift_duration_hours)) < min_rest_hours
+    )
+
+
+# Precomputed default forbidden transitions for 8h shifts / 11h rest
+FORBIDDEN_TRANSITIONS: Tuple[Tuple[str, str], ...] = compute_forbidden_transitions()
+
+
+@dataclass
+class EmploymentCategoryPolicy:
+    contracted_weekly_hours: int = 40
+    max_weekly_hours: int = 40
+    min_weekly_off_days: int = 2
+    priority: int = 1
+    is_reserve: bool = False
+
+
+def default_category_policies() -> Dict[str, EmploymentCategoryPolicy]:
+    return {
+        "Full-Time": EmploymentCategoryPolicy(
+            contracted_weekly_hours=40, max_weekly_hours=40, min_weekly_off_days=2, priority=1, is_reserve=False
+        ),
+        "Part-Time": EmploymentCategoryPolicy(
+            contracted_weekly_hours=24, max_weekly_hours=24, min_weekly_off_days=3, priority=2, is_reserve=False
+        ),
+        "Contract": EmploymentCategoryPolicy(
+            contracted_weekly_hours=32, max_weekly_hours=40, min_weekly_off_days=2, priority=3, is_reserve=False
+        ),
+        "Reserve": EmploymentCategoryPolicy(
+            contracted_weekly_hours=0, max_weekly_hours=40, min_weekly_off_days=2, priority=4, is_reserve=True
+        ),
+    }
+
+
+@dataclass
+class WorkforcePolicy:
+    target_weekly_hours: int = 40
+    max_weekly_hours: int = 40
+    min_weekly_off_days: int = 2
+    max_consecutive_working_days: int = 5
+    min_rest_hours: int = 11
+    max_consecutive_nights: int = 3
+    shift_duration_hours: int = 8
+    workload_balancing_weight: int = 40
+    reserve_workforce_pct: float = 10.0
+    category_policies: Dict[str, EmploymentCategoryPolicy] = field(default_factory=default_category_policies)
+    version: int = 0
+    updated_at: Optional[str] = None
+    updated_by: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target_weekly_hours": int(self.target_weekly_hours),
+            "max_weekly_hours": int(self.max_weekly_hours),
+            "min_weekly_off_days": int(self.min_weekly_off_days),
+            "max_consecutive_working_days": int(self.max_consecutive_working_days),
+            "min_rest_hours": int(self.min_rest_hours),
+            "max_consecutive_nights": int(self.max_consecutive_nights),
+            "shift_duration_hours": int(self.shift_duration_hours),
+            "workload_balancing_weight": int(self.workload_balancing_weight),
+            "reserve_workforce_pct": float(self.reserve_workforce_pct),
+            "category_policies": {k: asdict(v) for k, v in self.category_policies.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Optional[Dict[str, Any]]) -> "WorkforcePolicy":
+        if not raw:
+            return cls()
+        cats = default_category_policies()
+        raw_cats = raw.get("category_policies") or {}
+        for k, v in raw_cats.items():
+            if isinstance(v, EmploymentCategoryPolicy):
+                cats[k] = v
+            elif isinstance(v, dict):
+                cats[k] = EmploymentCategoryPolicy(
+                    contracted_weekly_hours=int(v.get("contracted_weekly_hours", cats.get(k, EmploymentCategoryPolicy()).contracted_weekly_hours)),
+                    max_weekly_hours=int(v.get("max_weekly_hours", cats.get(k, EmploymentCategoryPolicy()).max_weekly_hours)),
+                    min_weekly_off_days=int(v.get("min_weekly_off_days", cats.get(k, EmploymentCategoryPolicy()).min_weekly_off_days)),
+                    priority=int(v.get("priority", cats.get(k, EmploymentCategoryPolicy()).priority)),
+                    is_reserve=bool(v.get("is_reserve", cats.get(k, EmploymentCategoryPolicy()).is_reserve)),
+                )
+        meta = raw.get("_meta") or {}
+        return cls(
+            target_weekly_hours=int(raw.get("target_weekly_hours", 40)),
+            max_weekly_hours=int(raw.get("max_weekly_hours", 40)),
+            min_weekly_off_days=int(raw.get("min_weekly_off_days", 2)),
+            max_consecutive_working_days=int(raw.get("max_consecutive_working_days", 5)),
+            min_rest_hours=int(raw.get("min_rest_hours", 11)),
+            max_consecutive_nights=int(raw.get("max_consecutive_nights", 3)),
+            shift_duration_hours=int(raw.get("shift_duration_hours", 8)),
+            workload_balancing_weight=int(raw.get("workload_balancing_weight", 40)),
+            reserve_workforce_pct=float(raw.get("reserve_workforce_pct", 10.0)),
+            category_policies=cats,
+            version=int(meta.get("version", raw.get("version", 0)) or 0),
+            updated_at=meta.get("updated_at"),
+            updated_by=meta.get("updated_by"),
+        )
+
+
+def validate_workforce_policy(policy: WorkforcePolicy) -> List[str]:
+    """Validates policy parameters and returns human-readable error messages (empty = valid)."""
+    errs: List[str] = []
+    if not (4 <= policy.shift_duration_hours <= 12):
+        errs.append("Shift duration must be between 4 and 12 hours.")
+    if policy.target_weekly_hours < 0:
+        errs.append("Target weekly hours cannot be negative.")
+    if policy.max_weekly_hours <= 0:
+        errs.append("Maximum weekly hours must be greater than 0.")
+    if policy.target_weekly_hours > policy.max_weekly_hours:
+        errs.append(
+            f"Target weekly hours ({policy.target_weekly_hours}h) cannot exceed maximum weekly hours ({policy.max_weekly_hours}h)."
+        )
+    if not (0 <= policy.min_weekly_off_days <= 6):
+        errs.append("Minimum weekly OFF days must be between 0 and 6.")
+    if not (1 <= policy.max_consecutive_working_days <= 7):
+        errs.append("Maximum consecutive working days must be between 1 and 7.")
+    if not (0 <= policy.min_rest_hours <= 24):
+        errs.append("Minimum rest hours between shifts must be between 0 and 24.")
+    if not (0 <= policy.max_consecutive_nights <= 7):
+        errs.append("Maximum consecutive night shifts must be between 0 and 7.")
+    if not (0.0 <= policy.reserve_workforce_pct <= 80.0):
+        errs.append("Reserve workforce percentage must be between 0% and 80%.")
+    max_possible_hrs = (7 - policy.min_weekly_off_days) * policy.shift_duration_hours
+    if policy.target_weekly_hours > max_possible_hrs:
+        errs.append(
+            f"Target weekly hours ({policy.target_weekly_hours}h) exceeds maximum achievable hours "
+            f"({max_possible_hrs}h) given {policy.min_weekly_off_days} OFF days and {policy.shift_duration_hours}h shifts."
+        )
+    for cat_name, cp in policy.category_policies.items():
+        if cp.contracted_weekly_hours < 0 or cp.max_weekly_hours <= 0:
+            errs.append(f"Category '{cat_name}' must have non-negative contracted hours and positive max hours.")
+        if cp.contracted_weekly_hours > cp.max_weekly_hours:
+            errs.append(
+                f"Category '{cat_name}': contracted hours ({cp.contracted_weekly_hours}h) exceed max ({cp.max_weekly_hours}h)."
+            )
+        if not (0 <= cp.min_weekly_off_days <= 6):
+            errs.append(f"Category '{cat_name}': min weekly OFF days must be between 0 and 6.")
+    return errs
+
+
+def load_active_policy(db_path: Optional[Path] = None) -> WorkforcePolicy:
+    """Loads the active persisted WorkforcePolicy from the database, or defaults if none exists."""
+    try:
+        from db.database import get_active_workforce_policy
+        raw = get_active_workforce_policy(db_path=db_path)
+        if raw:
+            return WorkforcePolicy.from_dict(raw)
+    except Exception:
+        pass
+    return WorkforcePolicy()
+
+
+def save_active_policy(
+    policy: WorkforcePolicy,
+    updated_by: str = "Admin",
+    db_path: Optional[Path] = None,
+) -> int:
+    """Validates and persists a WorkforcePolicy version to the database."""
+    errs = validate_workforce_policy(policy)
+    if errs:
+        raise ValueError("Invalid workforce policy: " + " ".join(errs))
+    from db.database import save_workforce_policy
+    return save_workforce_policy(policy.to_dict(), updated_by=updated_by, db_path=db_path)
+
+
+def reset_active_policy(
+    updated_by: str = "Admin",
+    db_path: Optional[Path] = None,
+) -> WorkforcePolicy:
+    """Resets persisted policy to system defaults and returns the default WorkforcePolicy."""
+    default_pol = WorkforcePolicy()
+    try:
+        ver = save_active_policy(default_pol, updated_by=updated_by, db_path=db_path)
+        default_pol.version = ver
+    except Exception:
+        pass
+    return default_pol
 
 
 @dataclass(frozen=True)
@@ -168,6 +350,9 @@ class Nurse:
     home_department: str
     certified_departments: Tuple[str, ...]
     role: str = "Registered Nurse"
+    employment_type: str = "Full-Time"  # Full-Time, Part-Time, Reserve
+    contracted_hours: int = 40
+    max_weekly_hours: int = 40
     is_available: bool = True
     is_float: bool = False
     source_table: str = "staffing_roster"
@@ -250,13 +435,58 @@ def load_staff_pool_from_db(
         if "minimum_rest_hours_between_shifts" in sub.columns:
             min_rest_seen.append(int(sub["minimum_rest_hours_between_shifts"].max()))
 
-    nurses = build_nurse_pool(staff_counts=dept_counts, float_nurses=float_nurses, source_table="staffing_roster")
+    # Treat all eligible staff from `staffing_roster` as Full-Time (no separate Reserve pool).
+    # Surplus scheduled nurses on any shift are marked Available / Standby in Patient-Care Allocation.
+    nurses: List[Nurse] = []
+    prefix_map = {"ICU": "SR-ICU", "Emergency": "SR-ED", "General Ward": "SR-GW"}
+    for dept in DEPT_NURSE_RATIOS:
+        total_cnt = dept_counts.get(dept, 0)
+        pref = prefix_map[dept]
+        role = DEPT_DEFAULT_ROLE[dept]
+        for i in range(1, total_cnt + 1):
+            nurses.append(
+                Nurse(
+                    nurse_id=f"{pref}-{i:03d}",
+                    name=f"{role} #{i:03d} (Derived Pool)",
+                    home_department=dept,
+                    certified_departments=(dept,),
+                    role=role,
+                    employment_type="Full-Time",
+                    contracted_hours=40,
+                    max_weekly_hours=40,
+                    is_available=True,
+                    is_float=False,
+                    source_table="staffing_roster",
+                )
+            )
+    for i in range(1, max(0, int(float_nurses)) + 1):
+        nurses.append(
+            Nurse(
+                nurse_id=f"SR-FLT-{i:03d}",
+                name=f"Float Nurse #{i:03d} (Derived Pool)",
+                home_department="Float Pool",
+                certified_departments=tuple(DEPT_NURSE_RATIOS.keys()),
+                role="Float Nurse",
+                employment_type="Full-Time",
+                contracted_hours=40,
+                max_weekly_hours=40,
+                is_available=True,
+                is_float=True,
+                source_table="staffing_roster",
+            )
+        )
     metadata = {
         "table_used": "staffing_roster",
         "records_loaded": int(len(df_roster)),
         "eligible_roles": [k[1] for k in ELIGIBLE_ROSTER_ROLE_MAP],
         "excluded_roles": excluded_roles,
-        "missing_fields": ["staff_id", "staff_name", "individual_availability"],
+        "missing_fields": [
+            "staff_id",
+            "staff_name",
+            "individual_availability",
+            "employment_type",
+            "contracted_hours",
+        ],
         "max_working_hours": min(max_hours_seen) if max_hours_seen else MAX_HOURS_PER_WEEK,
         "min_rest_hours": max(min_rest_seen) if min_rest_seen else MIN_REST_HOURS,
         "department_counts": dept_counts,
@@ -304,6 +534,20 @@ def build_nurse_pool_from_records(staff_df: pd.DataFrame) -> List[Nurse]:
         if not role:
             role = DEPT_DEFAULT_ROLE[dept]
 
+        emp_type = str(row.get("employment_type") or "Full-Time").strip()
+        if emp_type.lower() in ("part-time", "part time", "pt"):
+            emp_type = "Part-Time"
+            default_contract, default_max = 24, 24
+        elif emp_type.lower() in ("reserve", "float", "prn"):
+            emp_type = "Reserve"
+            default_contract, default_max = 0, 40
+        else:
+            emp_type = "Full-Time"
+            default_contract, default_max = 40, 40
+
+        contracted_hrs = int(row.get("contracted_hours", default_contract) or default_contract)
+        max_hrs = int(row.get("max_weekly_hours", max(default_max, contracted_hrs)) or default_max)
+
         seen_ids.add(sid)
         nurses.append(
             Nurse(
@@ -312,6 +556,9 @@ def build_nurse_pool_from_records(staff_df: pd.DataFrame) -> List[Nurse]:
                 home_department=dept,
                 certified_departments=(dept,),
                 role=role,
+                employment_type=emp_type,
+                contracted_hours=contracted_hrs,
+                max_weekly_hours=max_hrs,
                 is_available=True,
                 is_float=False,
                 source_table="staff_records",
@@ -432,20 +679,23 @@ def verify_roster(
     nurses: List[Nurse],
     requirements: Dict[Tuple[int, str, str], Dict[str, int]],
     num_days: int = 7,
-    max_hours_per_week: int = MAX_HOURS_PER_WEEK,
-    min_rest_hours: int = MIN_REST_HOURS,
-    max_consecutive_nights: int = MAX_CONSECUTIVE_NIGHTS,
-    min_days_off: int = MIN_DAYS_OFF,
+    max_hours_per_week: Optional[int] = None,
+    min_rest_hours: Optional[int] = None,
+    max_consecutive_nights: Optional[int] = None,
+    min_days_off: Optional[int] = None,
+    policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Independently verifies every labor, safety, certification, and ratio rule
-    directly from the generated assignment rows.
-
-    Distinguishes:
-      - labor_rule_violations: violations of nurse safety/labor/skill rules (target = 0)
-      - ratio_shortfall_slots: shift slots where assigned nurses < ratio-required nurses
-      - total_nurse_shortfall: sum of missing nurse-shifts across all slots
+    Independently verifies every labor, safety, certification, contractual, and ratio rule
+    directly from the generated assignment rows against the active WorkforcePolicy.
     """
+    pol = WorkforcePolicy.from_dict(policy) if isinstance(policy, dict) else (policy or WorkforcePolicy())
+    eff_max_hours = pol.max_weekly_hours if max_hours_per_week is None else max_hours_per_week
+    eff_min_rest = pol.min_rest_hours if min_rest_hours is None else min_rest_hours
+    eff_max_nights = pol.max_consecutive_nights if max_consecutive_nights is None else max_consecutive_nights
+    eff_min_off = pol.min_weekly_off_days if min_days_off is None else min_days_off
+    eff_shift_dur = pol.shift_duration_hours
+    eff_max_consec_days = pol.max_consecutive_working_days
     nurse_map = {n.nurse_id: n for n in nurses}
     by_nurse_day: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
     assigned_per_slot: Dict[Tuple[int, str, str], int] = {}
@@ -475,7 +725,7 @@ def verify_roster(
         "status": "PASS" if r1_count == 0 else "FAIL",
     })
 
-    # Rule 2: Minimum rest hours between consecutive shifts (>= 11h)
+    # Rule 2: Minimum rest hours between consecutive shifts
     r2_count = 0
     for nurse in nurses:
         for d in range(num_days - 1):
@@ -483,63 +733,81 @@ def verify_roster(
             tomorrow = by_nurse_day.get((nurse.nurse_id, d + 1), [])
             for a1 in today:
                 for a2 in tomorrow:
-                    rest = 24 + SHIFT_START_HOUR[a2["shift"]] - SHIFT_END_HOUR[a1["shift"]]
-                    if rest < min_rest_hours:
+                    rest = 24 + SHIFT_START_HOUR[a2["shift"]] - (SHIFT_START_HOUR[a1["shift"]] + eff_shift_dur)
+                    if rest < eff_min_rest:
                         r2_count += 1
                         violations.append(
                             f"Rule 2 violation: {nurse.nurse_id} worked {a1['shift']} (day {d + 1}) "
-                            f"then {a2['shift']} (day {d + 2}) with only {rest}h rest (< {min_rest_hours}h)."
+                            f"then {a2['shift']} (day {d + 2}) with only {rest}h rest (< {eff_min_rest}h)."
                         )
     rule_checks.append({
-        "rule": f"Minimum {min_rest_hours}h rest between consecutive shifts",
+        "rule": f"Minimum {eff_min_rest}h rest between consecutive shifts",
         "category": "Safety / Labor",
-        "limit": f">= {min_rest_hours}h rest",
+        "limit": f">= {eff_min_rest}h rest",
         "violations": r2_count,
         "status": "PASS" if r2_count == 0 else "FAIL",
     })
 
-    # Rule 3: Maximum 40 working hours per nurse per 7-day week
+    # Rule 3: Maximum weekly working hours (policy cap & category/contractual cap)
     r3_count = 0
     nurse_hours: Dict[str, int] = {}
     for nurse in nurses:
         hrs = sum(
-            SHIFT_HOURS[r["shift"]]
+            eff_shift_dur
             for d in range(num_days)
             for r in by_nurse_day.get((nurse.nurse_id, d), [])
         )
         nurse_hours[nurse.nurse_id] = hrs
-        if hrs > max_hours_per_week:
+        cat_pol = pol.category_policies.get(nurse.employment_type)
+        cat_max = cat_pol.max_weekly_hours if cat_pol else eff_max_hours
+        eff_nurse_max = min(eff_max_hours, nurse.max_weekly_hours, cat_max)
+        if hrs > eff_nurse_max:
             r3_count += 1
             violations.append(
-                f"Rule 3 violation: {nurse.nurse_id} scheduled {hrs}h (> {max_hours_per_week}h max)."
+                f"Rule 3 violation: {nurse.nurse_id} scheduled {hrs}h (> {eff_nurse_max}h policy/contract max)."
             )
     rule_checks.append({
-        "rule": f"Maximum {max_hours_per_week} working hours per week",
-        "category": "Labor",
-        "limit": f"<= {max_hours_per_week}h / {num_days} days",
+        "rule": f"Maximum {eff_max_hours}h/week & contractual hour limits",
+        "category": "Labor / Contract",
+        "limit": f"<= min({eff_max_hours}h, contract_max)",
         "violations": r3_count,
         "status": "PASS" if r3_count == 0 else "FAIL",
     })
 
-    # Rule 4: Minimum 2 days off per 7-day week
+    # Rule 4: Minimum weekly OFF days & max consecutive working days
     r4_count = 0
     for nurse in nurses:
+        cat_pol = pol.category_policies.get(nurse.employment_type)
+        req_off = max(eff_min_off, cat_pol.min_weekly_off_days) if cat_pol else eff_min_off
         days_worked = sum(1 for d in range(num_days) if by_nurse_day.get((nurse.nurse_id, d)))
         days_off = num_days - days_worked
-        if days_off < min_days_off:
+        if days_off < req_off:
             r4_count += 1
             violations.append(
-                f"Rule 4 violation: {nurse.nurse_id} has only {days_off} days off (< {min_days_off})."
+                f"Rule 4 violation: {nurse.nurse_id} has only {days_off} days off (< {req_off})."
             )
+        # Max consecutive working days
+        work_streak = 0
+        for d in range(num_days):
+            if by_nurse_day.get((nurse.nurse_id, d)):
+                work_streak += 1
+                if work_streak > eff_max_consec_days:
+                    r4_count += 1
+                    violations.append(
+                        f"Rule 4b violation: {nurse.nurse_id} worked {work_streak} consecutive days (> {eff_max_consec_days})."
+                    )
+                    break
+            else:
+                work_streak = 0
     rule_checks.append({
-        "rule": f"Minimum {min_days_off} days off per {num_days}-day week",
+        "rule": f"Minimum {eff_min_off} OFF days & <= {eff_max_consec_days} consecutive work days",
         "category": "Labor",
-        "limit": f">= {min_days_off} days off",
+        "limit": f">= {eff_min_off} OFF, <= {eff_max_consec_days} consec",
         "violations": r4_count,
         "status": "PASS" if r4_count == 0 else "FAIL",
     })
 
-    # Rule 5: Maximum 3 consecutive night shifts
+    # Rule 5: Maximum consecutive night shifts
     r5_count = 0
     for nurse in nurses:
         streak = 0
@@ -551,33 +819,39 @@ def verify_roster(
                 max_streak = max(max_streak, streak)
             else:
                 streak = 0
-        if max_streak > max_consecutive_nights:
+        if max_streak > eff_max_nights:
             r5_count += 1
             violations.append(
                 f"Rule 5 violation: {nurse.nurse_id} worked {max_streak} consecutive nights "
-                f"(> {max_consecutive_nights})."
+                f"(> {eff_max_nights})."
             )
     rule_checks.append({
-        "rule": f"Maximum {max_consecutive_nights} consecutive night shifts",
+        "rule": f"Maximum {eff_max_nights} consecutive night shifts",
         "category": "Fatigue Safety",
-        "limit": f"<= {max_consecutive_nights} nights",
+        "limit": f"<= {eff_max_nights} nights",
         "violations": r5_count,
         "status": "PASS" if r5_count == 0 else "FAIL",
     })
 
-    # Rule 6: Skill / department certification match
+    # Rule 6: Skill / department certification & duplicate-assignment guard
     r6_count = 0
+    seen_assign_keys: set[Tuple[str, int, str]] = set()
     for row in assignments:
         nurse = nurse_map.get(row["nurse_id"])
-        if nurse is None or row["department"] not in nurse.certified_departments:
+        if nurse is None or row["department"] not in nurse.certified_departments or not nurse.is_available:
             r6_count += 1
             violations.append(
-                f"Rule 6 violation: {row['nurse_id']} is not certified for {row['department']}."
+                f"Rule 6 violation: {row['nurse_id']} is not eligible/available for {row['department']}."
             )
+        ak = (row["nurse_id"], int(row["day_idx"]), row["shift"])
+        if ak in seen_assign_keys:
+            r6_count += 1
+            violations.append(f"Rule 6 violation: duplicate assignment for {ak}.")
+        seen_assign_keys.add(ak)
     rule_checks.append({
-        "rule": "Skill & department certification match",
+        "rule": "Skill, department & availability match (no duplicates)",
         "category": "Clinical Governance",
-        "limit": "100% certified",
+        "limit": "100% eligible",
         "violations": r6_count,
         "status": "PASS" if r6_count == 0 else "FAIL",
     })
@@ -622,11 +896,57 @@ def verify_roster(
     hours_list = list(nurse_hours.values())
     avg_hours = sum(hours_list) / max(1, len(hours_list))
     max_hours_actual = max(hours_list) if hours_list else 0
-    utilization_pct = 100.0 * avg_hours / max(1, max_hours_per_week)
+    utilization_pct = 100.0 * avg_hours / max(1, eff_max_hours)
+
+    active_nurses = [n for n in nurses if nurse_hours[n.nurse_id] > 0]
+    active_hours = [nurse_hours[n.nurse_id] for n in active_nurses]
+    reserve_count = len(nurses) - len(active_nurses)
+    avg_hours_active = sum(active_hours) / max(1, len(active_hours))
+    active_cap_hours = sum(
+        min(
+            eff_max_hours,
+            n.max_weekly_hours,
+            pol.category_policies[n.employment_type].max_weekly_hours if n.employment_type in pol.category_policies else eff_max_hours,
+        )
+        for n in active_nurses
+    )
+    active_utilization_pct = 100.0 * sum(active_hours) / max(1, active_cap_hours) if active_nurses else 0.0
+
+    underutilized_staff = 0
+    staff_meeting_target = 0
+    for n in active_nurses:
+        hrs = nurse_hours[n.nurse_id]
+        cat_pol = pol.category_policies.get(n.employment_type)
+        if n.source_table.startswith("staffing_roster"):
+            target = pol.target_weekly_hours
+        elif n.contracted_hours > 0:
+            target = n.contracted_hours
+        elif cat_pol and cat_pol.contracted_weekly_hours > 0:
+            target = cat_pol.contracted_weekly_hours
+        else:
+            target = pol.target_weekly_hours
+        if hrs >= max(eff_shift_dur, target - eff_shift_dur):
+            staff_meeting_target += 1
+        else:
+            underutilized_staff += 1
+
+    overstaffed_shifts = sum(
+        max(0, assigned_per_slot.get(k, 0) - req["required_nurses"])
+        for k, req in requirements.items()
+    )
+    if len(active_hours) > 1:
+        mean_ah = avg_hours_active
+        hours_std_active = math.sqrt(sum((h - mean_ah) ** 2 for h in active_hours) / len(active_hours))
+        max_min_gap_active = max(active_hours) - min(active_hours)
+    else:
+        hours_std_active = 0.0
+        max_min_gap_active = 0
 
     return {
         "rule_checks": rule_checks,
         "total_available_nurses": len(nurses),
+        "active_workforce": len(active_nurses),
+        "reserve_capacity": reserve_count,
         "total_assigned_shifts": len(assignments),
         "labor_rule_violations": labor_violations,
         "ratio_shortfall_slots": ratio_shortfall_slots,
@@ -640,11 +960,18 @@ def verify_roster(
         "total_required_nurse_shifts": total_required_nurse_shifts,
         "total_filled_nurse_shifts": total_filled_nurse_shifts,
         "total_nurse_shortfall": total_nurse_shortfall,
+        "overstaffed_shifts": overstaffed_shifts,
         "nurse_shift_coverage_pct": round(nurse_shift_coverage_pct, 1),
         "estimated_uncovered_patient_shifts": round(total_patients_uncovered, 1),
         "avg_weekly_hours": round(avg_hours, 1),
+        "avg_weekly_hours_active": round(avg_hours_active, 1),
         "max_weekly_hours": max_hours_actual,
         "utilization_pct": round(utilization_pct, 1),
+        "active_utilization_pct": round(active_utilization_pct, 1),
+        "staff_meeting_target": staff_meeting_target,
+        "underutilized_staff": underutilized_staff,
+        "hours_std_active": round(hours_std_active, 2),
+        "max_min_hours_gap_active": max_min_gap_active,
     }
 
 
@@ -675,34 +1002,28 @@ class NurseRosterOptimizer:
         nurses: Optional[List[Nurse]] = None,
         staff_df: Optional[pd.DataFrame] = None,
         use_db_staff: bool = True,
+        policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
-        Builds and solves the CP-SAT nurse rostering problem.
-
-        Uses exact department decomposition when float_nurses == 0 (since dedicated
-        pools are mathematically independent) plus two-phase lexicographic optimization:
-          Phase 1: Minimize total acuity-ratio shortfall (proves minimum deficit fast).
-          Phase 2: Lock shortfall at optimum, then balance workload and night equity.
-
-        Args:
-            staff_counts: Optional nurses per department override (used for What-If).
-            float_nurses: Cross-certified float nurses usable in any department.
-            num_days: Scheduling horizon (default 7).
-            start_date: Optional YYYY-MM-DD start date.
-            surge_multiplier: Demand multiplier on patient census.
-            forecast_daily_arrivals: Optional 7-day forecasted daily ED arrivals.
-            require_full_coverage: If True, forbids shortfall slack (returns INFEASIBLE
-                if understaffed). If False, minimizes shortfall while strictly enforcing
-                all labor and safety constraints.
-            nurses: Optional explicit list of Nurse objects.
-            staff_df: Optional DataFrame of individual staff records.
-            use_db_staff: If True and no explicit pool/counts given, loads eligible
-                staff from VitalOptima's existing `staffing_roster` database table.
+        Builds and solves the CP-SAT nurse rostering problem using the active
+        WorkforcePolicy (loaded from DB if `policy` is None).
         """
         if not CPSAT_AVAILABLE or cp_model is None:
             raise RuntimeError("OR-Tools CP-SAT is required for nurse roster optimization.")
 
         t0 = time.perf_counter()
+        active_pol = (
+            WorkforcePolicy.from_dict(policy)
+            if isinstance(policy, dict)
+            else (policy if policy is not None else load_active_policy())
+        )
+        eff_max_shifts_global = min(
+            max_shifts_per_week,
+            max(1, active_pol.max_weekly_hours // max(1, active_pol.shift_duration_hours)),
+            max(1, num_days - active_pol.min_weekly_off_days),
+        )
+        eff_max_nights = min(max_consecutive_nights, active_pol.max_consecutive_nights)
+
         data_source_info: Dict[str, Any] = {}
         if nurses is not None:
             data_source_info = {"table_used": "explicit_nurse_pool", "total_eligible_staff": len(nurses)}
@@ -712,7 +1033,7 @@ class NurseRosterOptimizer:
         elif staff_counts is None and use_db_staff:
             nurses, data_source_info = load_staff_pool_from_db(
                 float_nurses=float_nurses,
-                max_shifts_per_week=max_shifts_per_week,
+                max_shifts_per_week=eff_max_shifts_global,
             )
         else:
             nurses = build_nurse_pool(staff_counts=staff_counts, float_nurses=float_nurses)
@@ -751,8 +1072,9 @@ class NurseRosterOptimizer:
                     day_labels=day_labels,
                     num_days=num_days,
                     require_full_coverage=require_full_coverage,
-                    max_shifts_per_week=max_shifts_per_week,
-                    max_consecutive_nights=max_consecutive_nights,
+                    max_shifts_per_week=eff_max_shifts_global,
+                    max_consecutive_nights=eff_max_nights,
+                    policy=active_pol,
                 )
                 sub_statuses.append(sub["status"])
                 all_optimal = all_optimal and sub["is_optimal"]
@@ -784,8 +1106,9 @@ class NurseRosterOptimizer:
                 day_labels=day_labels,
                 num_days=num_days,
                 require_full_coverage=require_full_coverage,
-                max_shifts_per_week=max_shifts_per_week,
-                max_consecutive_nights=max_consecutive_nights,
+                max_shifts_per_week=eff_max_shifts_global,
+                max_consecutive_nights=eff_max_nights,
+                policy=active_pol,
             )
             if sub["status"] not in ("OPTIMAL", "FEASIBLE"):
                 return self._build_infeasible_result(
@@ -808,41 +1131,93 @@ class NurseRosterOptimizer:
 
         solve_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-        # Build roster DataFrame (one row per nurse)
+        # Separate Attendance vs Patient-Care Allocation per (d, shift, dept)
+        # First `req_nurses` attending on slot are Patient Care Assigned; surplus are Available / Standby.
+        slot_counters: Dict[Tuple[int, str, str], int] = {}
+        nurse_care_counts: Dict[str, int] = {n.nurse_id: 0 for n in nurses}
+        nurse_standby_counts: Dict[str, int] = {n.nurse_id: 0 for n in nurses}
+        for a in assignments:
+            slot_key = (int(a["day_idx"]), a["shift"], a["department"])
+            req_n = requirements[slot_key]["required_nurses"]
+            idx_in_slot = slot_counters.get(slot_key, 0)
+            slot_counters[slot_key] = idx_in_slot + 1
+            if idx_in_slot < req_n:
+                a["duty_status"] = "Patient Care Assigned"
+                nurse_care_counts[a["nurse_id"]] += 1
+                cell_lbl = f"{a['shift']} (Care)"
+            else:
+                a["duty_status"] = "Available / Standby"
+                nurse_standby_counts[a["nurse_id"]] += 1
+                cell_lbl = f"{a['shift']} (Standby)"
+            if a.get("is_float"):
+                cell_lbl = f"{cell_lbl} [{a['department'][:2]}]"
+            roster_grid[a["nurse_id"]][a["day_label"]] = cell_lbl
+
+        # Build TABLE A: Workforce Attendance Roster (one row per nurse)
+        shift_dur = active_pol.shift_duration_hours
         roster_rows = []
         for nurse in nurses:
+            shifts_cnt = nurse_shift_counts[nurse.nurse_id]
+            hrs = shifts_cnt * shift_dur
+            off_days = num_days - shifts_cnt
+            care_cnt = nurse_care_counts[nurse.nurse_id]
+            sb_cnt = nurse_standby_counts[nurse.nurse_id]
+            is_res_nurse = nurse.employment_type == "Reserve"
+            if shifts_cnt == 0 and is_res_nurse:
+                for dl in day_labels:
+                    roster_grid[nurse.nurse_id][dl] = "Emergency Reserve"
+                util_str = "0.0% (Emergency Reserve)"
+            else:
+                util_str = f"{round(100.0 * care_cnt / max(1, shifts_cnt), 1)}% care" if shifts_cnt > 0 else "0.0%"
+
             row = {
                 "Staff ID": nurse.nurse_id,
                 "Staff Name": nurse.name,
                 "Department": nurse.home_department,
+                "Employment Type": nurse.employment_type,
                 "Role": nurse.role,
                 **roster_grid[nurse.nurse_id],
-                "Shifts": nurse_shift_counts[nurse.nurse_id],
+                "Shifts": shifts_cnt,
                 "Nights": nurse_night_counts[nurse.nurse_id],
-                "Hours": nurse_shift_counts[nurse.nurse_id] * 8,
+                "Scheduled Hours": hrs,
+                "Hours": hrs,
+                "OFF Days": off_days,
+                "Care Shifts": care_cnt,
+                "Standby Shifts": sb_cnt,
+                "Utilization": util_str,
             }
             roster_rows.append(row)
         roster_df = pd.DataFrame(roster_rows)
 
-        # Build coverage DataFrame (one row per day x shift x department)
+        # Build TABLE B: Patient-Care Allocation (one row per day x shift x department)
         cov_rows = []
         for d in range(num_days):
             for shift in SHIFT_NAMES:
                 for dept in departments:
                     req = requirements[(d, shift, dept)]
-                    assigned = assigned_per_slot.get((d, shift, dept), 0)
+                    scheduled_on_slot = assigned_per_slot.get((d, shift, dept), 0)
                     needed = req["required_nurses"]
-                    shortfall = max(0, needed - assigned)
+                    care_assigned = min(scheduled_on_slot, needed)
+                    standby_cnt = max(0, scheduled_on_slot - needed)
+                    shortfall = max(0, needed - scheduled_on_slot)
+                    cov_pct = round(100.0 * care_assigned / max(1, needed), 1)
                     cov_rows.append({
+                        "Department": dept,
+                        "Date": day_labels[d],
                         "Day": day_labels[d],
                         "Shift": shift,
                         "Time": SHIFT_TIMES[shift],
-                        "Department": dept,
                         "Patients": req["patients"],
                         "Ratio": DEPT_RATIO_LABELS[dept],
+                        "Required Staff": needed,
                         "Required": needed,
-                        "Assigned": assigned,
+                        "Scheduled Staff": scheduled_on_slot,
+                        "Assigned Staff": care_assigned,
+                        "Assigned": care_assigned,
+                        "Standby Staff": standby_cnt,
+                        "Shortage": shortfall,
                         "Shortfall": shortfall,
+                        "Coverage (%)": cov_pct,
                         "Status": "OK" if shortfall == 0 else f"Short -{shortfall}",
                     })
         coverage_df = pd.DataFrame(cov_rows)
@@ -853,7 +1228,7 @@ class NurseRosterOptimizer:
             nurses=nurses,
             requirements=requirements,
             num_days=num_days,
-            max_consecutive_nights=max_consecutive_nights,
+            policy=active_pol,
         )
 
         actual_staff_counts = {
@@ -861,6 +1236,38 @@ class NurseRosterOptimizer:
         }
         allocated_ids = sorted({a["nurse_id"] for a in assignments})
         unassigned_ids = [n.nurse_id for n in nurses if nurse_shift_counts[n.nurse_id] == 0]
+
+        total_care_shifts = int(coverage_df["Assigned Staff"].sum()) if not coverage_df.empty else 0
+        total_standby_shifts = int(coverage_df["Standby Staff"].sum()) if not coverage_df.empty else 0
+        total_sched_shifts = int(roster_df["Shifts"].sum()) if not roster_df.empty else 0
+        scheduled_mask = roster_df["Shifts"] > 0 if not roster_df.empty else pd.Series(dtype=bool)
+        avg_off_scheduled = float(roster_df.loc[scheduled_mask, "OFF Days"].mean()) if scheduled_mask.any() else 0.0
+
+        workforce_summary = {
+            "total_available_workforce": len(nurses),
+            "active_workforce": audit["active_workforce"],
+            "total_scheduled_workforce": audit["active_workforce"],
+            "reserve_capacity": audit["reserve_capacity"],
+            "required_staffing_hours": audit["total_required_nurse_shifts"] * shift_dur,
+            "allocated_staffing_hours": total_sched_shifts * shift_dur,
+            "total_scheduled_working_hours": total_sched_shifts * shift_dur,
+            "total_patient_care_assigned_hours": total_care_shifts * shift_dur,
+            "total_standby_hours": total_standby_shifts * shift_dur,
+            "total_standby_shifts": total_standby_shifts,
+            "total_care_shifts": total_care_shifts,
+            "avg_off_days_scheduled": round(avg_off_scheduled, 2),
+            "avg_working_hours_active": audit["avg_weekly_hours_active"],
+            "avg_working_hours_all": audit["avg_weekly_hours"],
+            "staff_meeting_target": audit["staff_meeting_target"],
+            "underutilized_staff": audit["underutilized_staff"],
+            "overstaffed_shifts": audit["overstaffed_shifts"],
+            "unfilled_shifts": audit["total_nurse_shortfall"],
+            "active_utilization_pct": audit["active_utilization_pct"],
+            "patient_care_utilization_pct": round(100.0 * total_care_shifts / max(1, total_sched_shifts), 1),
+            "total_pool_utilization_pct": audit["utilization_pct"],
+            "hours_std_active": audit["hours_std_active"],
+            "max_min_hours_gap_active": audit["max_min_hours_gap_active"],
+        }
 
         return {
             "status": status_name,
@@ -878,8 +1285,12 @@ class NurseRosterOptimizer:
             "day_labels": day_labels,
             "assignments": assignments,
             "roster_df": roster_df,
+            "attendance_df": roster_df,
             "coverage_df": coverage_df,
+            "patient_care_df": coverage_df,
             "audit": audit,
+            "workforce_summary": workforce_summary,
+            "policy": active_pol.to_dict(),
             "requirements": requirements,
             "data_source_info": data_source_info,
         }
@@ -933,8 +1344,14 @@ class NurseRosterOptimizer:
         require_full_coverage: bool,
         max_shifts_per_week: int,
         max_consecutive_nights: int,
+        policy: Optional[WorkforcePolicy] = None,
     ) -> Dict[str, Any]:
-        """Two-phase lexicographic CP-SAT solve with symmetry breaking."""
+        """Three-phase lexicographic CP-SAT solve enforcing WorkforcePolicy."""
+        pol = policy or WorkforcePolicy()
+        shift_dur = max(1, pol.shift_duration_hours)
+        forbidden = compute_forbidden_transitions(pol.min_rest_hours, shift_dur)
+        bal_w = max(0, int(pol.workload_balancing_weight))
+
         model = cp_model.CpModel()
 
         # Decision variables: x[(n_idx, d, shift, dept)] in {0, 1}
@@ -962,41 +1379,110 @@ class NurseRosterOptimizer:
                         model.Add(v == sum(vars_here))
                         works_shift[(n_idx, d, shift)] = v
 
-        # Constraint 1: At most 1 shift per nurse per day
+        # Constraint 1: At most 1 shift per nurse per day + daily working flag
+        works_any_day: Dict[Tuple[int, int], Any] = {}
         for n_idx in range(len(nurses)):
             for d in range(num_days):
-                model.Add(sum(works_shift[(n_idx, d, s)] for s in SHIFT_NAMES) <= 1)
+                day_sum = sum(works_shift[(n_idx, d, s)] for s in SHIFT_NAMES)
+                model.Add(day_sum <= 1)
+                d_var = model.NewBoolVar(f"wd_{n_idx}_{d}")
+                model.Add(d_var == day_sum)
+                works_any_day[(n_idx, d)] = d_var
 
-        # Constraint 2: Minimum 11h rest (forbidden consecutive-day shift transitions)
+        # Constraint 2: Minimum rest hours between consecutive shifts (policy-driven)
         for n_idx in range(len(nurses)):
             for d in range(num_days - 1):
-                for s1, s2 in FORBIDDEN_TRANSITIONS:
+                for s1, s2 in forbidden:
                     model.Add(
                         works_shift[(n_idx, d, s1)] + works_shift[(n_idx, d + 1, s2)] <= 1
                     )
 
-        # Constraint 3 & 4: Max shifts/week (<= 40h, implies >= 2 days off for 7 days)
+        # Constraint 3 & 4: Max shifts/week (policy & category cap), min OFF days, max consec work days
         nurse_total_shifts: List[Any] = []
         nurse_night_shifts: List[Any] = []
-        for n_idx in range(len(nurses)):
-            total_s = sum(
-                works_shift[(n_idx, d, s)]
-                for d in range(num_days)
-                for s in SHIFT_NAMES
-            )
-            model.Add(total_s <= max_shifts_per_week)
+        is_active_vars: List[Any] = []
+        under_target_vars: List[Any] = []
+        over_target_vars: List[Any] = []
+        night_excess_vars: List[Any] = []
+        activation_penalties: List[Any] = []
+        nurse_max_shifts_list: List[int] = []
 
-            t_var = model.NewIntVar(0, max_shifts_per_week, f"tot_{n_idx}")
+        for n_idx, nurse in enumerate(nurses):
+            cat_pol = pol.category_policies.get(nurse.employment_type)
+            cat_max_hrs = cat_pol.max_weekly_hours if cat_pol else pol.max_weekly_hours
+            cat_min_off = max(pol.min_weekly_off_days, cat_pol.min_weekly_off_days) if cat_pol else pol.min_weekly_off_days
+            eff_max_hrs = min(pol.max_weekly_hours, nurse.max_weekly_hours, cat_max_hrs)
+            nurse_max_s = min(
+                max_shifts_per_week,
+                max(0, eff_max_hrs // shift_dur),
+                max(0, num_days - cat_min_off),
+            )
+            nurse_max_shifts_list.append(nurse_max_s)
+
+            if nurse.source_table.startswith("staffing_roster"):
+                eff_target_hrs = pol.target_weekly_hours
+            elif nurse.contracted_hours > 0:
+                eff_target_hrs = nurse.contracted_hours
+            elif cat_pol:
+                eff_target_hrs = cat_pol.contracted_weekly_hours
+            else:
+                eff_target_hrs = pol.target_weekly_hours
+            nurse_target_s = min(nurse_max_s, max(0, round(eff_target_hrs / shift_dur)))
+
+            total_s = sum(works_any_day[(n_idx, d)] for d in range(num_days))
+            model.Add(total_s <= nurse_max_s)
+
+            is_res = (cat_pol.is_reserve if cat_pol else False) or nurse.employment_type == "Reserve"
+            # Contracted attendance policy: non-reserve available staff (Full-Time / Part-Time / Contract)
+            # receive their exact contracted shifts/week (e.g. 5x8h=40h, 2 OFF days) regardless of low demand!
+            if not is_res and nurse_target_s > 0 and nurse_target_s <= nurse_max_s:
+                model.Add(total_s == nurse_target_s)
+
+            # Max consecutive working days
+            consec_win = pol.max_consecutive_working_days + 1
+            if num_days >= consec_win:
+                for d in range(num_days - consec_win + 1):
+                    model.Add(
+                        sum(works_any_day[(n_idx, d + k)] for k in range(consec_win))
+                        <= pol.max_consecutive_working_days
+                    )
+
+            t_var = model.NewIntVar(0, max(0, nurse_max_s), f"tot_{n_idx}")
             model.Add(t_var == total_s)
             nurse_total_shifts.append(t_var)
+
+            act = model.NewBoolVar(f"act_{n_idx}")
+            model.Add(t_var >= act)
+            model.Add(t_var <= nurse_max_s * act)
+            is_active_vars.append(act)
+
+            pri_mult = cat_pol.priority if cat_pol else 1
+            act_cost = (1500 if is_res else 450 + 50 * pri_mult)
+            activation_penalties.append(act_cost * act)
+
+            under = model.NewIntVar(0, max(0, nurse_max_s), f"und_{n_idx}")
+            over = model.NewIntVar(0, max(0, nurse_max_s), f"ovr_{n_idx}")
+            model.Add(t_var + under - over == nurse_target_s * act)
+            under_target_vars.append(under)
+            over_target_vars.append(over)
 
             n_var = model.NewIntVar(0, num_days, f"night_{n_idx}")
             model.Add(n_var == sum(works_shift[(n_idx, d, "Night")] for d in range(num_days)))
             nurse_night_shifts.append(n_var)
 
-        # Symmetry breaking among identical nurses (same certified pool)
+            n_exc = model.NewIntVar(0, num_days, f"nexc_{n_idx}")
+            model.Add(n_exc >= n_var - max(0, min(2, max_consecutive_nights)))
+            night_excess_vars.append(n_exc)
+
+        # Symmetry breaking among identical nurses (same pool, employment type, & contract)
         for i in range(len(nurses) - 1):
-            if nurses[i].certified_departments == nurses[i + 1].certified_departments:
+            if (
+                nurses[i].certified_departments == nurses[i + 1].certified_departments
+                and nurses[i].employment_type == nurses[i + 1].employment_type
+                and nurses[i].contracted_hours == nurses[i + 1].contracted_hours
+                and nurses[i].max_weekly_hours == nurses[i + 1].max_weekly_hours
+            ):
+                model.Add(is_active_vars[i] >= is_active_vars[i + 1])
                 model.Add(nurse_total_shifts[i] >= nurse_total_shifts[i + 1])
 
         # Constraint 5: Max consecutive night shifts
@@ -1069,14 +1555,60 @@ class NurseRosterOptimizer:
             opt_shortfall = 0
             is_sf_optimal = True
 
-        # Phase 2: Minimize overstaffing + night spread + total shift spread
+        # Lower bound on active nurses when full coverage is achieved
+        total_req_here = sum(requirements[(d, s, dp)]["required_nurses"] for d in range(num_days) for s in SHIFT_NAMES for dp in departments)
+        if (require_full_coverage or opt_shortfall == 0) and max_shifts_per_week > 0 and is_active_vars:
+            lb_active = min(len(is_active_vars), int(math.ceil(total_req_here / max_shifts_per_week)))
+            model.Add(sum(is_active_vars) >= lb_active)
+
+        # Phase 1b: Minimize active workforce only (pure prefix-packing -> solves in milliseconds)
+        model.Minimize(sum(activation_penalties))
+        solver1b = cp_model.CpSolver()
+        solver1b.parameters.num_search_workers = self.num_workers
+        solver1b.parameters.random_seed = 42
+        solver1b.parameters.max_time_in_seconds = max(1.5, self.time_limit_seconds * 0.4)
+        status_1b = solver1b.Solve(model)
+        if status_1b in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            opt_act_cost = int(round(solver1b.ObjectiveValue()))
+            model.Add(sum(activation_penalties) <= opt_act_cost)
+
+        # Comparable-group active workload spread (Department + Employment Type + Contracted Hours)
+        group_spread_vars: List[Any] = []
+        groups: Dict[Tuple[str, str, int], List[int]] = {}
+        for n_idx, nurse in enumerate(nurses):
+            gk = (nurse.home_department, nurse.employment_type, nurse.contracted_hours)
+            groups.setdefault(gk, []).append(n_idx)
+        for gk_idx, (gk, idxs) in enumerate(groups.items()):
+            if len(idxs) > 1 and max(nurse_max_shifts_list[i] for i in idxs) > 0:
+                ub_g = max(nurse_max_shifts_list[i] for i in idxs)
+                g_max = model.NewIntVar(0, ub_g, f"gmax_{gk_idx}")
+                g_min = model.NewIntVar(0, ub_g, f"gmin_{gk_idx}")
+                act_for_min = []
+                for i in idxs:
+                    v_min = model.NewIntVar(0, ub_g, f"gmnv_{gk_idx}_{i}")
+                    model.Add(v_min == nurse_total_shifts[i] + ub_g * (1 - is_active_vars[i]))
+                    act_for_min.append(v_min)
+                model.AddMaxEquality(g_max, [nurse_total_shifts[i] for i in idxs])
+                model.AddMinEquality(g_min, act_for_min)
+                spread = model.NewIntVar(0, ub_g, f"gspr_{gk_idx}")
+                model.Add(spread >= g_max - g_min)
+                group_spread_vars.append(spread)
+
+        # Phase 2: Multi-objective (Priorities 4-6) with active cohort locked
+        # P6: Minimize unnecessary overstaffing (200)
+        # P4: Contracted target deviations (bal_w)
+        # P5: Comparable-group workload spread (bal_w) + fair night distribution
         model.Minimize(
-            20 * sum(overstaff_vars) + 15 * (max_n - min_n) + 10 * (max_s - min_s)
+            200 * sum(overstaff_vars)
+            + bal_w * (sum(under_target_vars) + sum(over_target_vars))
+            + bal_w * sum(group_spread_vars)
+            + 25 * sum(night_excess_vars)
+            + 15 * (max_n - min_n)
         )
         solver2 = cp_model.CpSolver()
         solver2.parameters.num_search_workers = self.num_workers
         solver2.parameters.random_seed = 42
-        solver2.parameters.max_time_in_seconds = max(0.3, min(0.6, self.time_limit_seconds * 0.15))
+        solver2.parameters.max_time_in_seconds = max(0.8, min(1.5, self.time_limit_seconds * 0.3))
         status_2 = solver2.Solve(model)
 
         if status_2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -1112,7 +1644,7 @@ class NurseRosterOptimizer:
                     "shift": shift,
                     "shift_time": SHIFT_TIMES[shift],
                     "department": dept,
-                    "hours": SHIFT_HOURS[shift],
+                    "hours": shift_dur,
                     "is_float": nurse.is_float,
                 })
                 label = shift if not nurse.is_float else f"{shift} ({dept[:2]})"
@@ -1142,6 +1674,7 @@ def run_staff_what_if(
     surge_multiplier: float = 1.0,
     forecast_daily_arrivals: Optional[Sequence[float]] = None,
     time_limit_seconds: float = 6.0,
+    policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Compares baseline roster against an adjusted staffing level using CP-SAT.
@@ -1177,12 +1710,14 @@ def run_staff_what_if(
         float_nurses=float_nurses,
         surge_multiplier=surge_multiplier,
         forecast_daily_arrivals=forecast_daily_arrivals,
+        policy=policy,
     )
     res_adj = opt.solve(
         staff_counts=adjusted,
         float_nurses=float_nurses,
         surge_multiplier=surge_multiplier,
         forecast_daily_arrivals=forecast_daily_arrivals,
+        policy=policy,
     )
 
     ab = res_base["audit"]
@@ -1228,6 +1763,7 @@ def sweep_staff_counts(
     float_nurses: int = 0,
     surge_multiplier: float = 1.0,
     time_limit_seconds: float = 5.0,
+    policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
 ) -> pd.DataFrame:
     """
     Runs a CP-SAT sweep across multiple staff count deltas to quantify the curve
@@ -1256,7 +1792,9 @@ def sweep_staff_counts(
                 elif counts[d] > 1:
                     counts[d] -= 1
 
-        res = opt.solve(staff_counts=counts, float_nurses=float_nurses, surge_multiplier=surge_multiplier)
+        res = opt.solve(
+            staff_counts=counts, float_nurses=float_nurses, surge_multiplier=surge_multiplier, policy=policy
+        )
         aud = res["audit"]
         rows.append({
             "Delta Staff": int(delta),

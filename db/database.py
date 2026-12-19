@@ -524,6 +524,18 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox (status);")
 
+    # --- 4b. Workforce Scheduling Policies (versioned, separate from staff records) ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS workforce_scheduling_policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        policy_json TEXT NOT NULL
+    )
+    """)
+
     # --- 5. Department Resources Table (authoritative capacity baseline) ---
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS department_resources (
@@ -938,3 +950,95 @@ def restore_database(backup_path):
     dst_conn.close()
     src_conn.close()
     return True
+
+
+def _ensure_workforce_policy_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS workforce_scheduling_policies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        policy_json TEXT NOT NULL
+    )
+    """)
+
+
+def save_workforce_policy(policy_dict: dict, updated_by: str = "Admin", db_path=None) -> int:
+    """Persists a new versioned workforce scheduling policy and marks it active."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute("SELECT COALESCE(MAX(version), 0) FROM workforce_scheduling_policies")
+    next_ver = int(cur.fetchone()[0]) + 1
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    cur.execute("UPDATE workforce_scheduling_policies SET is_active = 0 WHERE is_active = 1")
+    cur.execute(
+        """
+        INSERT INTO workforce_scheduling_policies (version, updated_at, updated_by, is_active, policy_json)
+        VALUES (?, ?, ?, 1, ?)
+        """,
+        (next_ver, now_str, str(updated_by), json.dumps(policy_dict)),
+    )
+    conn.commit()
+    conn.close()
+    return next_ver
+
+
+def get_active_workforce_policy(db_path=None):
+    """Returns the currently active persisted workforce scheduling policy, or None."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version, updated_at, updated_by, policy_json
+        FROM workforce_scheduling_policies
+        WHERE is_active = 1
+        ORDER BY version DESC
+        LIMIT 1
+        """
+    )
+    row = cur.fetchone()
+    conn.close()
+    if row is None:
+        return None
+    payload = json.loads(row["policy_json"])
+    payload["_meta"] = {
+        "version": int(row["version"]),
+        "updated_at": row["updated_at"],
+        "updated_by": row["updated_by"],
+    }
+    return payload
+
+
+def get_workforce_policy_history(limit: int = 20, db_path=None) -> list:
+    """Returns recent saved workforce policy versions for auditability."""
+    if db_path is not None:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_sqlite_connection()
+    _ensure_workforce_policy_table(conn)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version, updated_at, updated_by, is_active, policy_json
+        FROM workforce_scheduling_policies
+        ORDER BY version DESC
+        LIMIT ?
+        """,
+        (int(limit),),
+    )
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
