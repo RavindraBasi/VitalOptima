@@ -1,0 +1,83 @@
+Nurse ID,Department,Mon (D1),Tue (D2),Wed (D3),Thu (D4),Fri (D5),Sat (D6),Sun (D7),Shifts,Nights,Hours
+ICU-01,ICU,Evening,Evening,Night,OFF,Night,OFF,Morning,5,2,40
+ICU-02,ICU,Morning,Morning,Evening,Night,OFF,Morning,OFF,5,1,40
+ICU-03,ICU,OFF,Night,OFF,Morning,Morning,Morning,Night,5,2,40
+ICU-04,ICU,OFF,Morning,Morning,Evening,Night,OFF,Evening,5,1,40
+ICU-05,ICU,OFF,Evening,Night,OFF,Morning,Morning,Evening,5,1,40
+ICU-06,ICU,OFF,Morning,OFF,Morning,Morning,Morning,Night,5,1,40
+ICU-07,ICU,Evening,Evening,OFF,Morning,Morning,OFF,Morning,5,0,40
+ICU-08,ICU,OFF,Morning,Morning,Night,Night,Night,OFF,5,3,40
+ICU-09,ICU,Morning,OFF,Evening,Evening,Night,OFF,Morning,5,1,40
+ICU-10,ICU,Night,OFF,Night,OFF,Morning,Morning,Morning,5,2,40
+ICU-11,ICU,Evening,OFF,OFF,OFF,Morning,Morning,Night,4,1,32
+ICU-12,ICU,Morning,Evening,OFF,Night,OFF,OFF,Morning,4,1,32
+ICU-13,ICU,OFF,Night,OFF,OFF,Evening,Evening,Night,4,2,32
+ICU-14,ICU,Morning,OFF,Evening,Night,OFF,Evening,OFF,4,1,32
+ICU-15,ICU,Evening,OFF,OFF,Night,Night,OFF,Evening,4,2,32
+ICU-16,ICU,OFF,Morning,OFF,Evening,Night,OFF,Evening,4,1,32
+ICU-17,ICU,Night,Night,OFF,Night,OFF,OFF,Evening,4,3,32
+ICU-18,ICU,Night,Night,OFF,Evening,OFF,Evening,OFF,4,2,32
+ICU-19,ICU,OFF,OFF,Morning,Morning,Evening,Evening,OFF,4,0,32
+ICU-20,ICU,Evening,Evening,OFF,Night,OFF,Evening,OFF,4,1,32
+ICU-21,ICU,Evening,OFF,Morning,Morning,OFF,Night,OFF,4,1,32
+ICU-22,ICU,Night,OFF,Evening,Evening,OFF,Morning,OFF,4,1,32
+ICU-23,ICU,OFF,OFF,Morning,Morning,Night,Night,OFF,4,2,32
+ICU-24,ICU,OFF,Night,Night,OFF,Evening,Evening,OFF,4,2,32
+ICU-25,ICU,Night,OFF,Night,OFF,Evening,OFF,Morning,4,2,32
+ICU-26,ICU,Morning,Morning,Morning,OFF,OFF,OFF,Evening,4,0,32
+ICU-27,ICU,Morning,Evening,Evening,OFF,Evening,OFF,OFF,4,0,32
+ICU-28,ICU,OFF,Morning,Night,OFF,OFF,Night,Night,4,3,32
+ICU-29,ICU,OFF,OFF,Evening,Evening,OFF,Night,Night,4,2,32
+ICU-30,ICU,Night,Night,OFF,OFF,Evening,Night,OFF,4,3,32
+ED-01,Emergency,Morning,Night,OFF,OFF,Evening,Evening,Night,5,2,40
+ED-02,Emergency,Evening,Evening,Evening,OFF,Night,OFF,Night,5,2,40
+ED-03,Emergency,Morning,OFF,OFF,Morning,Morning,Morning,Night,5,1,40
+ED-04,Emergency,OFF,Evening,Evening,Night,OFF,Morning,Evening,5,1,40
+ED-05,Emergency,OFF,Morning,Evening,Evening,Evening,Night,OFF,5,1,40
+ED-06,Emergency,Night,OFF,Morning,Morning,Night,OFF,Evening,5,2,40
+ED-07,Emergency,Night,Night,OFF,Evening,Evening,OFF,Morning,5,2,40
+ED-08,Emergency,Evening,OFF,Evening,Night,Night,OFF,Evening,5,2,40
+ED-09,Emergency,Morning,Morning,OFF,Evening,Evening,Evening,OFF,5,0,40
+ED-10,Emergency,Evening,Evening,Night,OFF,Morning,Night,OFF,5,2,40
+ED-11,Emergency,OFF,Morning,Morning,Night,OFF,Morning,Morning,5,1,40
+ED-12,Emergency,Morning,Morning,Evening,OFF,Morning,Evening,OFF,5,0,40
+ED-13,Emergency,Evening,Evening,Night,OFF,Evening,Night,OFF,5,2,40
+ED-14,Emergency,Night,OFF,Morning,Evening,Evening,OFF,Morning,5,1,40
+ED-15,Emergency,Morning,OFF,Morning,Morning,OFF,Night,OFF,4,1,32
+ED-16,Emergency,OFF,Morning,OFF,Morning,Morning,Evening,OFF,4,0,32
+ED-17,Emergency,OFF,OFF,Night,OFF,Morning,Morning,Morning,4,1,32
+ED-18,Emergency,Evening,Evening,OFF,Morning,OFF,OFF,Evening,4,0,32
+ED-19,Emergency,Evening,Night,OFF,OFF,Evening,OFF,Night,4,2,32
+ED-20,Emergency,Morning,Night,OFF,Evening,OFF,OFF,Evening,4,1,32
+ED-21,Emergency,Night,OFF,Evening,OFF,Morning,Evening,OFF,4,1,32
+ED-22,Emergency,OFF,Evening,Night,OFF,Night,OFF,Morning,4,2,32
+ED-23,Emergency,Evening,OFF,Morning,Night,OFF,Morning,OFF,4,1,32
+ED-24,Emergency,Night,OFF,OFF,Evening,OFF,Evening,Evening,4,1,32
+GW-01,General Ward,Evening,Evening,OFF,Morning,Morning,Evening,OFF,5,0,40
+GW-02,General Ward,Night,Night,OFF,Morning,Evening,Night,OFF,5,3,40
+GW-03,General Ward,Morning,Morning,Morning,Night,OFF,OFF,Morning,5,1,40
+GW-04,General Ward,Morning,Evening,Evening,Evening,OFF,Morning,OFF,5,0,40
+GW-05,General Ward,OFF,Evening,Evening,OFF,Morning,Morning,Morning,5,0,40
+GW-06,General Ward,OFF,Morning,Evening,Night,OFF,Morning,Morning,5,1,40
+GW-07,General Ward,Morning,OFF,Morning,Evening,Night,OFF,Evening,5,1,40
+GW-08,General Ward,OFF,OFF,Morning,Evening,Evening,Evening,Evening,5,0,40
+GW-09,General Ward,Morning,Morning,Evening,OFF,Evening,Evening,OFF,5,0,40
+GW-10,General Ward,Evening,OFF,Morning,OFF,Morning,Morning,Morning,5,0,40
+GW-11,General Ward,Night,Night,OFF,Morning,Evening,OFF,Night,5,3,40
+GW-12,General Ward,Evening,Evening,Evening,OFF,Evening,OFF,Night,5,1,40
+GW-13,General Ward,Morning,Morning,Night,OFF,Morning,Morning,OFF,5,1,40
+GW-14,General Ward,Evening,OFF,Night,Night,Night,OFF,Morning,5,3,40
+GW-15,General Ward,Evening,Evening,OFF,Evening,Evening,Evening,OFF,5,0,40
+GW-16,General Ward,Evening,OFF,Morning,OFF,Morning,Evening,Evening,5,0,40
+GW-17,General Ward,Evening,OFF,OFF,Morning,Morning,Evening,Evening,5,0,40
+GW-18,General Ward,Night,Night,OFF,Evening,Evening,Night,OFF,5,3,40
+GW-19,General Ward,Morning,Morning,Morning,Morning,OFF,OFF,Evening,5,0,40
+GW-20,General Ward,OFF,Morning,Night,OFF,Morning,Morning,Morning,5,1,40
+GW-21,General Ward,Night,Night,OFF,Evening,OFF,Night,Night,5,4,40
+GW-22,General Ward,Morning,OFF,Morning,Morning,Morning,Morning,OFF,5,0,40
+GW-23,General Ward,OFF,Evening,Night,Night,Night,OFF,Morning,5,3,40
+GW-24,General Ward,OFF,Evening,Night,Night,Night,OFF,Evening,5,3,40
+GW-25,General Ward,Night,Night,OFF,Morning,OFF,Night,Night,5,4,40
+GW-26,General Ward,Morning,Morning,Evening,Night,Night,OFF,OFF,5,2,40
+GW-27,General Ward,Night,Night,OFF,Morning,OFF,Night,Night,5,4,40
+GW-28,General Ward,OFF,Morning,OFF,Evening,Night,OFF,OFF,3,1,24

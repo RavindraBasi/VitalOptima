@@ -11,7 +11,8 @@ from services.auth_service import get_current_user, has_permission
 from services.admission_service import (
     get_all_departments, get_available_beds_for_department,
     create_patient_admission, transfer_patient, discharge_patient,
-    get_active_admissions, get_live_bed_metrics, get_sync_status
+    get_active_admissions, get_live_bed_metrics, get_sync_status,
+    recommend_bed_assignment
 )
 
 
@@ -121,20 +122,41 @@ def render_live_admission_workspace(user: dict):
 
                 st.markdown("<div style='margin-top: 0.4rem; font-size: 0.88rem; font-weight: 700; color: #1E293B;'>Department & Admission Workflow</div>", unsafe_allow_html=True)
                 
-                a_c1, a_c2 = st.columns(2)
+                a_c1, a_c2, a_c3 = st.columns(3)
                 with a_c1:
                     sel_dept = st.selectbox("Admitting Department *", dept_names, key="admit_sel_dept")
                 with a_c2:
                     sel_type = st.selectbox("Admission Classification *", ["Emergency", "Elective", "Urgent", "Transfer"])
+                with a_c3:
+                    sel_isolation = st.selectbox(
+                        "Isolation Rule",
+                        ["Standard", "Contact Isolation", "Airborne / Negative Pressure"],
+                        key="admit_sel_isolation",
+                    )
 
-                # Dynamic available beds for selected department
-                available_beds = get_available_beds_for_department(sel_dept)
+                iso_required = sel_isolation != "Standard"
+                bed_rec = recommend_bed_assignment(sel_dept, sel_type, isolation_required=iso_required)
+                if bed_rec.get("recommended"):
+                    rec_dept = bed_rec["department"]
+                    rec_bed = bed_rec["bed_number"]
+                    rec_tag = "Overflow" if bed_rec.get("is_overflow") else "Primary"
+                    st.info(f"🤖 **Optimizer Recommendation ({rec_tag}):** **{rec_bed}** in **{rec_dept}** — {bed_rec['reason']}")
+                    effective_dept = rec_dept
+                else:
+                    st.warning(f"⚠️ **Optimizer Notice:** {bed_rec.get('reason')}")
+                    effective_dept = sel_dept
+
+                # Dynamic available beds for effective department
+                available_beds = get_available_beds_for_department(effective_dept)
                 bed_options = ["None (Holding / Outpatient)"] + available_beds
+                default_bed_idx = 1 if available_beds else 0
+                if bed_rec.get("recommended") and bed_rec.get("bed_number") in available_beds:
+                    default_bed_idx = bed_options.index(bed_rec["bed_number"])
 
                 sel_bed_choice = st.selectbox(
-                    f"Select Available Bed in {sel_dept} ({len(available_beds)} Free Beds)",
+                    f"Select Available Bed in {effective_dept} ({len(available_beds)} Free Beds)",
                     bed_options,
-                    index=1 if available_beds else 0,
+                    index=default_bed_idx,
                     help="Only unoccupied beds are selectable to prevent double-allocation"
                 )
                 allocated_bed = None if sel_bed_choice.startswith("None") else sel_bed_choice
@@ -152,7 +174,7 @@ def render_live_admission_workspace(user: dict):
                             res = create_patient_admission(
                                 patient_id=in_patient_id,
                                 patient_name=in_patient_name,
-                                department=sel_dept,
+                                department=effective_dept,
                                 admission_type=sel_type,
                                 age=int(in_age),
                                 gender=in_gender,

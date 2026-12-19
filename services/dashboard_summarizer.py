@@ -891,6 +891,193 @@ Return a JSON object conforming exactly to this schema:
 
             return final_summary
 
+    @staticmethod
+    def _is_department_bed_query(q: str) -> bool:
+        """Detect department-wise, unit-specific, or region-wise bed/capacity questions."""
+        dept_names = [
+            "medicine", "surgery", "orthopedics", "pediatrics", "obstetrics",
+            "medical icu", "surgical icu", "ed adult", "ed pediatric",
+            "ed resuscitation", "main theatre", "day surgery", "emergency theatre",
+        ]
+        has_bed_word = any(w in q for w in ["bed", "capacity", "occupancy", "vacant", "available", "free", "surge", "unit"])
+        has_breakdown_word = any(w in q for w in ["department", "wise", "breakdown", "each", "every", "all ", "per "])
+        has_specific_dept = any(d in q for d in dept_names)
+        return (has_bed_word and has_breakdown_word) or (has_specific_dept and has_bed_word)
+
+    @staticmethod
+    def _answer_department_bed_query(q: str, raw_query: str, scope_notice: str) -> Optional[Dict[str, Any]]:
+        """Return pinpoint department-wise, regional, or single-unit bed availability with surge holds."""
+        try:
+            from services.admission_service import get_all_departments
+            from services.surge_service import get_surge_book
+            depts = get_all_departments()
+            surge_state = get_surge_book(event_limit=1).get("current", {})
+            surge_reds = surge_state.get("capacity_reductions", {}) if surge_state.get("is_active") else {}
+        except Exception:
+            return None
+
+        if not depts:
+            return None
+
+        # Match specific department(s) or clinical region
+        matched = [d for d in depts if d["department"].lower() in q]
+        region_title = "All Hospital Departments"
+        if matched:
+            region_title = ", ".join(d["department"] for d in matched)
+        elif any(w in q for w in ["icu", "critical care", "micu", "sicu"]):
+            matched = [d for d in depts if "icu" in d["department"].lower()]
+            region_title = "ICU Departments"
+        elif any(w in q for w in ["emergency", " ed ", "ed ", "triage", "resuscitation"]) or q.startswith("ed"):
+            matched = [d for d in depts if d["department"].lower().startswith("ed ")]
+            region_title = "Emergency Department (ED) Units"
+        elif any(w in q for w in ["theatre", "or ", "operating"]):
+            matched = [d for d in depts if "theatre" in d["department"].lower() or "day surgery" in d["department"].lower()]
+            region_title = "Operating Suites & Theatres"
+        elif any(w in q for w in ["general", "ward", "med-surg", "med surg"]):
+            matched = [d for d in depts if d["department"] in ("Medicine", "Surgery", "Orthopedics", "Pediatrics", "Obstetrics")]
+            region_title = "General & Med-Surg Wards"
+        else:
+            matched = list(depts)
+
+        if not matched:
+            matched = list(depts)
+
+        # Sort by available beds descending for clear prioritization
+        rows_sorted = sorted(matched, key=lambda d: int(d.get("available_capacity", 0)), reverse=True)
+        tot_cap = 0
+        tot_occ = 0
+        tot_avail = 0
+        tot_surge_hold = 0
+        lines = []
+        for d in rows_sorted:
+            name = d["department"]
+            t_c = int(d.get("total_capacity", 0))
+            o_c = int(d.get("occupied_capacity", 0))
+            raw_av = int(d.get("available_capacity", 0))
+            s_hold = min(raw_av, int(surge_reds.get(name, 0)))
+            eff_av = max(0, raw_av - s_hold)
+            occ_pct = round((o_c / t_c) * 100, 1) if t_c > 0 else 0.0
+            tot_cap += t_c
+            tot_occ += o_c
+            tot_avail += eff_av
+            tot_surge_hold += s_hold
+            surge_note = f" *(🚨 -{s_hold} surge hold)*" if s_hold > 0 else ""
+            lines.append(f"- **{name}:** **{eff_av} available** | {o_c}/{t_c} occupied ({occ_pct}%){surge_note}")
+
+        surge_summary = f" (after **{tot_surge_hold} surge-held** beds)" if tot_surge_hold > 0 else ""
+        return {
+            "status": "success",
+            "query": raw_query,
+            "answer": (
+                f"**{region_title} — Bed Availability ({tot_avail} available / {tot_cap} total){surge_summary}**\n\n"
+                + "\n".join(lines)
+                + f"\n\n**Summary:** **{tot_avail}** beds open across **{len(rows_sorted)}** unit(s), **{tot_occ}** occupied."
+            ),
+            "scope": scope_notice,
+        }
+
+    @staticmethod
+    def _answer_staffing_query(
+        q: str,
+        raw_query: str,
+        stf: Dict[str, Any],
+        shift_info: Dict[str, Any],
+        scope_notice: str,
+    ) -> Dict[str, Any]:
+        """Return pinpoint staffing counts filtered by department, role, and shift."""
+        try:
+            from db.postgres import load_staffing_roster_dataset
+            r_df = load_staffing_roster_dataset()
+        except Exception:
+            r_df = None
+
+        if r_df is not None and not r_df.empty and "date" in r_df.columns:
+            latest_date = str(r_df["date"].max())
+            sub = r_df[r_df["date"].astype(str) == latest_date].copy()
+
+            # Optional department filter
+            dept_label = "All Departments"
+            if any(w in q for w in ["icu", "critical care", "micu", "sicu"]):
+                sub = sub[sub["department"].str.contains("ICU", case=False, na=False)]
+                dept_label = "ICU"
+            elif any(w in q for w in ["emergency", " ed ", "triage", "resuscitation"]) or q.startswith("ed"):
+                sub = sub[sub["department"].str.contains("Emergency", case=False, na=False)]
+                dept_label = "Emergency Department"
+            elif any(w in q for w in ["general", "ward", "med-surg", "medicine", "med surg"]):
+                sub = sub[sub["department"].str.contains("General Ward", case=False, na=False)]
+                dept_label = "General Ward"
+            elif any(w in q for w in ["operating", "theatre", "or ", "surgery"]):
+                sub = sub[sub["department"].str.contains("Operating", case=False, na=False)]
+                dept_label = "Operating Room"
+
+            # Optional role filter
+            role_label = "Clinical Staff"
+            if any(w in q for w in ["nurse", "rn", "nursing"]):
+                sub = sub[sub["staff_role"].str.contains("Nurse", case=False, na=False)]
+                role_label = "Nurses"
+            elif any(w in q for w in ["doctor", "physician", "md", "attending"]):
+                sub = sub[sub["staff_role"].str.contains("Doctor", case=False, na=False)]
+                role_label = "Doctors"
+
+            # Optional shift filter
+            active_shift = str(stf.get("shift_name", "Morning")).split()[0]
+            shift_label = "All Shifts"
+            if "morning" in q:
+                sub = sub[sub["shift"].str.contains("Morning", case=False, na=False)]
+                shift_label = "Morning Shift"
+            elif "afternoon" in q or "evening" in q:
+                sub = sub[sub["shift"].str.contains("Afternoon", case=False, na=False)]
+                shift_label = "Afternoon Shift"
+            elif "night" in q:
+                sub = sub[sub["shift"].str.contains("Night", case=False, na=False)]
+                shift_label = "Night Shift"
+            elif any(w in q for w in ["current", "active", "now", "right now", "on duty"]):
+                cur_sub = sub[sub["shift"].str.contains(active_shift, case=False, na=False)]
+                if not cur_sub.empty:
+                    sub = cur_sub
+                    shift_label = f"Active {active_shift} Shift"
+
+            if not sub.empty:
+                tot_avail = int(sub["available_count"].sum())
+                tot_req = int(sub["required_count"].sum())
+                net_diff = tot_avail - tot_req
+                diff_lbl = f"deficit of {abs(net_diff)}" if net_diff < 0 else "fully staffed"
+                grouped = (
+                    sub.groupby(["department", "staff_role", "shift"], as_index=False)[["available_count", "required_count"]]
+                    .sum()
+                )
+                lines = []
+                for _, row in grouped.iterrows():
+                    av = int(row["available_count"])
+                    rq = int(row["required_count"])
+                    gap = av - rq
+                    gap_note = f" *(shortfall: {abs(gap)})*" if gap < 0 else ""
+                    lines.append(
+                        f"- **{row['department']} — {row['staff_role']} ({row['shift']}):** **{av}/{rq}** available{gap_note}"
+                    )
+                return {
+                    "status": "success",
+                    "query": raw_query,
+                    "answer": (
+                        f"**{dept_label} {role_label} ({shift_label} • {latest_date}): {tot_avail}/{tot_req} active ({diff_lbl})**\n\n"
+                        + "\n".join(lines[:10])
+                        + f"\n\n- **Hospital-Wide Active Coverage:** {stf['available']}/{stf['scheduled']} on duty ({stf['availability_pct']}%)"
+                    ),
+                    "scope": scope_notice,
+                }
+
+        return {
+            "status": "success",
+            "query": raw_query,
+            "answer": (
+                f"**Clinical Staffing Status**\n\n"
+                f"- **Coverage:** **{stf['available']}/{stf['scheduled']}** on duty (**{stf['availability_pct']}%**, net shortfall: **{stf['shortage']}**).\n"
+                f"- **Active Shift:** **{stf['shift_name']}** ({stf['shift_hours']}) — {stf['shift_active_count']} personnel (Lead: {shift_info.get('lead', 'Clinical Lead')}).\n"
+                f"- **Next Step:** Deploy float-pool nurses per the OR-Tools schedule."
+            ),
+            "scope": scope_notice,
+        }
+
     # -------------------------------------------------------------------------
     # 7. CONTEXTUAL FOLLOW-UP Q&A SUPPORT
     # -------------------------------------------------------------------------
@@ -991,6 +1178,16 @@ Return a JSON object conforming exactly to this schema:
                     ),
                     "scope": scope_notice
                 }
+
+        # Intent 1A-Staffing: Staffing / nurses / doctors / shifts (checked before ICU/bed intents)
+        if any(w in q for w in ["staff", "nurse", "rn ", "doctor", "physician", "roster", "shift", "absent", "clinician"]) or ml_intent == "staffing":
+            return self._answer_staffing_query(q, query, stf, metrics["shift"], scope_notice)
+
+        # Intent 1B: Department-wise or Region-wise Bed Availability / Capacity Breakdown
+        if self._is_department_bed_query(q):
+            dept_resp = self._answer_department_bed_query(q, query, scope_notice)
+            if dept_resp:
+                return dept_resp
 
         # Intent 2: Why is ICU utilization high / ICU beds
         elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu"]) or ml_intent == "icu_capacity":

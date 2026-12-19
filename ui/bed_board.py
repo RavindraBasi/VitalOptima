@@ -95,15 +95,19 @@ DEPARTMENT_GROUPS = {
 # BED DATA HELPERS
 # ============================================================
 
-def _filter_beds(beds, selected_group):
-    departments = DEPARTMENT_GROUPS[selected_group]
-
-    if departments is None:
+def _filter_beds(beds, selected_department):
+    if not selected_department or selected_department == "All Departments":
         return beds
+
+    if selected_department in DEPARTMENT_GROUPS:
+        departments = DEPARTMENT_GROUPS[selected_department]
+        if departments is None:
+            return beds
+        return [bed for bed in beds if bed.get("department") in departments]
 
     return [
         bed for bed in beds
-        if bed.get("department") in departments
+        if bed.get("department") == selected_department
     ]
 
 
@@ -133,7 +137,7 @@ def _get_occupancy_rate(beds):
 # BED GRID VISUALIZATION
 # ============================================================
 
-def _render_bed_grid(beds, columns_per_row=6):
+def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
     """
     Render stylish rectangular bed tiles.
 
@@ -146,6 +150,7 @@ def _render_bed_grid(beds, columns_per_row=6):
         st.info("No bed records found for this department.")
         return
 
+    freeing_set = {str(b).upper() for b in (freeing_bed_ids or set())}
     bed_cards = []
 
     for bed in beds:
@@ -160,9 +165,10 @@ def _render_bed_grid(beds, columns_per_row=6):
             STATUS_STYLES["Unavailable"]
         )
 
-        bed_number = html.escape(
-            str(bed.get("bed_number", "N/A"))
-        )
+        raw_bed_num = str(bed.get("bed_number", "N/A"))
+        is_freeing_soon = raw_bed_num.upper() in freeing_set
+        is_surge_held = bool(bed.get("surge_restricted", False))
+        bed_number = html.escape(raw_bed_num)
 
         department = html.escape(
             str(bed.get("department", "Unknown"))
@@ -193,12 +199,28 @@ def _render_bed_grid(beds, columns_per_row=6):
             quote=True
         )
 
+        if is_surge_held:
+            card_border = "2px solid #9333EA"
+            freeing_badge = (
+                "<div style=\"font-size:9px;font-weight:700;color:#7E22CE;background:#F3E8FF;"
+                "padding:1px 5px;border-radius:4px;width:fit-content;\">🚨 Surge Hold</div>"
+            )
+        elif is_freeing_soon:
+            card_border = "2px dashed #D97706"
+            freeing_badge = (
+                "<div style=\"font-size:9px;font-weight:700;color:#B45309;background:#FEF3C7;"
+                "padding:1px 5px;border-radius:4px;width:fit-content;\">⏱ Freeing ≤6h</div>"
+            )
+        else:
+            card_border = f"1px solid {style['border']}"
+            freeing_badge = ""
+
         bed_cards.append(f"""
             <div
                 title="{tooltip}"
                 style="
                     background:{style['background']};
-                    border:1px solid {style['border']};
+                    border:{card_border};
                     border-radius:10px;
                     padding:11px 9px;
                     min-height:83px;
@@ -237,6 +259,7 @@ def _render_bed_grid(beds, columns_per_row=6):
                     </span>
                     {status}
                 </div>
+                {freeing_badge}
 
                 <div style="
                     font-size:10px;
@@ -278,10 +301,12 @@ def _render_bed_grid(beds, columns_per_row=6):
 # STATUS LEGEND
 # ============================================================
 
-def _render_bed_legend():
+def _render_bed_legend(last_read=None):
     legend_items = []
 
     for status, style in STATUS_STYLES.items():
+        if status == "Blocked":
+            continue
 
         legend_items.append(f"""
             <div style="
@@ -306,6 +331,19 @@ def _render_bed_legend():
             </div>
         """)
 
+    last_read_html = ""
+    if last_read:
+        last_read_html = f"""
+            <div style="
+                margin-left:auto;
+                font-size:11px;
+                color:#64748B;
+                white-space:nowrap;
+            ">
+                Last data read: {html.escape(str(last_read))}
+            </div>
+        """
+
     st.html(f"""
         <div style="
             display:flex;
@@ -315,6 +353,7 @@ def _render_bed_legend():
             margin:10px 0 5px 0;
         ">
             {''.join(legend_items)}
+            {last_read_html}
         </div>
     """)
 
@@ -349,10 +388,13 @@ def _render_compact_bed_board(beds):
         f"at {sync_status.get('last_updated_at', 'unknown')}"
     )
     discharge_forecast = get_six_hour_discharge_predictions()
+    freeing_list = discharge_forecast.get("predicted_freeing_beds", [])
+    freeing_bed_ids = {b["bed_number"] for b in freeing_list}
+    freeing_summary = ", ".join(b["bed_number"] for b in freeing_list[:6]) or "None"
     st.caption(
         f"Forecast-only: {discharge_forecast['predicted_discharges']} "
         f"discharges predicted in the next 6 hours "
-        "(does not change occupancy)"
+        f"(Beds freeing soon: {freeing_summary}; does not change occupancy)"
     )
 
     c1, c2, c3 = st.columns(3)
@@ -426,6 +468,10 @@ def _render_compact_bed_board(beds):
                 🔴 Maintenance: {counts['Maintenance']}
             </span>
 
+            <span style="color:#991B1B;">
+                ⛔ Blocked: {counts['Blocked']}
+            </span>
+
             <span style="color:#475569;">
                 Unavailable: {counts['Unavailable']}
             </span>
@@ -437,13 +483,41 @@ def _render_compact_bed_board(beds):
     # Show a limited number of beds in the dashboard.
     preview_limit = 18
 
-    preview_beds = beds[:preview_limit]
+    surge_beds = [b for b in beds if b.get("surge_restricted")]
+    if surge_beds:
+        surge_list = ", ".join(f"{b['bed_number']} ({b['department']})" for b in surge_beds[:6])
+        st.warning(f"🚨 **Active Surge Bed Holds ({len(surge_beds)}):** {surge_list}")
 
     st.markdown("**Live Bed Status Overview**")
 
+    # Ensure the compact 18-bed preview showcases surge holds plus red/yellow/gray/green/blue statuses
+    featured = []
+    seen_keys = set()
+    for b in surge_beds:
+        k = (b.get("department"), b.get("bed_number"))
+        if k not in seen_keys:
+            featured.append(b)
+            seen_keys.add(k)
+    for target_status in ("EVS Cleaning", "Maintenance", "Blocked", "Unavailable"):
+        matches = [b for b in beds if b.get("status") == target_status]
+        for b in matches[:2]:
+            k = (b.get("department"), b.get("bed_number"))
+            if k not in seen_keys:
+                featured.append(b)
+                seen_keys.add(k)
+    for b in beds:
+        if len(featured) >= preview_limit:
+            break
+        k = (b.get("department"), b.get("bed_number"))
+        if k not in seen_keys:
+            featured.append(b)
+            seen_keys.add(k)
+    preview_beds = featured[:preview_limit]
+
     _render_bed_grid(
         preview_beds,
-        columns_per_row=6
+        columns_per_row=6,
+        freeing_bed_ids=freeing_bed_ids
     )
 
     if total_beds > preview_limit:
@@ -452,11 +526,7 @@ def _render_compact_bed_board(beds):
             "Expand to view the complete hospital bed board."
         )
 
-    _render_bed_legend()
-
-    st.caption(
-        f"Last data read: {get_bed_board_last_updated()}"
-    )
+    _render_bed_legend(last_read=get_bed_board_last_updated())
 
 
 # ============================================================
@@ -509,14 +579,21 @@ def _render_full_bed_board(
             "availability and patient occupancy"
         )
 
-    # Department filter and refresh
+    # Department filter and refresh (synced directly with DB departments)
+    db_departments = sorted({
+        str(bed.get("department")).strip()
+        for bed in beds
+        if bed.get("department")
+    })
+    dept_filter_options = ["All Departments"] + db_departments
+
     filter_col, refresh_col = st.columns([4, 1])
 
     with filter_col:
 
         selected_group = st.selectbox(
             "Department",
-            list(DEPARTMENT_GROUPS.keys()),
+            dept_filter_options,
             key=f"{key_prefix}_department_filter"
         )
 
@@ -587,18 +664,28 @@ def _render_full_bed_board(
     # Complete hospital bed visualization
     st.markdown("#### Individual Bed Status")
 
+    full_discharge_forecast = get_six_hour_discharge_predictions()
+    full_freeing_list = full_discharge_forecast.get("predicted_freeing_beds", [])
+    full_freeing_ids = {b["bed_number"] for b in full_freeing_list}
+    if full_freeing_list:
+        freeing_pills = ", ".join(f"{b['bed_number']} ({b['department']})" for b in full_freeing_list[:8])
+        st.info(f"⏱️ **6-Hour Discharge Forecast (Planning-Only):** {len(full_freeing_list)} bed(s) predicted to free within 6h — {freeing_pills}")
+
+    full_surge_beds = [b for b in filtered_beds if b.get("surge_restricted")]
+    if full_surge_beds:
+        full_surge_list = ", ".join(f"{b['bed_number']} ({b['department']})" for b in full_surge_beds[:8])
+        st.warning(f"🚨 **Surge-Restricted Beds ({len(full_surge_beds)}):** {full_surge_list}")
+
     _render_bed_grid(
         filtered_beds,
-        columns_per_row=6
+        columns_per_row=6,
+        freeing_bed_ids=full_freeing_ids
     )
 
     st.divider()
 
-    _render_bed_legend()
-
-    st.caption(
-        f"Last data read: {get_bed_board_last_updated()} "
-        "| Use Refresh to retrieve updated records."
+    _render_bed_legend(
+        last_read=f"{get_bed_board_last_updated()} | Use Refresh to retrieve updated records."
     )
 
 

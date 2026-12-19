@@ -1,0 +1,444 @@
+"""
+VitalOptima R2 UI Panel — 7-Day Nurse Roster Optimization (OR-Tools CP-SAT)
+Includes administrator-configurable Workforce Scheduling Policies (persisted in SQLite),
+database-grounded staffing (`staffing_roster`), independent verification, and What-If analysis.
+"""
+from __future__ import annotations
+
+import json
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from models.nurse_roster import (
+    DEPT_NURSE_RATIOS,
+    EmploymentCategoryPolicy,
+    NurseRosterOptimizer,
+    WorkforcePolicy,
+    load_7day_forecast_demand,
+    load_active_policy,
+    load_staff_pool_from_db,
+    reset_active_policy,
+    run_staff_what_if,
+    save_active_policy,
+    sweep_staff_counts,
+    validate_workforce_policy,
+)
+from ui.components import get_user_display_context
+
+
+@st.cache_data(show_spinner=False)
+def _cached_sweep(icu: int, ed: int, gw: int, float_n: int, surge: float, policy_json: str) -> pd.DataFrame:
+    pol = WorkforcePolicy.from_dict(json.loads(policy_json))
+    return sweep_staff_counts(
+        base_staff_counts={"ICU": icu, "Emergency": ed, "General Ward": gw},
+        deltas=(-24, -18, -12, -6, 0, 6, 12),
+        float_nurses=float_n,
+        surge_multiplier=surge,
+        time_limit_seconds=5.0,
+        policy=pol,
+    )
+
+
+def _style_shift_cell(val: object) -> str:
+    s = str(val)
+    if "(Care)" in s:
+        if s.startswith("Morning"):
+            return "background-color: #DBEAFE; color: #1E40AF; font-weight: 600;"
+        if s.startswith("Evening"):
+            return "background-color: #FEF3C7; color: #92400E; font-weight: 600;"
+        if s.startswith("Night"):
+            return "background-color: #EDE9FE; color: #5B21B6; font-weight: 600;"
+    if "(Standby)" in s:
+        return "background-color: #CCFBF1; color: #0F766E; font-weight: 600;"
+    if s == "Emergency Reserve":
+        return "background-color: #F1F5F9; color: #64748B; font-style: italic;"
+    if s == "OFF":
+        return "background-color: #F8FAFC; color: #94A3B8;"
+    return ""
+
+
+def _render_policy_config_section(u_name: str) -> WorkforcePolicy:
+    """Renders the Workforce Scheduling Policies configuration panel and returns active policy."""
+    if "r2_active_policy" not in st.session_state:
+        st.session_state["r2_active_policy"] = load_active_policy().to_dict()
+        persisted = load_active_policy()
+        st.session_state["r2_policy_version"] = persisted.version
+        st.session_state["r2_policy_updated_at"] = persisted.updated_at
+
+    cur = WorkforcePolicy.from_dict(st.session_state["r2_active_policy"])
+    ver = st.session_state.get("r2_policy_version", 0)
+    ver_badge = f"v{ver} (Saved in DB)" if ver else "Default (Unsaved)"
+
+    st.info(
+        f"**Active Workforce Policy ({ver_badge}):** "
+        f"Target `{cur.target_weekly_hours}h` · Max `{cur.max_weekly_hours}h`/wk · "
+        f"Min OFF `{cur.min_weekly_off_days}` days · Max Consec Work `{cur.max_consecutive_working_days}` days · "
+        f"Min Rest `{cur.min_rest_hours}h` · Max Nights `{cur.max_consecutive_nights}` · "
+        f"Shift `{cur.shift_duration_hours}h` · Balance Weight `{cur.workload_balancing_weight}` · "
+        f"Reserve `{cur.reserve_workforce_pct:.0f}%`"
+    )
+
+    with st.expander("⚙️ Workforce Scheduling Policies (Admin Configurable)", expanded=False):
+        p1, p2, p3 = st.columns(3)
+        with p1:
+            target_hrs = st.number_input("Target Weekly Hours", min_value=8, max_value=60, value=cur.target_weekly_hours, step=4, key="pol_target_hrs")
+            max_hrs = st.number_input("Max Weekly Hours", min_value=8, max_value=72, value=cur.max_weekly_hours, step=4, key="pol_max_hrs")
+            min_off = st.number_input("Min Weekly OFF Days", min_value=0, max_value=6, value=cur.min_weekly_off_days, step=1, key="pol_min_off")
+        with p2:
+            max_consec_work = st.number_input("Max Consecutive Working Days", min_value=1, max_value=7, value=cur.max_consecutive_working_days, step=1, key="pol_consec_work")
+            min_rest = st.number_input("Min Rest Hours Between Shifts", min_value=0, max_value=24, value=cur.min_rest_hours, step=1, key="pol_min_rest")
+            max_nights = st.number_input("Max Consecutive Night Shifts", min_value=0, max_value=7, value=cur.max_consecutive_nights, step=1, key="pol_max_nights")
+        with p3:
+            shift_dur = st.number_input("Shift Duration (Hours)", min_value=4, max_value=12, value=cur.shift_duration_hours, step=1, key="pol_shift_dur")
+            bal_options = {"Off (0)": 0, "Low (20)": 20, "Balanced (40)": 40, "Strict (80)": 80}
+            bal_keys = list(bal_options.keys())
+            cur_bal_idx = min(range(len(bal_keys)), key=lambda i: abs(bal_options[bal_keys[i]] - cur.workload_balancing_weight))
+            bal_choice = st.selectbox("Workload Balancing Preference", options=bal_keys, index=cur_bal_idx, key="pol_bal_pref")
+            res_pct = st.slider("Reserve Workforce Target (%)", min_value=0.0, max_value=50.0, value=float(cur.reserve_workforce_pct), step=5.0, key="pol_res_pct")
+
+        st.markdown("##### Employment Category Policies")
+        cat_cols = st.columns(4)
+        updated_cats: dict[str, EmploymentCategoryPolicy] = {}
+        for idx, cat_name in enumerate(["Full-Time", "Part-Time", "Contract", "Reserve"]):
+            cp = cur.category_policies.get(cat_name, EmploymentCategoryPolicy())
+            with cat_cols[idx]:
+                st.markdown(f"**{cat_name}**")
+                c_hrs = st.number_input("Contracted Hrs", min_value=0, max_value=60, value=cp.contracted_weekly_hours, step=4, key=f"cat_{cat_name}_ch")
+                c_max = st.number_input("Max Hrs", min_value=4, max_value=72, value=cp.max_weekly_hours, step=4, key=f"cat_{cat_name}_mx")
+                c_off = st.number_input("Min OFF Days", min_value=0, max_value=6, value=cp.min_weekly_off_days, step=1, key=f"cat_{cat_name}_of")
+                c_pri = st.number_input("Priority (1=High)", min_value=1, max_value=10, value=cp.priority, step=1, key=f"cat_{cat_name}_pr")
+                c_res = st.checkbox("Reserve Pool", value=cp.is_reserve, key=f"cat_{cat_name}_rs")
+                updated_cats[cat_name] = EmploymentCategoryPolicy(
+                    contracted_weekly_hours=int(c_hrs),
+                    max_weekly_hours=int(c_max),
+                    min_weekly_off_days=int(c_off),
+                    priority=int(c_pri),
+                    is_reserve=bool(c_res),
+                )
+
+        draft = WorkforcePolicy(
+            target_weekly_hours=int(target_hrs),
+            max_weekly_hours=int(max_hrs),
+            min_weekly_off_days=int(min_off),
+            max_consecutive_working_days=int(max_consec_work),
+            min_rest_hours=int(min_rest),
+            max_consecutive_nights=int(max_nights),
+            shift_duration_hours=int(shift_dur),
+            workload_balancing_weight=int(bal_options[bal_choice]),
+            reserve_workforce_pct=float(res_pct),
+            category_policies=updated_cats,
+        )
+        errs = validate_workforce_policy(draft)
+        if errs:
+            for e in errs:
+                st.error(e)
+
+        b1, b2, b3, _ = st.columns([1.3, 1.3, 1.6, 2.0])
+        with b1:
+            if st.button("💾 Save Policy", key="pol_save_btn", disabled=bool(errs), width="stretch"):
+                new_ver = save_active_policy(draft, updated_by=u_name)
+                st.session_state["r2_active_policy"] = draft.to_dict()
+                st.session_state["r2_policy_version"] = new_ver
+                st.success(f"Workforce policy v{new_ver} saved and activated.")
+                st.rerun()
+        with b2:
+            if st.button("↩️ Reset to Defaults", key="pol_reset_btn", width="stretch"):
+                def_pol = reset_active_policy(updated_by=u_name)
+                st.session_state["r2_active_policy"] = def_pol.to_dict()
+                st.session_state["r2_policy_version"] = def_pol.version
+                st.info("Workforce policies reset to defaults.")
+                st.rerun()
+        with b3:
+            if st.button("⚡ Generate Updated Roster", key="pol_apply_btn", disabled=bool(errs), width="stretch"):
+                st.session_state["r2_active_policy"] = draft.to_dict()
+                st.rerun()
+
+    return WorkforcePolicy.from_dict(st.session_state["r2_active_policy"])
+
+
+def render_r2_rostering_panel() -> None:
+    _, u_name = get_user_display_context()
+    st.markdown("""
+    <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.1rem 1.35rem; margin-bottom: 1rem;">
+        <h3 style="color: #0F172A; font-weight: 800; font-size: 1.2rem; margin: 0 0 0.25rem 0;">
+            👩‍⚕️ 7-Day Nurse Roster Optimization (Google OR-Tools CP-SAT)
+        </h3>
+        <p style="color: #64748B; font-size: 0.88rem; margin: 0; line-height: 1.45;">
+            Generates a 7-day, 3-shift schedule from VitalOptima's existing <code>staffing_roster</code> database table
+            under administrator-configured Workforce Scheduling Policies — audited independently of the solver.
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    active_policy = _render_policy_config_section(u_name)
+
+    _, db_meta = load_staff_pool_from_db()
+    db_counts = db_meta.get("department_counts", {"ICU": 30, "Emergency": 24, "General Ward": 28})
+
+    with st.expander(
+        f"🗄️ Staff Source: `{db_meta.get('table_used', 'staffing_roster')}` "
+        f"({db_meta.get('total_eligible_staff', 0)} eligible nursing/ED FTEs from {db_meta.get('records_loaded', 0)} DB rows)",
+        expanded=False,
+    ):
+        st.markdown(
+            f"- **Eligible Roles Mapped:** {', '.join(db_meta.get('eligible_roles', []))}\n"
+            f"- **Excluded Non-Nurse Roles:** {', '.join(db_meta.get('excluded_roles', []))}\n"
+            f"- **Schema Note:** `staffing_roster` lacks individual columns "
+            f"(`{', '.join(db_meta.get('missing_fields', []))}`); slot-traceable IDs "
+            f"(`SR-ICU-001`, `SR-ED-001`, `SR-GW-001`) are derived from DB counts without inventing personal names."
+        )
+
+    c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1.2])
+    with c1:
+        icu_n = st.number_input("ICU Nurses (1:1)", min_value=5, max_value=150, value=int(db_counts["ICU"]), key="nr_icu")
+    with c2:
+        ed_n = st.number_input("ED Staff (1:3)", min_value=5, max_value=150, value=int(db_counts["Emergency"]), key="nr_ed")
+    with c3:
+        gw_n = st.number_input("Ward Nurses (1:5)", min_value=5, max_value=200, value=int(db_counts["General Ward"]), key="nr_gw")
+    with c4:
+        float_n = st.number_input("Float Nurses", min_value=0, max_value=20, value=0, key="nr_float")
+    with c5:
+        surge = st.select_slider(
+            "Demand Surge",
+            options=[0.7, 0.8, 1.0, 1.2, 1.3],
+            value=1.0,
+            format_func=lambda x: f"{int(x * 100)}%" + (" (Normal)" if x == 1.0 else ""),
+            key="nr_surge",
+        )
+
+    staff_counts = {"ICU": int(icu_n), "Emergency": int(ed_n), "General Ward": int(gw_n)}
+    fc_demand = load_7day_forecast_demand()
+    use_fc = st.checkbox(
+        f"Drive shift demand from 7-day forecast ({fc_demand['source']}; "
+        f"Morning {fc_demand['shift_shares']['Morning']*100:.0f}% / "
+        f"Evening {fc_demand['shift_shares']['Evening']*100:.0f}% / "
+        f"Night {fc_demand['shift_shares']['Night']*100:.0f}% via DIURNAL_WEIGHTS_24H)",
+        value=True,
+        key="nr_use_forecast",
+    )
+    fc_arrivals = fc_demand["daily_ed_arrivals"] if use_fc else None
+    fc_start = fc_demand["start_date"] if use_fc else None
+
+    use_exact_db = (
+        int(icu_n) == int(db_counts["ICU"])
+        and int(ed_n) == int(db_counts["Emergency"])
+        and int(gw_n) == int(db_counts["General Ward"])
+    )
+
+    with st.spinner("Solving 7-day nurse roster under active Workforce Scheduling Policies..."):
+        opt = NurseRosterOptimizer(time_limit_seconds=6.0)
+        res = opt.solve(
+            staff_counts=None if use_exact_db else staff_counts,
+            float_nurses=int(float_n),
+            surge_multiplier=float(surge),
+            start_date=fc_start,
+            forecast_daily_arrivals=fc_arrivals,
+            use_db_staff=True,
+            policy=active_policy,
+        )
+
+    aud = res["audit"]
+    ws = res["workforce_summary"]
+
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    with m1:
+        st.metric("Solver Status", res["status"], delta=f"{res['solve_time_ms']:.0f} ms | CP-SAT")
+    with m2:
+        # Notice in Table A UI: all staff are Full-Time (no Reserve terminology)
+        st.metric(
+            "Scheduled Workforce",
+            f"{ws['total_scheduled_workforce']} / {ws['total_available_workforce']}",
+            delta="100% Full-Time Active",
+        )
+    with m3:
+        st.metric(
+            "Scheduled Hours",
+            f"{ws['total_scheduled_working_hours']}h",
+            delta=f"{ws['avg_off_days_scheduled']:.1f} avg OFF days",
+        )
+    with m4:
+        st.metric(
+            "Patient-Care Assigned",
+            f"{ws['total_patient_care_assigned_hours']}h",
+            delta=f"{aud['nurse_shift_coverage_pct']:.1f}% ratio coverage ({ws['unfilled_shifts']} short)",
+            delta_color="normal" if aud["ratio_shortfall_slots"] == 0 else "inverse",
+        )
+    with m5:
+        st.metric(
+            "Available / Standby",
+            f"{ws['total_standby_hours']}h",
+            delta=f"{ws['total_standby_shifts']} standby shifts",
+        )
+    with m6:
+        st.metric(
+            "Rule Violations",
+            aud["total_violations"],
+            delta=f"Care Util {ws['patient_care_utilization_pct']:.1f}% | ZERO VIOLATIONS" if aud["zero_violations"] else f"{aud['labor_rule_violations']} labor | {aud['ratio_shortfall_slots']} ratio",
+            delta_color="normal" if aud["zero_violations"] else "inverse",
+        )
+
+    st.markdown("#### Independent Rule Check Audit (Against Active Policy)")
+    st.dataframe(pd.DataFrame(aud["rule_checks"]), width="stretch", hide_index=True)
+
+    sub_tab_roster, sub_tab_cov, sub_tab_whatif = st.tabs([
+        "📅 Table A: Workforce Attendance Roster",
+        "🏥 Table B: Patient-Care Allocation",
+        "🎛️ What-If Staff & Demand Impact",
+    ])
+
+    with sub_tab_roster:
+        f1, f2, f3, f4 = st.columns(4)
+        with f1:
+            dept_filter = st.selectbox(
+                "Department:",
+                options=["All Departments"] + list(DEPT_NURSE_RATIOS.keys()) + (["Float Pool"] if float_n > 0 else []),
+                key="nr_dept_filter",
+            )
+        with f2:
+            staff_query = st.text_input("Staff ID / Name:", placeholder="e.g. SR-ICU-001", key="nr_staff_search").strip().lower()
+        with f3:
+            shift_filter = st.selectbox("Works Shift:", options=["All Shifts", "Morning", "Evening", "Night", "OFF"], key="nr_shift_filter")
+        with f4:
+            status_filter = st.selectbox(
+                "Duty Status:",
+                options=[
+                    "All Staff",
+                    "Patient Care Assigned",
+                    "Available / Standby",
+                ],
+                key="nr_assign_filter",
+            )
+
+        rdf = res["attendance_df"].copy()
+        day_cols = res["day_labels"]
+
+        if dept_filter != "All Departments" and not rdf.empty:
+            rdf = rdf[rdf["Department"] == dept_filter]
+        if staff_query and not rdf.empty:
+            mask = rdf["Staff ID"].str.lower().str.contains(staff_query, na=False) | rdf["Staff Name"].str.lower().str.contains(staff_query, na=False)
+            rdf = rdf[mask]
+        if shift_filter != "All Shifts" and not rdf.empty and day_cols:
+            has_shift = rdf[day_cols].apply(lambda col: col.astype(str).str.startswith(shift_filter)).any(axis=1)
+            rdf = rdf[has_shift]
+        if status_filter == "Patient Care Assigned" and not rdf.empty:
+            rdf = rdf[rdf["Care Shifts"] > 0]
+        elif status_filter == "Available / Standby" and not rdf.empty:
+            rdf = rdf[rdf["Standby Shifts"] > 0]
+        elif status_filter == "Emergency Reserve" and not rdf.empty:
+            rdf = rdf[rdf["Shifts"] == 0]
+
+        display_cols = [c for c in ["Staff ID", "Staff Name", "Department", "Employment Type", *day_cols, "Scheduled Hours", "OFF Days", "Care Shifts", "Standby Shifts", "Utilization"] if c in rdf.columns]
+        rdf_disp = rdf[display_cols] if not rdf.empty else rdf
+        styled = rdf_disp.style.map(_style_shift_cell, subset=day_cols) if not rdf_disp.empty and day_cols else rdf_disp
+        st.dataframe(styled, width="stretch", hide_index=True, height=380)
+
+        if res["unassigned_staff_count"] > 0:
+            with st.expander(f"ℹ️ Emergency Reserve Pool ({res['unassigned_staff_count']} staff held in Reserve for surges)", expanded=False):
+                un_df = res["attendance_df"][res["attendance_df"]["Shifts"] == 0][["Staff ID", "Staff Name", "Department", "Employment Type", "Role"]]
+                st.dataframe(un_df, width="stretch", hide_index=True)
+
+        st.download_button(
+            "⬇️ Download Table A (Workforce Attendance CSV)",
+            data=res["attendance_df"].to_csv(index=False).encode("utf-8"),
+            file_name="vitaloptima_7day_nurse_roster.csv",
+            mime="text/csv",
+            key="nr_download_csv",
+        )
+
+    with sub_tab_cov:
+        cdf = res["patient_care_df"].copy()
+        pc_cols = ["Department", "Date", "Shift", "Time", "Patients", "Ratio", "Required Staff", "Assigned Staff", "Standby Staff", "Shortage", "Coverage (%)", "Status"]
+        st.dataframe(cdf[pc_cols], width="stretch", hide_index=True, height=360)
+
+        agg = cdf.groupby("Department", as_index=False)[["Required Staff", "Assigned Staff", "Standby Staff", "Shortage"]].sum()
+        fig_cov = go.Figure()
+        fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Required Staff"], name="Required Staff", marker_color="#94A3B8"))
+        fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Assigned Staff"], name="Patient Care Assigned", marker_color="#2563EB"))
+        fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Standby Staff"], name="Available / Standby", marker_color="#14B8A6"))
+        if (agg["Shortage"] > 0).any():
+            fig_cov.add_trace(go.Bar(x=agg["Department"], y=agg["Shortage"], name="Shortage", marker_color="#DC2626"))
+        fig_cov.update_layout(
+            barmode="group", height=280, margin=dict(l=30, r=20, t=20, b=30),
+            paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+            yaxis=dict(title="7-Day Nurse-Shifts", gridcolor="#F1F5F9"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        )
+        st.plotly_chart(fig_cov, width="stretch", config={"displayModeBar": False})
+
+    with sub_tab_whatif:
+        st.markdown("#### What-If: Adjust Staff Count Under Active Policy")
+        total_current = sum(staff_counts.values())
+        delta_staff = st.slider(
+            "Change Total Nurse Headcount (relative to current pool):",
+            min_value=-max(24, total_current - 30),
+            max_value=20,
+            value=-min(150, max(12, total_current - 65)),
+            step=5,
+            key="nr_whatif_delta",
+        )
+        with st.spinner("Comparing baseline vs adjusted staffing under active policy..."):
+            wi = run_staff_what_if(
+                base_staff_counts=staff_counts,
+                staff_delta=int(delta_staff),
+                float_nurses=int(float_n),
+                surge_multiplier=float(surge),
+                forecast_daily_arrivals=fc_arrivals,
+                time_limit_seconds=5.0,
+                policy=active_policy,
+            )
+
+        w1, w2, w3, w4, w5 = st.columns(5)
+        with w1:
+            st.metric("Previous Staff Count", wi["baseline"]["total_nurses"])
+        with w2:
+            st.metric("New Staff Count", wi["adjusted"]["total_nurses"], delta=f"{wi['delta_nurses']:+d} nurses")
+        with w3:
+            st.metric("Previous Coverage", f"{wi['baseline']['audit']['nurse_shift_coverage_pct']:.1f}%")
+        with w4:
+            st.metric(
+                "New Coverage",
+                f"{wi['adjusted']['audit']['nurse_shift_coverage_pct']:.1f}%",
+                delta=f"{wi['delta_coverage_pp']:+.1f} pp",
+                delta_color="normal" if wi["delta_coverage_pp"] >= 0 else "inverse",
+            )
+        with w5:
+            uncov = wi["adjusted"]["audit"]["total_nurse_shortfall"]
+            strict_feas = "FEASIBLE" if uncov == 0 else "INFEASIBLE (Hard Ratio)"
+            st.metric(
+                "Uncovered Positions",
+                uncov,
+                delta=f"{wi['adjusted']['status']} | {strict_feas}",
+                delta_color="inverse" if uncov > 0 else "normal",
+            )
+
+        st.dataframe(wi["department_impact"], width="stretch", hide_index=True)
+
+        st.markdown("##### Staff Count vs Coverage % Curve (Active Policy CP-SAT Sweep)")
+        pol_json = json.dumps(active_policy.to_dict(), sort_keys=True)
+        sweep_df = _cached_sweep(int(icu_n), int(ed_n), int(gw_n), int(float_n), float(surge), pol_json)
+        fig_sw = go.Figure()
+        fig_sw.add_trace(go.Scatter(
+            x=sweep_df["Total Nurses"], y=sweep_df["Coverage (%)"],
+            mode="lines+markers", name="Nurse-Shift Coverage (%)",
+            line=dict(color="#2563EB", width=2.5), marker=dict(size=8),
+        ))
+        fig_sw.add_trace(go.Scatter(
+            x=sweep_df["Total Nurses"], y=sweep_df["Slot Compliance (%)"],
+            mode="lines+markers", name="Slots Meeting Ratio (%)",
+            line=dict(color="#10B981", width=2.2, dash="dash"), marker=dict(size=7),
+        ))
+        fig_sw.add_vline(
+            x=wi["adjusted"]["total_nurses"], line_dash="dot", line_color="#DC2626",
+            annotation_text=f"What-If ({wi['adjusted']['total_nurses']})", annotation_position="top right",
+        )
+        fig_sw.add_hline(y=100, line_dash="dot", line_color="#94A3B8")
+        fig_sw.update_layout(
+            height=300, margin=dict(l=40, r=20, t=25, b=35),
+            paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+            xaxis=dict(title="Total Certified Nurses", gridcolor="#F1F5F9"),
+            yaxis=dict(title="Coverage / Compliance (%)", range=[0, 108], gridcolor="#F1F5F9"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+        )
+        st.plotly_chart(fig_sw, width="stretch", config={"displayModeBar": False})
+        st.dataframe(sweep_df, width="stretch", hide_index=True)

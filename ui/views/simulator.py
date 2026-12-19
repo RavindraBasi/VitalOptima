@@ -955,19 +955,26 @@ def show_simulator():
         if st.button("🚀 Solve Two-Stage Stochastic Program (OR-Tools SCIP)", type="primary", key="btn_solve_stochastic"):
             with st.spinner("Formulating two-stage stochastic program and solving across scenarios..."):
                 try:
+                    from services.surge_service import apply_active_surge_capacity_reductions
+
                     scenarios = ScenarioGenerator.generate_scenarios_from_forecast(
                         stoch_demands, conformal_halfwidth=conf_q_slider
+                    )
+                    constrained_capacities = apply_active_surge_capacity_reductions(
+                        stoch_capacities
                     )
                     stoch_solver = StochasticResourceOptimizer()
                     stoch_res = stoch_solver.optimize_stochastic(
                         scenarios=scenarios,
-                        available_capacities=stoch_capacities,
+                        available_capacities=constrained_capacities,
                         total_regular_nurses=nurses_budget,
                         base_nurse_cost=base_wage,
                         overtime_nurse_cost=overtime_wage
                     )
 
-                    is_valid, violations = validate_stochastic_allocation(stoch_res, stoch_capacities)
+                    is_valid, violations = validate_stochastic_allocation(
+                        stoch_res, constrained_capacities
+                    )
 
                     st.markdown("---")
                     # Top Metrics

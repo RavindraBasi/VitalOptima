@@ -18,6 +18,26 @@ from services.auth_service import require_permission, log_audit_event
 # Global re-entrant lock to prevent race conditions during concurrent bed allocations in multi-threaded runtime
 _ALLOCATION_LOCK = threading.RLock()
 
+BED_PREFIXES = {
+    "Medicine": "MED",
+    "Surgery": "SUR",
+    "Orthopedics": "ORT",
+    "Pediatrics": "PED",
+    "Obstetrics": "OBS",
+    "Medical ICU": "MICU",
+    "Surgical ICU": "SICU",
+    "Main Theatre": "OR-M",
+    "Day Surgery": "OR-D",
+    "Emergency Theatre": "OR-E",
+    "ED Adult": "EDA",
+    "ED Pediatric": "EDP",
+    "ED Resuscitation": "EDR",
+    "Telemetry": "TEL",
+    "Step-Down": "SD",
+    "Intermediate Care": "IC",
+    "CICU": "CICU",
+}
+
 
 def get_sqlite_conn():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
@@ -165,51 +185,146 @@ def get_available_beds_for_department(department: str) -> List[str]:
     """Generates and returns available bed identifiers for a given clinical department."""
     occupied = get_occupied_bed_numbers(department)
 
-    # Prefix mapping
-    prefixes = {
-        "Medicine": "MED",
-        "Surgery": "SUR",
-        "Orthopedics": "ORT",
-        "Pediatrics": "PED",
-        "Obstetrics": "OBS",
-        "Medical ICU": "MICU",
-        "Surgical ICU": "SICU",
-        "Main Theatre": "OR-M",
-        "Day Surgery": "OR-D",
-        "Emergency Theatre": "OR-E",
-        "ED Adult": "EDA",
-        "ED Pediatric": "EDP",
-        "ED Resuscitation": "EDR",
-        "Telemetry": "TEL",
-        "Step-Down": "SD",
-        "Intermediate Care": "IC",
-        "CICU": "CICU"
-    }
-    pfx = prefixes.get(department, department[:4].upper())
-
     # Get department capacity
-    total = 30
+    total = None
     for d in get_all_departments():
         if d["department"].lower() == department.lower():
             total = int(d["total_capacity"])
             break
+    if total is None:
+        raise ValueError(f"Department '{department}' does not exist in hospital resources.")
+    pfx = BED_PREFIXES.get(department, department[:4].upper())
 
     available_list = []
     conn = get_sqlite_conn()
-    cursor = conn.cursor()
-    override_beds = set()
-    cursor.execute(
-        "SELECT UPPER(bed_number) FROM bed_status WHERE LOWER(department) = LOWER(?) AND status IN (?, ?, ?, ?)",
-        (department, "Maintenance", "EVS Cleaning", "Unavailable", "Blocked")
-    )
-    override_beds = {str(r[0]).strip().upper() for r in cursor.fetchall() if r[0]}
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT UPPER(bed_number) FROM bed_status "
+            "WHERE LOWER(department) = LOWER(?) "
+            "AND status IN (?, ?, ?, ?, ?)",
+            (
+                department,
+                "Maintenance",
+                "EVS Cleaning",
+                "Unavailable",
+                "Blocked",
+                "Occupied",
+            )
+        )
+        override_beds = {
+            str(r[0]).strip().upper() for r in cursor.fetchall() if r[0]
+        }
+        cursor.execute(
+            "SELECT UPPER(bed_number) FROM bed_status "
+            "WHERE LOWER(department) = LOWER(?)",
+            (department,)
+        )
+        registered_beds = {
+            str(r[0]).strip().upper() for r in cursor.fetchall() if r[0]
+        }
+        cursor.execute("""
+            SELECT available_capacity FROM department_resources
+            WHERE LOWER(department) = LOWER(?)
+        """, (department,))
+        resource_row = cursor.fetchone()
+        if resource_row is None:
+            raise ValueError(f"Department '{department}' does not exist in hospital resources.")
+        effective_capacity = _surge_adjusted_capacity(
+            cursor, department, int(resource_row["available_capacity"] or 0)
+        )
+    finally:
+        conn.close()
 
     for i in range(1, total + 1):
         bed_id = f"{pfx}-B{i:02d}"
         if bed_id.upper() not in occupied and bed_id.upper() not in override_beds:
             available_list.append(bed_id)
-    return available_list
+    eligible = sorted(
+        set(available_list) | (registered_beds - occupied - override_beds),
+        key=lambda bed_id: (
+            bed_id.rpartition("-B")[0],
+            int(bed_id.rpartition("-B")[2])
+            if bed_id.rpartition("-B")[2].isdigit()
+            else float("inf"),
+            bed_id,
+        ),
+    )
+    return eligible[:effective_capacity]
+
+
+def _surge_adjusted_capacity(cursor, department, available_capacity):
+    cursor.execute("""
+        SELECT is_active, capacity_reductions_json
+        FROM surge_current_state
+        WHERE id = 1
+    """)
+    state = cursor.fetchone()
+    if not state or not state["is_active"]:
+        return max(0, available_capacity)
+    import json
+    reductions = json.loads(state["capacity_reductions_json"] or "{}")
+    reduction = next(
+        (
+            int(value)
+            for name, value in reductions.items()
+            if name.strip().lower() == department.strip().lower()
+        ),
+        0,
+    )
+    return max(0, available_capacity - reduction)
+
+
+def _validate_bed_for_department(cursor, bed_number, department, total_capacity):
+    """Validate a bed ID against generated or explicitly registered inventory."""
+    cursor.execute("""
+        SELECT department, status
+        FROM bed_status
+        WHERE UPPER(bed_number) = ?
+    """, (bed_number,))
+    override = cursor.fetchone()
+    if override and override["department"].strip().lower() != department.strip().lower():
+        raise ValueError(
+            f"Bed '{bed_number}' belongs to '{override['department']}', "
+            f"not '{department}'."
+        )
+
+    prefix = BED_PREFIXES.get(department, department[:4].upper()).upper()
+    generated_bed = False
+    if bed_number.startswith(f"{prefix}-B"):
+        suffix = bed_number[len(prefix) + 2:]
+        generated_bed = suffix.isdigit() and 1 <= int(suffix) <= int(total_capacity)
+    department_bed = bed_number.startswith(f"{prefix}-") and len(bed_number) > len(prefix) + 1
+    if not generated_bed and not override:
+        for other_department, other_prefix in BED_PREFIXES.items():
+            other_prefix = other_prefix.upper()
+            if other_department.lower() == department.lower() or not bed_number.startswith(
+                f"{other_prefix}-"
+            ):
+                continue
+            cursor.execute("""
+                SELECT department
+                FROM department_resources
+                WHERE LOWER(department) = LOWER(?)
+            """, (other_department,))
+            other_resource = cursor.fetchone()
+            if other_resource:
+                raise ValueError(
+                    f"Bed '{bed_number}' belongs to '{other_resource['department']}', "
+                    f"not '{department}'."
+                )
+    if not department_bed and not override:
+        raise ValueError(
+            f"Bed '{bed_number}' is not in the inventory for '{department}'."
+        )
+
+    if override and str(override["status"]).strip() in {
+        "Maintenance", "EVS Cleaning", "Unavailable", "Blocked", "Occupied"
+    }:
+        raise ValueError(
+            f"Bed '{bed_number}' is unavailable because it is marked "
+            f"{override['status']}."
+        )
 
 
 def create_patient_admission(
@@ -298,19 +413,26 @@ def create_patient_admission(
                 conn.rollback()
                 conn.close()
                 raise ValueError(f"Department '{cleaned_dept}' does not exist in hospital resource registry.")
+            cleaned_dept = dept_row["department"]
 
             avail_cap = dept_row["available_capacity"]
             occ_cap = dept_row["occupied_capacity"]
             tot_cap = dept_row["total_capacity"]
             unavail_cap = dept_row["unavailable_capacity"]
 
-            if avail_cap <= 0:
+            if _surge_adjusted_capacity(cursor, cleaned_dept, int(avail_cap)) <= 0:
                 conn.rollback()
                 conn.close()
-                raise ValueError(f"Department '{cleaned_dept}' has 0 available beds. Current capacity fully saturated.")
+                raise ValueError(
+                    f"Department '{cleaned_dept}' has no admission capacity "
+                    "after active surge restrictions."
+                )
 
             # If bed number specified, check availability
             if cleaned_bed:
+                _validate_bed_for_department(
+                    cursor, cleaned_bed, cleaned_dept, tot_cap
+                )
                 cursor.execute(
                     "SELECT admission_id, patient_name FROM patient_admissions WHERE UPPER(bed_number) = ? AND status = 'Admitted'",
                     (cleaned_bed,)
@@ -321,21 +443,6 @@ def create_patient_admission(
                     conn.close()
                     raise ValueError(
                         f"Bed '{cleaned_bed}' is already occupied by active patient '{bed_conflict['patient_name']}' ({bed_conflict['admission_id']})."
-                    )
-
-                cursor.execute(
-                    "SELECT status FROM bed_status WHERE UPPER(bed_number) = ?",
-                    (cleaned_bed,)
-                )
-                bed_override = cursor.fetchone()
-                if bed_override and str(bed_override["status"]) in {
-                    "Maintenance", "EVS Cleaning", "Unavailable", "Blocked"
-                }:
-                    conn.rollback()
-                    conn.close()
-                    raise ValueError(
-                        f"Bed '{cleaned_bed}' is unavailable because it is marked "
-                        f"{bed_override['status']}."
                     )
 
             # 5. Generate Unique Admission ID
@@ -366,6 +473,21 @@ def create_patient_admission(
                 WHERE resource_id = ?
             """, (new_occupied, new_available, now_ts, dept_row["resource_id"]))
 
+            from services.surge_service import record_operational_capacity_change
+            surge_updated = record_operational_capacity_change(
+                cursor,
+                "ADMISSION_DURING_SURGE",
+                actor_user,
+                {
+                    cleaned_dept: {
+                        "occupied_before": int(occ_cap),
+                        "occupied_after": int(new_occupied),
+                        "available_before": int(avail_cap),
+                        "available_after": int(new_available),
+                    }
+                },
+            )
+
             # Commit Transaction
             conn.commit()
             conn.close()
@@ -384,6 +506,13 @@ def create_patient_admission(
             # 9. Trigger Cross-User Data Sync & Outbox Journaling
             bump_sync_version("admissions", actor=actor_username)
             bump_sync_version("resources", actor=actor_username)
+            if surge_updated:
+                bump_sync_version("surge", actor=actor_username)
+                try:
+                    from db.database import sync_pending_outbox
+                    sync_pending_outbox()
+                except Exception as e_outbox:
+                    print(f"[AdmissionService] Surge outbox sync notice: {e_outbox}")
             try:
                 from db.database import record_sync_outbox, sync_pending_outbox
                 record_sync_outbox(
@@ -536,6 +665,8 @@ def discharge_patient(
             )
             dept_row = cursor.fetchone()
             if dept_row:
+                occupied_before = int(dept_row["occupied_capacity"])
+                available_before = int(dept_row["available_capacity"])
                 new_occ = max(0, dept_row["occupied_capacity"] - 1)
                 new_avail = max(0, dept_row["total_capacity"] - dept_row["unavailable_capacity"] - new_occ)
                 cursor.execute("""
@@ -543,6 +674,24 @@ def discharge_patient(
                     SET occupied_capacity = ?, available_capacity = ?, updated_at = ?
                     WHERE resource_id = ?
                 """, (new_occ, new_avail, now_ts, dept_row["resource_id"]))
+                capacity_changes = {
+                    dept_name: {
+                        "occupied_before": occupied_before,
+                        "occupied_after": int(new_occ),
+                        "available_before": available_before,
+                        "available_after": int(new_avail),
+                    }
+                }
+            else:
+                capacity_changes = {}
+
+            from services.surge_service import record_operational_capacity_change
+            surge_updated = record_operational_capacity_change(
+                cursor,
+                "DISCHARGE_DURING_SURGE",
+                actor_user,
+                capacity_changes,
+            )
 
             conn.commit()
             conn.close()
@@ -561,6 +710,8 @@ def discharge_patient(
             # Trigger Data Sync & Outbox Journaling
             bump_sync_version("admissions", actor=actor_username)
             bump_sync_version("resources", actor=actor_username)
+            if surge_updated:
+                bump_sync_version("surge", actor=actor_username)
             try:
                 from db.database import record_sync_outbox, sync_pending_outbox
                 record_sync_outbox(
@@ -664,6 +815,14 @@ def transfer_patient(
                 raise ValueError(
                     f"Department '{target_department}' does not exist in the resource registry."
                 )
+            target_department = target_resource["department"]
+
+            _validate_bed_for_department(
+                cursor,
+                target_bed_number,
+                target_department,
+                target_resource["total_capacity"],
+            )
 
             cursor.execute(
                 "SELECT admission_id, patient_name FROM patient_admissions "
@@ -677,22 +836,14 @@ def transfer_patient(
                     f"'{conflict['patient_name']}' ({conflict['admission_id']})."
                 )
 
-            cursor.execute(
-                "SELECT status FROM bed_status WHERE UPPER(bed_number) = ?",
-                (target_bed_number,)
-            )
-            override = cursor.fetchone()
-            if override and str(override["status"]) in {
-                "Maintenance", "EVS Cleaning", "Unavailable", "Blocked"
-            }:
+            if _surge_adjusted_capacity(
+                cursor,
+                target_department,
+                int(target_resource["available_capacity"]),
+            ) <= 0:
                 raise ValueError(
-                    f"Bed '{target_bed_number}' is unavailable because it is marked "
-                    f"{override['status']}."
-                )
-
-            if int(target_resource["available_capacity"]) <= 0:
-                raise ValueError(
-                    f"Department '{target_department}' has 0 available beds."
+                    f"Department '{target_department}' has no transfer capacity "
+                    "after active surge restrictions."
                 )
 
             now_ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
@@ -714,6 +865,7 @@ def transfer_patient(
                 admission_id
             ))
 
+            capacity_changes = {}
             for department in {previous_department, target_department}:
                 cursor.execute(
                     "SELECT * FROM department_resources WHERE LOWER(department) = LOWER(?)",
@@ -728,6 +880,7 @@ def transfer_patient(
                     (department,)
                 )
                 occupied = int(cursor.fetchone()["occupied"])
+                available_before = int(resource["available_capacity"])
                 available = max(
                     0,
                     int(resource["total_capacity"])
@@ -736,9 +889,23 @@ def transfer_patient(
                 )
                 cursor.execute("""
                     UPDATE department_resources
-                    SET occupied_capacity = ?, available_capacity = ?, updated_at = ?
-                    WHERE id = ?
-                """, (occupied, available, now_ts, resource["id"]))
+                    SET occupied_capacity = ?, available_capacity = ?
+                    WHERE LOWER(department) = LOWER(?)
+                """, (occupied, available, department))
+                capacity_changes[department] = {
+                    "occupied_before": int(resource["occupied_capacity"]),
+                    "occupied_after": occupied,
+                    "available_before": available_before,
+                    "available_after": available,
+                }
+
+            from services.surge_service import record_operational_capacity_change
+            surge_updated = record_operational_capacity_change(
+                cursor,
+                "TRANSFER_DURING_SURGE",
+                actor_user,
+                capacity_changes,
+            )
 
             conn.commit()
         except Exception:
@@ -762,6 +929,13 @@ def transfer_patient(
         )
         bump_sync_version("admissions", actor=actor_username)
         bump_sync_version("resources", actor=actor_username)
+        if surge_updated:
+            bump_sync_version("surge", actor=actor_username)
+            try:
+                from db.database import sync_pending_outbox
+                sync_pending_outbox()
+            except Exception as e_outbox:
+                print(f"[AdmissionService] Surge outbox sync notice: {e_outbox}")
 
         return {
             "success": True,
@@ -832,10 +1006,13 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         """)
         values = [int(r["discharges"] or 0) for r in cursor.fetchall()]
         cursor.execute(
-            "SELECT COUNT(*) AS active_count FROM patient_admissions "
-            "WHERE status = 'Admitted'"
+            "SELECT admission_id, patient_id, patient_name, department, bed_number, admitted_at "
+            "FROM patient_admissions "
+            "WHERE status = 'Admitted' AND bed_number IS NOT NULL "
+            "ORDER BY admitted_at ASC"
         )
-        active_count = int(cursor.fetchone()["active_count"] or 0)
+        admitted_rows = [dict(r) for r in cursor.fetchall()]
+        active_count = len(admitted_rows)
     finally:
         conn.close()
 
@@ -846,13 +1023,85 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
         0,
         min(active_count, int(round(average_daily_discharges / 4.0)))
     )
+    predicted_freeing_beds = [
+        {
+            "bed_number": str(r["bed_number"]).upper(),
+            "department": r["department"],
+            "patient_name": r["patient_name"],
+            "admitted_at": r["admitted_at"],
+            "estimated_window": "≤ 6h",
+        }
+        for r in admitted_rows[:predicted_count]
+    ]
     return {
         "horizon": "6 hours",
         "predicted_discharges": predicted_count,
+        "predicted_freeing_beds": predicted_freeing_beds,
         "average_daily_discharges": round(average_daily_discharges, 1),
         "confirmed_discharges_changed": 0,
         "source": "Existing hospital census discharge history",
         "predictive_only": True
+    }
+
+
+def recommend_bed_assignment(
+    department: str,
+    admission_type: str = "Emergency",
+    isolation_required: bool = False,
+) -> Dict[str, Any]:
+    """
+    Recommend an optimal bed assignment respecting department compatibility,
+    active surge restrictions, and clinical isolation rules.
+    """
+    cleaned_dept = (department or "Medicine").strip()
+    overflow_map = {
+        "Medicine": ["Medicine", "Surgery", "Orthopedics"],
+        "Surgery": ["Surgery", "Medicine", "Orthopedics"],
+        "Orthopedics": ["Orthopedics", "Surgery", "Medicine"],
+        "Pediatrics": ["Pediatrics"],
+        "Obstetrics": ["Obstetrics"],
+        "Medical ICU": ["Medical ICU", "Surgical ICU"],
+        "Surgical ICU": ["Surgical ICU", "Medical ICU"],
+        "ED Adult": ["ED Adult", "Medicine", "Surgery"],
+        "ED Pediatric": ["ED Pediatric", "Pediatrics"],
+        "ED Resuscitation": ["ED Resuscitation", "Medical ICU", "Surgical ICU"],
+    }
+    isolation_restricted_depts = {"ED Adult", "Day Surgery", "Main Theatre"}
+    candidates = overflow_map.get(cleaned_dept, [cleaned_dept])
+    if isolation_required:
+        # Airborne/contact isolation cannot be placed in open/shared bays
+        iso_candidates = [d for d in candidates if d not in isolation_restricted_depts]
+        if not iso_candidates:
+            iso_candidates = ["Medical ICU", "Surgical ICU", "Medicine"]
+        candidates = iso_candidates
+
+    for idx, cand_dept in enumerate(candidates):
+        avail_beds = get_available_beds_for_department(cand_dept)
+        if avail_beds:
+            # Prefer highest-numbered private/end-of-ward beds for isolation cases
+            chosen_bed = avail_beds[-1] if isolation_required else avail_beds[0]
+            return {
+                "recommended": True,
+                "department": cand_dept,
+                "bed_number": chosen_bed,
+                "is_overflow": idx > 0 or cand_dept.lower() != cleaned_dept.lower(),
+                "isolation_compliant": True,
+                "admission_type": admission_type,
+                "reason": (
+                    f"Isolation-compliant bed {chosen_bed} in {cand_dept}"
+                    if isolation_required
+                    else f"Optimal available bed {chosen_bed} in {cand_dept}"
+                ),
+            }
+
+    return {
+        "recommended": False,
+        "department": cleaned_dept,
+        "bed_number": None,
+        "is_overflow": False,
+        "isolation_compliant": not isolation_required,
+        "admission_type": admission_type,
+        "reason": f"No available beds in {cleaned_dept} or compatible overflow units.",
     }
 
 

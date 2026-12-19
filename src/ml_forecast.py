@@ -43,6 +43,12 @@ except ImportError:
     )
     sys.exit(1)
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from models.forecaster import compute_mape
+
 SERIES = ["admissions", "emergency_arrivals", "discharges", "icu_admissions"]
 EVAL_TARGETS = ["admissions", "emergency_arrivals", "icu_admissions"]
 
@@ -138,7 +144,7 @@ def make_rf_model(random_state: int = 42) -> RandomForestRegressor:
 
 
 def metrics(y, p):
-    """Calculate MAE, RMSE, and WAPE with safe zero-denominator handling."""
+    """Calculate MAE, RMSE, WAPE, and zero-safe MAPE with safe zero-denominator handling."""
     y = np.asarray(y, float)
     p = np.asarray(p, float)
     err = y - p
@@ -150,7 +156,9 @@ def metrics(y, p):
         wape_pct = float(100.0 * np.sum(np.abs(err)) / denom)
     else:
         wape_pct = 0.0 if np.sum(np.abs(err)) < 1e-9 else float("nan")
-    return {"MAE": mae, "RMSE": rmse, "WAPE_pct": wape_pct}
+    mape_val = compute_mape(y, p)
+    mape_pct = float(mape_val) if mape_val is not None else float("nan")
+    return {"MAE": mae, "RMSE": rmse, "WAPE_pct": wape_pct, "MAPE_pct": mape_pct}
 
 
 def make_dataset(df):

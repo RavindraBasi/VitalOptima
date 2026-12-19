@@ -1,0 +1,8 @@
+Delta Staff,Total Nurses,Coverage (%),Slot Compliance (%),Nurse-Shift Shortfall,Uncovered Patient-Shifts,Avg Hours/Nurse,Utilization (%),Labor Violations,Solver Status,Solve (ms)
+-24,58,77.5,52.4,84,247.0,40.0,100.0,0,OPTIMAL,3151.4
+-18,64,85.6,63.5,54,156.0,40.0,100.0,0,OPTIMAL,5716.3
+-12,70,92.5,82.5,28,93.0,39.8,99.4,0,OPTIMAL,5984.0
+-6,76,97.9,92.1,8,26.0,39.8,99.5,0,OPTIMAL,7088.6
+0,82,99.7,98.4,1,1.0,37.3,93.2,0,FEASIBLE,7820.1
+6,88,99.7,98.4,1,1.0,36.0,90.0,0,FEASIBLE,10007.5
+12,94,100.0,100.0,0,0.0,34.3,85.7,0,OPTIMAL,8779.3

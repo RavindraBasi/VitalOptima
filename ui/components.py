@@ -948,7 +948,7 @@ def render_footer():
     st.html(f"""
     <div class="dashboard-footer">
         <div class="footer-brand">
-            <span style="color:#10B981; font-size:1.1rem;">🌱</span>
+            <span style="color:#1E60F2; font-size:1.1rem;">🫀</span>
             <b>VitalOptima</b> <span style="color:#94A3B8;">| AI-powered hospital resource optimization and decision support</span>
         </div>
         <div>

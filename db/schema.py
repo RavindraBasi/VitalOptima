@@ -170,6 +170,39 @@ class ScenarioSimulation(Base):
         return f"<ScenarioSimulation(id={self.id}, name='{self.name}', surge={self.surge_pct}%)>"
 
 
+class SurgeCurrentState(Base):
+    """Single authoritative operational surge configuration."""
+    __tablename__ = "surge_current_state"
+
+    id = Column(Integer, primary_key=True)
+    is_active = Column(Boolean, nullable=False, default=False)
+    surge_type = Column(String(100), nullable=False, default="")
+    surge_level_pct = Column(Integer, nullable=False, default=0)
+    affected_departments_json = Column(Text, nullable=False, default="[]")
+    capacity_reductions_json = Column(Text, nullable=False, default="{}")
+    reason = Column(Text, nullable=False, default="")
+    playbook_action = Column(Text, nullable=False, default="")
+    activated_at = Column(String(50), nullable=True)
+    deactivated_at = Column(String(50), nullable=True)
+    updated_at = Column(String(50), nullable=False)
+    updated_by = Column(String(100), nullable=False, default="system")
+
+
+class SurgeEvent(Base):
+    """Append-only operational surge history."""
+    __tablename__ = "surge_events"
+
+    event_id = Column(String(50), primary_key=True)
+    event_type = Column(String(50), nullable=False, index=True)
+    previous_state_json = Column(Text, nullable=False)
+    new_state_json = Column(Text, nullable=False)
+    affected_departments_json = Column(Text, nullable=False, default="[]")
+    capacity_changes_json = Column(Text, nullable=False, default="{}")
+    occurred_at = Column(String(50), nullable=False, index=True)
+    actor_username = Column(String(100), nullable=False)
+    reason = Column(Text, nullable=False, default="")
+
+
 class BloodBankInventory(Base):
     """Hospital blood bank backup, component reserves, and transfusion telemetry."""
     __tablename__ = "blood_bank_inventory"
