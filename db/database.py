@@ -663,10 +663,9 @@ def log_decision(category, recommendation, decision, modified_details="", admini
     now_str = get_ist_now().strftime("%Y-%m-%d %H:%M")
 
     # Try PostgreSQL first
-    pg_success = False
     if POSTGRES_AVAILABLE:
         try:
-            pg_success = log_decision_pg(
+            log_decision_pg(
                 category=category,
                 recommendation=recommendation,
                 decision=decision,
@@ -674,8 +673,8 @@ def log_decision(category, recommendation, decision, modified_details="", admini
                 administrator=administrator,
                 rationale=rationale
             )
-        except Exception:
-            pg_success = False
+        except Exception as exc:
+            logger.debug("PostgreSQL decision log skipped; using SQLite: %s", exc)
 
     # Also record in SQLite for local durability/fallback
     try:
