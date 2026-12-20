@@ -104,37 +104,6 @@ def show_historical_data_view():
         has_llm = is_grok or raw_llm_clean.startswith("AIza") or raw_llm_clean.startswith("sk-")
         active_llm_key = raw_llm_clean if has_llm else None
 
-        if is_grok:
-            status_badge_html = '<span style="color: #10B981; font-weight: 700;">🟢 xAI Grok-2 Active (Cloud LLM)</span>'
-        elif has_llm:
-            status_badge_html = '<span style="color: #10B981; font-weight: 700;">🟢 Google Gemini AI Active</span>'
-        else:
-            status_badge_html = '<span style="color: #64748B; font-weight: 700;">⚪ Local High-Precision NL2SQL Engine (Zero-Key Mode)</span>'
-
-        with st.expander(t("pe_settings_exp"), expanded=False):
-            st.markdown(f"""
-            <div style="font-size: 0.88rem; color: #334155; margin-bottom: 0.6rem;">
-                <b>Current NL2SQL Engine:</b> {status_badge_html}
-            </div>
-            """, unsafe_allow_html=True)
-
-            k_col1, k_col2 = st.columns([4, 1.2])
-            with k_col1:
-                entered_key = st.text_input(
-                    "xAI Grok or Gemini API Key:",
-                    value="",
-                    type="password",
-                    placeholder="Configured via server environment (or enter session override)",
-                    key="pe_gemini_key_input",
-                    help="Supports xAI Grok (XAI_API_KEY) and Google Gemini (GEMINI_API_KEY). Stored in memory for this session only."
-                )
-            with k_col2:
-                if st.button(t("pe_save_key"), width="stretch", key="pe_save_gemini_key_btn"):
-                    st.session_state["gemini_api_key"] = entered_key.strip()
-                    st.success(t("pe_key_saved"))
-                    st.rerun()
-            st.markdown("<div style='font-size: 0.78rem; color: #64748B; margin-top: 0.25rem;'>Add <code>XAI_API_KEY</code> to <code>.env</code> to activate xAI Grok. Zero-key mode uses our local database NL2SQL engine.</div>", unsafe_allow_html=True)
-
         # Quick Question Chips (Clickable)
         st.markdown(f"<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>{t('pe_quick_chips')}</p>", unsafe_allow_html=True)
 
