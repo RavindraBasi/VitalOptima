@@ -11,7 +11,8 @@ from config import HOSPITAL_NAME, ADMIN_USER, ADMIN_INITIALS, get_system_timesta
 from services.auth_service import (
     get_current_user, require_permission, get_all_users, create_new_user, toggle_user_status, delete_user,
     update_user_password, update_user_profile, validate_password_complexity,
-    get_recent_audit_logs, logout_user, has_permission, verify_audit_integrity, ROLE_ADMIN, ROLE_ADMISSION_OFFICER
+    get_recent_audit_logs, logout_user, has_permission, verify_audit_integrity,
+    ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_DOCTOR, ROLE_NURSE, ROLE_OPERATIONS_MANAGER,
 )
 from ui.components import render_top_nav, render_footer, escape_html, format_safe_ui_error
 from localization import SUPPORTED_LANGUAGES, get_current_language, set_current_language, t
@@ -145,6 +146,10 @@ def show_settings_view():
     users_list = get_all_users(actor_user=user)
     admin_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMIN and u.get("is_active", 1))
     officer_count = sum(1 for u in users_list if u.get("role") == ROLE_ADMISSION_OFFICER and u.get("is_active", 1))
+    clin_ops_count = sum(
+        1 for u in users_list
+        if u.get("role") in (ROLE_DOCTOR, ROLE_NURSE, ROLE_OPERATIONS_MANAGER) and u.get("is_active", 1)
+    )
     active_total = sum(1 for u in users_list if u.get("is_active", 1))
 
     # ── 4 Glassmorphism KPI Cards ──
@@ -178,7 +183,7 @@ def show_settings_view():
                 </span>
             </div>
             <div class="vo-set-kpi-value">{officer_count}</div>
-            <div class="vo-set-kpi-foot"><span class="vo-set-kpi-dot" style="background:#06B6D4;"></span><span>Admission Scoped</span></div>
+            <div class="vo-set-kpi-foot"><span class="vo-set-kpi-dot" style="background:#06B6D4;"></span><span>+{clin_ops_count} Clinical / Ops Active</span></div>
         </div>
         <div class="vo-set-kpi-card accent-emerald" tabindex="0">
             <div class="vo-set-kpi-top">
@@ -445,7 +450,14 @@ def show_settings_view():
                     with flt_c2:
                         dir_role = st.selectbox(
                             "Role filter",
-                            ["All Roles", ROLE_ADMIN, ROLE_ADMISSION_OFFICER],
+                            [
+                                "All Roles",
+                                ROLE_ADMIN,
+                                ROLE_ADMISSION_OFFICER,
+                                ROLE_DOCTOR,
+                                ROLE_NURSE,
+                                ROLE_OPERATIONS_MANAGER,
+                            ],
                             key="set_dir_role",
                             label_visibility="collapsed",
                         )
@@ -575,8 +587,15 @@ def show_settings_view():
                                 key=f"edit_dept_{selected_username}"
                             )
                         with ed2:
-                            role_choices = [ROLE_ADMIN, ROLE_ADMISSION_OFFICER]
-                            cur_role_idx = 0 if selected_obj.get("role") == ROLE_ADMIN else 1
+                            role_choices = [
+                                ROLE_ADMIN,
+                                ROLE_ADMISSION_OFFICER,
+                                ROLE_DOCTOR,
+                                ROLE_NURSE,
+                                ROLE_OPERATIONS_MANAGER,
+                            ]
+                            cur_role_val = selected_obj.get("role", ROLE_ADMISSION_OFFICER)
+                            cur_role_idx = role_choices.index(cur_role_val) if cur_role_val in role_choices else 1
                             edit_role = st.selectbox(
                                 "System Role",
                                 role_choices,
@@ -706,10 +725,23 @@ def show_settings_view():
 
                 f3, f4 = st.columns(2)
                 with f3:
+                    _role_labels = {
+                        ROLE_ADMISSION_OFFICER: "Admission Officer (Admission Scoped)",
+                        ROLE_DOCTOR: "Doctor (Clinical & Forecast Scoped)",
+                        ROLE_NURSE: "Nurse (Roster & Ward Scoped)",
+                        ROLE_OPERATIONS_MANAGER: "Hospital Operations Manager (Analytics & What-If)",
+                        ROLE_ADMIN: "Admin (Full Command Center)",
+                    }
                     new_role = st.selectbox(
                         "Assigned Role *",
-                        [ROLE_ADMISSION_OFFICER, ROLE_ADMIN],
-                        format_func=lambda x: "Admission Officer (Admission Scoped)" if x == ROLE_ADMISSION_OFFICER else "Admin (Full Command Center)",
+                        [
+                            ROLE_ADMISSION_OFFICER,
+                            ROLE_DOCTOR,
+                            ROLE_NURSE,
+                            ROLE_OPERATIONS_MANAGER,
+                            ROLE_ADMIN,
+                        ],
+                        format_func=lambda x: _role_labels.get(x, x),
                         key="new_u_role"
                     )
                 with f4:
@@ -793,12 +825,16 @@ def show_settings_view():
                         <li>System Settings &amp; User Access Management</li>
                     </ul>
                     <b style="color: #059669;">ADMISSION_OFFICER Capabilities:</b>
-                    <ul style="margin: 0.25rem 0 0 1.05rem; padding: 0;">
+                    <ul style="margin: 0.25rem 0 0.55rem 1.05rem; padding: 0;">
                         <li>Admission &amp; Bed Allocation Workspace</li>
-                        <li>Patient Clinical Intake &amp; Demographic Registration</li>
+                        <li>Patient Clinical Intake, Transfer &amp; Discharge</li>
                         <li>Real-Time Departmental Bed Availability Matrix</li>
-                        <li>Active Inpatient Roster &amp; Disposition Tracking</li>
-                        <li>Clinical Patient Discharge &amp; Immediate Bed Release</li>
+                    </ul>
+                    <b style="color: #0284C7;">DOCTOR · NURSE · HOSPITAL_OPERATIONS_MANAGER:</b>
+                    <ul style="margin: 0.25rem 0 0 1.05rem; padding: 0;">
+                        <li><b>Doctor:</b> Masked admission status, ward beds, forecasts &amp; surge alerts</li>
+                        <li><b>Nurse:</b> Personal 7-day duty roster, ward bed status &amp; masked unit census</li>
+                        <li><b>Operations Manager:</b> Aggregated hospital analytics, forecasts &amp; CP-SAT What-If</li>
                     </ul>
                 </div>
                 """, unsafe_allow_html=True)
@@ -872,10 +908,23 @@ def show_settings_view():
                     st.session_state["audit_view_all"] = not view_all_audit
                     st.rerun()
 
-            logs = get_recent_audit_logs(limit=100, actor_user=user)
-            if not logs:
+            logs_raw = get_recent_audit_logs(limit=250, actor_user=user)
+            if not logs_raw:
                 st.info(t("set_no_audit"))
             else:
+                all_actors = ["All Users"] + sorted({str(e.get("actor_username") or "") for e in logs_raw if e.get("actor_username")})
+                all_actions = ["All Actions"] + sorted({str(e.get("action") or "") for e in logs_raw if e.get("action")})
+
+                tl_f1, tl_f2, tl_f3, tl_f4 = st.columns([1.3, 1.4, 1.1, 1.1])
+                with tl_f1:
+                    audit_actor = st.selectbox("Filter User", all_actors, key="set_audit_actor")
+                with tl_f2:
+                    audit_action = st.selectbox("Filter Action", all_actions, key="set_audit_action")
+                with tl_f3:
+                    audit_date_from = st.text_input("From Date (YYYY-MM-DD)", value="", placeholder="YYYY-MM-DD", key="set_audit_date_from")
+                with tl_f4:
+                    audit_date_to = st.text_input("To Date (YYYY-MM-DD)", value="", placeholder="YYYY-MM-DD", key="set_audit_date_to")
+
                 tl_c1, tl_c2, tl_c3 = st.columns([2.2, 1.4, 1.2])
                 with tl_c1:
                     audit_search = st.text_input(
@@ -898,6 +947,17 @@ def show_settings_view():
                         key="set_audit_view_mode",
                         label_visibility="collapsed",
                     )
+
+                status_param = "SUCCESS" if audit_outcome == "Success Only" else ("DENIED" if False else None)
+                logs = get_recent_audit_logs(
+                    limit=250,
+                    actor_user=user,
+                    actor_filter=None if audit_actor == "All Users" else audit_actor,
+                    action_filter=None if audit_action == "All Actions" else audit_action,
+                    status_filter=status_param,
+                    date_from=audit_date_from.strip() or None,
+                    date_to=audit_date_to.strip() or None,
+                )
 
                 aq = (audit_search or "").strip().lower()
                 filtered_logs = []

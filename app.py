@@ -25,7 +25,13 @@ from ui.navigation import (
     ADMISSION_ROSTER_PAGE,
     ADMISSION_SECTION_BY_PAGE,
     ADMISSION_SETTINGS_PAGE,
+    DOCTOR_DASHBOARD_PAGE,
     LEGACY_ADMISSION_WORKSPACE_PAGE,
+    NURSE_DASHBOARD_PAGE,
+    OPS_DASHBOARD_PAGE,
+    OPS_WHATIF_PAGE,
+    ROLE_SETTINGS_PAGE,
+    get_default_page_for_role,
 )
 from services.auth_service import get_current_user, has_permission
 from localization import t
@@ -56,14 +62,15 @@ if not current_user:
     current_user = {"role": "GUEST", "full_name": "Guest", "username": "guest"}
 
 # Initialize Session State
+_role_upper = str(current_user.get("role") or "").strip().upper()
 if "current_page" not in st.session_state:
-    if current_user["role"] == "ADMISSION_OFFICER":
-        st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
-    else:
-        st.session_state["current_page"] = "Dashboard"
-elif current_user["role"] == "ADMISSION_OFFICER":
+    st.session_state["current_page"] = get_default_page_for_role(_role_upper)
+elif _role_upper == "ADMISSION_OFFICER":
     if st.session_state["current_page"] not in ADMISSION_SECTION_BY_PAGE:
         st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
+elif _role_upper != "ADMIN":
+    if st.session_state["current_page"] in ADMISSION_SECTION_BY_PAGE or st.session_state.get("current_page") == LEGACY_ADMISSION_WORKSPACE_PAGE:
+        st.session_state["current_page"] = get_default_page_for_role(_role_upper)
 elif st.session_state["current_page"] in ADMISSION_SECTION_BY_PAGE or st.session_state.get("current_page") == LEGACY_ADMISSION_WORKSPACE_PAGE:
     st.session_state["current_page"] = "Dashboard"
 st.session_state["theme"] = "Light Mode"
@@ -104,7 +111,7 @@ with st.sidebar:
     """)
 
     # Define Navigation Options based on Centralized RBAC
-    if current_user["role"] == "ADMISSION_OFFICER":
+    if _role_upper == "ADMISSION_OFFICER":
         from services.admission_service import get_active_admissions
         active_admission_count = len(get_active_admissions(actor_user=current_user))
         nav_options = [
@@ -116,6 +123,37 @@ with st.sidebar:
             ADMISSION_REGISTER_PAGE: t("adm_nav_register"),
             ADMISSION_ROSTER_PAGE: t("adm_nav_roster", count=active_admission_count),
             ADMISSION_MATRIX_PAGE: t("adm_nav_matrix"),
+        }
+    elif _role_upper == "DOCTOR":
+        nav_options = [
+            DOCTOR_DASHBOARD_PAGE,
+            "Demand Forecasting",
+            "Inventory Forecasting",
+        ]
+        nav_display_labels = {
+            DOCTOR_DASHBOARD_PAGE: "🩺 Doctor Dashboard",
+            "Demand Forecasting": t("nav_demand_forecast"),
+            "Inventory Forecasting": t("nav_inventory"),
+        }
+    elif _role_upper == "NURSE":
+        nav_options = [
+            NURSE_DASHBOARD_PAGE,
+        ]
+        nav_display_labels = {
+            NURSE_DASHBOARD_PAGE: "👩‍⚕️ Nurse Duty Dashboard",
+        }
+    elif _role_upper == "HOSPITAL_OPERATIONS_MANAGER":
+        nav_options = [
+            OPS_DASHBOARD_PAGE,
+            "Demand Forecasting",
+            OPS_WHATIF_PAGE,
+            "Inventory Forecasting",
+        ]
+        nav_display_labels = {
+            OPS_DASHBOARD_PAGE: "📊 Operations Analytics",
+            "Demand Forecasting": t("nav_demand_forecast"),
+            OPS_WHATIF_PAGE: "👩‍⚕️ Roster & What-If Sim",
+            "Inventory Forecasting": t("nav_inventory"),
         }
     else:
         # ADMIN has full executive, analytics, forecasting, optimization, and auditing access
@@ -166,6 +204,10 @@ with st.sidebar:
         ADMISSION_REGISTER_PAGE: "nav_btn_adm_register",
         ADMISSION_ROSTER_PAGE: "nav_btn_adm_roster",
         ADMISSION_MATRIX_PAGE: "nav_btn_adm_matrix",
+        DOCTOR_DASHBOARD_PAGE: "nav_btn_doc_dashboard",
+        NURSE_DASHBOARD_PAGE: "nav_btn_nurse_dashboard",
+        OPS_DASHBOARD_PAGE: "nav_btn_ops_dashboard",
+        OPS_WHATIF_PAGE: "nav_btn_ops_whatif",
     }
 
     with st.container(key="sidebar_nav_menu"):
@@ -193,7 +235,7 @@ with st.sidebar:
             if not is_settings_active:
                 st.session_state["current_page"] = "Settings"
                 st.rerun()
-    elif current_user.get("role") == "ADMISSION_OFFICER":
+    elif _role_upper == "ADMISSION_OFFICER":
         is_settings_active = (st.session_state.get("current_page") == ADMISSION_SETTINGS_PAGE)
         if st.button(
             "⚙️",
@@ -204,6 +246,17 @@ with st.sidebar:
             if not is_settings_active:
                 st.session_state["current_page"] = ADMISSION_SETTINGS_PAGE
                 st.rerun()
+    else:
+        is_settings_active = (st.session_state.get("current_page") == ROLE_SETTINGS_PAGE)
+        if st.button(
+            "⚙️",
+            key="btn_sidebar_settings",
+            help=t("nav_settings"),
+            type="primary" if is_settings_active else "secondary",
+        ):
+            if not is_settings_active:
+                st.session_state["current_page"] = ROLE_SETTINGS_PAGE
+                st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---
 active_view = st.session_state["current_page"]
@@ -211,16 +264,52 @@ active_view = st.session_state["current_page"]
 if active_view in ADMISSION_SECTION_BY_PAGE:
     if current_user.get("role") != "ADMISSION_OFFICER":
         st.warning(t("admission_restricted_notice"))
-        st.session_state["current_page"] = "Dashboard"
+        st.session_state["current_page"] = get_default_page_for_role(_role_upper)
         st.rerun()
     else:
         from ui.views.admission_workspace import show_admission_workspace
         show_admission_workspace(
             section=ADMISSION_SECTION_BY_PAGE[active_view]
         )
+elif active_view == DOCTOR_DASHBOARD_PAGE:
+    if _role_upper not in ("DOCTOR", "ADMIN"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.role_dashboards import show_doctor_dashboard
+        show_doctor_dashboard()
+elif active_view == NURSE_DASHBOARD_PAGE:
+    if _role_upper not in ("NURSE", "ADMIN"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.role_dashboards import show_nurse_dashboard
+        show_nurse_dashboard()
+elif active_view == OPS_DASHBOARD_PAGE:
+    if _role_upper not in ("HOSPITAL_OPERATIONS_MANAGER", "ADMIN"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.role_dashboards import show_operations_manager_dashboard
+        show_operations_manager_dashboard()
+elif active_view == OPS_WHATIF_PAGE:
+    if not has_permission(current_user, "whatif.run"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.role_dashboards import show_ops_staffing_view
+        show_ops_staffing_view()
+elif active_view == ROLE_SETTINGS_PAGE:
+    from ui.views.role_dashboards import show_role_preferences_view
+    show_role_preferences_view(back_page=get_default_page_for_role(_role_upper))
 elif active_view == "Dashboard":
     if not has_permission(current_user, "analytics.view"):
         st.error(t("access_denied_dashboard"))
+    elif _role_upper == "DOCTOR":
+        from ui.views.role_dashboards import show_doctor_dashboard
+        show_doctor_dashboard()
+    elif _role_upper == "NURSE":
+        from ui.views.role_dashboards import show_nurse_dashboard
+        show_nurse_dashboard()
+    elif _role_upper == "HOSPITAL_OPERATIONS_MANAGER":
+        from ui.views.role_dashboards import show_operations_manager_dashboard
+        show_operations_manager_dashboard()
     else:
         from ui.views.dashboard import show_dashboard
         show_dashboard()

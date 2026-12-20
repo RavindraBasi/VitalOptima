@@ -12,7 +12,7 @@ import streamlit as st
 from config import get_demo_credentials, is_demo_mode_enabled
 from localization import t
 from ui.components import escape_html
-from ui.navigation import ADMISSION_REGISTER_PAGE
+from ui.navigation import get_default_page_for_role
 from services.auth_service import (
     authenticate_user,
     change_user_password,
@@ -45,10 +45,7 @@ def _login_as_user(user: dict):
     st.session_state["_last_token_validation_ts"] = time.time()
     st.session_state.pop("login_revealed", None)
     st.session_state.pop("login_just_revealed", None)
-    if user.get("role") == "ADMISSION_OFFICER":
-        st.session_state["current_page"] = ADMISSION_REGISTER_PAGE
-    else:
-        st.session_state["current_page"] = "Dashboard"
+    st.session_state["current_page"] = get_default_page_for_role(user.get("role"))
     st.rerun()
 
 
@@ -1027,6 +1024,9 @@ def _render_login_card(is_demo_mode: bool):
             demo_creds = get_demo_credentials()
             admin_user, admin_pw = demo_creds.get("admin", ("admin", ""))
             officer_user, officer_pw = demo_creds.get("admit_officer", ("admit_officer", ""))
+            doc_user, doc_pw = demo_creds.get("doctor", ("doctor", ""))
+            nurse_user, nurse_pw = demo_creds.get("nurse", ("nurse", ""))
+            ops_user, ops_pw = demo_creds.get("ops_manager", ("ops_manager", ""))
 
             demo_c1, demo_c2 = st.columns(2)
             client_ip = _get_client_ip()
@@ -1034,43 +1034,60 @@ def _render_login_card(is_demo_mode: bool):
                 throttle_locked, throttle_rem = is_ip_locked(client_ip)
             else:
                 throttle_locked, throttle_rem = is_global_fallback_locked()
+
+            def _try_demo_login(uname: str, pw: str, err_msg: str) -> None:
+                locked, rem_s = is_account_locked(uname)
+                if throttle_locked:
+                    st.error(f"⏱️ Too many failed login attempts ({max(1, throttle_rem // 60)} min remaining).")
+                elif locked:
+                    st.error(f"🔒 Account '{uname}' is temporarily locked ({max(1, rem_s // 60)} min remaining).")
+                else:
+                    u = authenticate_user(uname, pw, ip_address=client_ip)
+                    if u:
+                        _complete_login(u)
+                    else:
+                        st.error(err_msg)
+
             with demo_c1:
                 if st.button(t("login_admin_btn"), type="secondary", width="stretch", key="quick_admin_btn"):
-                    locked, rem_s = is_account_locked(admin_user)
-                    if throttle_locked:
-                        st.error(f"⏱️ Too many failed login attempts ({max(1, throttle_rem // 60)} min remaining).")
-                    elif locked:
-                        st.error(f"🔒 Admin account is temporarily locked ({max(1, rem_s // 60)} min remaining).")
-                    else:
-                        u = authenticate_user(admin_user, admin_pw, ip_address=client_ip)
-                        if u:
-                            _complete_login(u)
-                        else:
-                            st.error(t("login_admin_fail"))
+                    _try_demo_login(admin_user, admin_pw, t("login_admin_fail"))
             with demo_c2:
                 if st.button(t("login_admit_btn"), type="secondary", width="stretch", key="quick_admit_btn"):
-                    locked, rem_s = is_account_locked(officer_user)
-                    if throttle_locked:
-                        st.error(f"⏱️ Too many failed login attempts ({max(1, throttle_rem // 60)} min remaining).")
-                    elif locked:
-                        st.error(f"🔒 Admission Officer account is temporarily locked ({max(1, rem_s // 60)} min remaining).")
-                    else:
-                        u = authenticate_user(officer_user, officer_pw, ip_address=client_ip)
-                        if u:
-                            _complete_login(u)
-                        else:
-                            st.error(t("login_admit_fail"))
+                    _try_demo_login(officer_user, officer_pw, t("login_admit_fail"))
+
+            demo_r2_c1, demo_r2_c2, demo_r2_c3 = st.columns(3)
+            with demo_r2_c1:
+                if st.button("🩺 Doctor", type="secondary", width="stretch", key="quick_doctor_btn"):
+                    _try_demo_login(doc_user, doc_pw, "Doctor demo authentication failed.")
+            with demo_r2_c2:
+                if st.button("👩‍⚕️ Nurse", type="secondary", width="stretch", key="quick_nurse_btn"):
+                    _try_demo_login(nurse_user, nurse_pw, "Nurse demo authentication failed.")
+            with demo_r2_c3:
+                if st.button("📊 Ops Manager", type="secondary", width="stretch", key="quick_ops_btn"):
+                    _try_demo_login(ops_user, ops_pw, "Operations Manager demo authentication failed.")
 
             st.markdown(f"""
             <div style="margin-top: 0.38rem; padding: 0.48rem 0.7rem; background: rgba(241, 245, 249, 0.44); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.85); border-radius: 10px; font-size: 0.7rem;">
                 <div style="font-weight: 700; color: #1E293B; margin-bottom: 0.25rem;">{t('login_demo_creds')}</div>
-                <div style="display: flex; justify-content: space-between; margin-bottom: 0.18rem; gap: 0.5rem; flex-wrap: wrap;">
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.14rem; gap: 0.5rem; flex-wrap: wrap;">
                     <span><b>Admin:</b> <code>{escape_html(admin_user)}</code></span>
                     <span><code>{escape_html(admin_pw)}</code></span>
                 </div>
-                <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.14rem; gap: 0.5rem; flex-wrap: wrap;">
                     <span><b>Admission Officer:</b> <code>{escape_html(officer_user)}</code></span>
                     <span><code>{escape_html(officer_pw)}</code></span>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.14rem; gap: 0.5rem; flex-wrap: wrap;">
+                    <span><b>Doctor:</b> <code>{escape_html(doc_user)}</code></span>
+                    <span><code>{escape_html(doc_pw)}</code></span>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.14rem; gap: 0.5rem; flex-wrap: wrap;">
+                    <span><b>Nurse:</b> <code>{escape_html(nurse_user)}</code></span>
+                    <span><code>{escape_html(nurse_pw)}</code></span>
+                </div>
+                <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+                    <span><b>Ops Manager:</b> <code>{escape_html(ops_user)}</code></span>
+                    <span><code>{escape_html(ops_pw)}</code></span>
                 </div>
             </div>
             """, unsafe_allow_html=True)

@@ -44,6 +44,7 @@ from services.auth_service import (  # noqa: E402
     ROLE_ADMISSION_OFFICER,
     ROLE_DOCTOR,
     ROLE_NURSE,
+    ROLE_OPERATIONS_MANAGER,
     VALID_ROLES,
     authenticate_user,
     change_user_password,
@@ -408,7 +409,10 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
         """Session-state user impersonation is defeated and logout revokes server sessions."""
         import streamlit as st
 
-        self.assertEqual(VALID_ROLES, {ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_NURSE, ROLE_DOCTOR})
+        self.assertEqual(
+            VALID_ROLES,
+            {ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_NURSE, ROLE_DOCTOR, ROLE_OPERATIONS_MANAGER},
+        )
 
         # 1. Forged st.session_state claim without a valid server session_token is rejected
         forged_state = {

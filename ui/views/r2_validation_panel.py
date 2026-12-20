@@ -5,6 +5,7 @@ prediction interval coverage vs ~90% target, rolling-origin CV, and interactive 
 """
 from __future__ import annotations
 
+import json
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -30,7 +31,7 @@ def render_r2_validation_panel() -> None:
     """, unsafe_allow_html=True)
 
     loaded = load_r2_validation_report(R2_EVAL_DIR)
-    col_btn, col_info = st.columns([1.4, 3.6])
+    col_btn, col_dl_json, col_dl_md, col_info = st.columns([1.2, 1.0, 1.0, 2.8], vertical_alignment="center")
     with col_btn:
         rerun = st.button(t("rerun_validation_btn"), key="r2_rerun_val_btn", width="stretch")
 
@@ -41,6 +42,27 @@ def render_r2_validation_panel() -> None:
             preds_df = out["predictions_df"]
     else:
         report, preds_df = loaded
+
+    with col_dl_json:
+        st.download_button(
+            "⬇️ Report (JSON)",
+            data=json.dumps(report, indent=2).encode("utf-8"),
+            file_name="r2_validation_report.json",
+            mime="application/json",
+            key="r2_dl_report_json",
+            width="stretch",
+        )
+    with col_dl_md:
+        md_path = R2_EVAL_DIR / "r2_validation_report.md"
+        md_text = md_path.read_text(encoding="utf-8") if md_path.exists() else f"# R2 Validation Report\n\nSelected Model: {report.get('selected_model')}\nMAPE: {report.get('selected_model_metrics', {}).get('mape_pct')}%\n"
+        st.download_button(
+            "⬇️ Report (MD)",
+            data=md_text.encode("utf-8"),
+            file_name="r2_validation_report.md",
+            mime="text/markdown",
+            key="r2_dl_report_md",
+            width="stretch",
+        )
 
     ds = report["dataset"]
     sp = report["split"]

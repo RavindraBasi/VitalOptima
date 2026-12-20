@@ -1242,12 +1242,122 @@ def _validate_read_limit(limit: Any) -> int:
     return limit
 
 
+_ADMISSION_PROJECTION_COLS = """
+    id, admission_id, patient_id, patient_name, age, gender, department,
+    admission_type, status, bed_number, admitted_at, discharged_at,
+    admitted_by, discharged_by, clinical_notes, data_source,
+    fhir_encounter_id, fhir_sync_status, fhir_last_synced_at, updated_at
+"""
+
+_NURSE_UNIT_SCOPE_MAP: Dict[str, Set[str]] = {
+    "icu": {"Medical ICU", "Surgical ICU", "CICU", "Step-Down", "Intermediate Care"},
+    "critical care / icu": {"Medical ICU", "Surgical ICU", "CICU", "Step-Down", "Intermediate Care"},
+    "emergency": {"ED Adult", "ED Pediatric", "ED Resuscitation", "Medicine"},
+    "emergency medicine": {"ED Adult", "ED Pediatric", "ED Resuscitation", "Medicine"},
+    "general ward": {"Medicine", "Surgery", "Orthopedics", "Pediatrics", "Obstetrics"},
+    "internal medicine": {"Medicine"},
+    "surgical services": {"Surgery", "Day Surgery", "Main Theatre", "Orthopedics"},
+}
+
+
+def _mask_patient_id(patient_id: Any) -> str:
+    raw = str(patient_id or "").strip()
+    if len(raw) <= 3:
+        return "***"
+    return f"***-{raw[-3:]}"
+
+
+def _mask_patient_name_initials(name: Any) -> str:
+    parts = [p for p in str(name or "").strip().split() if p]
+    if not parts:
+        return "Protected Patient"
+    if len(parts) == 1:
+        return f"{parts[0][0].upper()}."
+    return f"{parts[0][0].upper()}. {parts[-1]}"
+
+
+def _resolve_nurse_departments(actor_dept: str) -> Set[str]:
+    norm = str(actor_dept or "").strip().lower()
+    if not norm or norm in {"hospital", "nursing", "all"}:
+        return set()
+    if norm in _NURSE_UNIT_SCOPE_MAP:
+        return _NURSE_UNIT_SCOPE_MAP[norm]
+    return {str(actor_dept).strip()}
+
+
+def _scope_admission_records(
+    rows: List[Dict[str, Any]],
+    actor_user: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Apply least-privilege role-based field projection and ward scoping on admission records.
+    Preserves full workflow fields for ADMIN and ADMISSION_OFFICER, while redacting
+    unrestricted identifiers and clinical notes for DOCTOR and NURSE roles.
+    """
+    role = str((actor_user or {}).get("role") or "").strip().upper()
+    actor_dept = str((actor_user or {}).get("department") or "").strip()
+
+    if role in {"ADMIN", "ADMISSION_OFFICER"}:
+        return rows
+
+    scoped: List[Dict[str, Any]] = []
+    if role == "DOCTOR":
+        for row in rows:
+            item = {
+                "admission_id": row.get("admission_id"),
+                "patient_id": _mask_patient_id(row.get("patient_id")),
+                "patient_name": row.get("patient_name"),
+                "age": row.get("age"),
+                "gender": row.get("gender"),
+                "department": row.get("department"),
+                "admission_type": row.get("admission_type"),
+                "status": row.get("status"),
+                "bed_number": row.get("bed_number"),
+                "admitted_at": row.get("admitted_at"),
+                "discharged_at": row.get("discharged_at"),
+                "clinical_notes": (
+                    row.get("clinical_notes")
+                    if actor_dept and actor_dept.lower() in str(row.get("department", "")).lower()
+                    else "[Restricted to Attending Unit]"
+                ),
+                "data_source": row.get("data_source"),
+                "fhir_sync_status": row.get("fhir_sync_status"),
+                "updated_at": row.get("updated_at"),
+            }
+            scoped.append(item)
+        return scoped
+
+    if role == "NURSE":
+        allowed_depts = {d.lower() for d in _resolve_nurse_departments(actor_dept)}
+        for row in rows:
+            rec_dept = str(row.get("department") or "").strip()
+            if allowed_depts and rec_dept.lower() not in allowed_depts:
+                continue
+            scoped.append({
+                "admission_id": row.get("admission_id"),
+                "patient_id": _mask_patient_id(row.get("patient_id")),
+                "patient_name": _mask_patient_name_initials(row.get("patient_name")),
+                "age": row.get("age"),
+                "gender": row.get("gender"),
+                "department": rec_dept,
+                "admission_type": row.get("admission_type"),
+                "status": row.get("status"),
+                "bed_number": row.get("bed_number"),
+                "admitted_at": row.get("admitted_at"),
+                "discharged_at": row.get("discharged_at"),
+                "clinical_notes": "[Protected — Nursing Care Scope]",
+            })
+        return scoped
+
+    return []
+
+
 def get_active_admissions(
     department_filter: Optional[str] = None,
     limit: int = 200,
     actor_user: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Retrieves all currently admitted patients for clinical rosters and admission workspaces."""
+    """Retrieves permitted active patient admissions with role-based scoping."""
     require_permission("admissions.view", actor_user)
     safe_limit = _validate_read_limit(limit)
     safe_dept = (
@@ -1259,20 +1369,20 @@ def get_active_admissions(
         conn = get_sqlite_conn()
         cursor = conn.cursor()
         if safe_dept and safe_dept != "All Departments":
-            cursor.execute("""
-                SELECT * FROM patient_admissions
+            cursor.execute(f"""
+                SELECT {_ADMISSION_PROJECTION_COLS} FROM patient_admissions
                 WHERE status = 'Admitted' AND department = ?
                 ORDER BY admitted_at DESC LIMIT ?
             """, (safe_dept, safe_limit))
         else:
-            cursor.execute("""
-                SELECT * FROM patient_admissions
+            cursor.execute(f"""
+                SELECT {_ADMISSION_PROJECTION_COLS} FROM patient_admissions
                 WHERE status = 'Admitted'
                 ORDER BY admitted_at DESC LIMIT ?
             """, (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
-        return rows
+        return _scope_admission_records(rows, actor_user)
     except Exception as e:
         logger.warning("Error fetching active admissions: %s", e)
         return []
@@ -1282,19 +1392,59 @@ def get_all_admission_history(
     limit: int = 200,
     actor_user: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Retrieves all historical admission and discharge records."""
+    """Retrieves permitted historical admission and discharge records with role scoping."""
     require_permission("admissions.view", actor_user)
     safe_limit = _validate_read_limit(limit)
     try:
         conn = get_sqlite_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM patient_admissions ORDER BY admitted_at DESC LIMIT ?", (safe_limit,))
+        cursor.execute(
+            f"SELECT {_ADMISSION_PROJECTION_COLS} FROM patient_admissions ORDER BY admitted_at DESC LIMIT ?",
+            (safe_limit,),
+        )
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
-        return rows
+        return _scope_admission_records(rows, actor_user)
     except Exception as e:
         logger.warning("Error fetching admission history: %s", e)
         return []
+
+
+def get_operational_admission_summary(
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Return aggregated departmental admission counts without any individual patient identifiers
+    or clinical notes. Used by HOSPITAL_OPERATIONS_MANAGER, DOCTOR, and ADMIN.
+    """
+    try:
+        require_permission("admissions.view_summary", actor_user)
+    except Exception:
+        require_permission("admissions.view", actor_user)
+
+    conn = get_sqlite_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT department,
+                   COUNT(*) AS active_patients,
+                   SUM(CASE WHEN admission_type = 'Emergency' THEN 1 ELSE 0 END) AS emergency_cases,
+                   SUM(CASE WHEN admission_type = 'Urgent' THEN 1 ELSE 0 END) AS urgent_cases,
+                   SUM(CASE WHEN admission_type = 'Elective' THEN 1 ELSE 0 END) AS elective_cases
+            FROM patient_admissions
+            WHERE status = 'Admitted'
+            GROUP BY department
+            ORDER BY active_patients DESC, department ASC
+        """)
+        by_dept = [dict(r) for r in cur.fetchall()]
+        total_active = sum(int(r.get("active_patients") or 0) for r in by_dept)
+        return {
+            "total_active_admissions": total_active,
+            "by_department": by_dept,
+            "privacy_mode": "aggregated_only",
+        }
+    finally:
+        conn.close()
 
 
 def get_six_hour_discharge_predictions() -> Dict[str, Any]:

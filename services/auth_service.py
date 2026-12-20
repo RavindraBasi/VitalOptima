@@ -143,14 +143,22 @@ ROLE_ADMIN = "ADMIN"
 ROLE_ADMISSION_OFFICER = "ADMISSION_OFFICER"
 ROLE_NURSE = "NURSE"
 ROLE_DOCTOR = "DOCTOR"
+ROLE_OPERATIONS_MANAGER = "HOSPITAL_OPERATIONS_MANAGER"
 
-VALID_ROLES = {ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_NURSE, ROLE_DOCTOR}
+VALID_ROLES = {
+    ROLE_ADMIN,
+    ROLE_ADMISSION_OFFICER,
+    ROLE_NURSE,
+    ROLE_DOCTOR,
+    ROLE_OPERATIONS_MANAGER,
+}
 
 # Centralized Permissions Matrix
-# Least-privilege role boundaries
+# Least-privilege role boundaries across all five hospital roles
 ROLE_PERMISSIONS: Dict[str, Set[str]] = {
     ROLE_ADMIN: {
         "admissions.view",
+        "admissions.view_summary",
         "admissions.create",
         "admissions.update",
         "admissions.discharge",
@@ -160,13 +168,19 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "forecasting.manage",
         "optimization.view",
         "optimization.manage",
+        "roster.view",
+        "roster.view_own",
+        "roster.view_summary",
+        "roster.manage",
+        "roster.approve",
+        "whatif.run",
         "simulator.view",
         "inventory.view",
         "resources.manage",
         "decisions.manage",
         "audit.view",
         "users.manage",
-        "settings.view"
+        "settings.view",
     },
     ROLE_ADMISSION_OFFICER: {
         "admissions.view",
@@ -182,9 +196,11 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "beds.view",
         "analytics.view",
         "inventory.view",
+        "roster.view_own",
     },
     ROLE_DOCTOR: {
         "admissions.view",
+        "admissions.view_summary",
         "admissions.create",
         "admissions.update",
         "admissions.discharge",
@@ -194,8 +210,25 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "optimization.view",
         "simulator.view",
         "inventory.view",
+        "roster.view_summary",
+    },
+    ROLE_OPERATIONS_MANAGER: {
+        "admissions.view_summary",
+        "beds.view",
+        "analytics.view",
+        "forecasting.view",
+        "optimization.view",
+        "simulator.view",
+        "inventory.view",
+        "whatif.run",
+        "roster.view_summary",
     },
 }
+
+
+def get_permissions_matrix() -> Dict[str, List[str]]:
+    """Return a sorted copy of the centralized RBAC role-permission matrix."""
+    return {role: sorted(perms) for role, perms in ROLE_PERMISSIONS.items()}
 
 _RATE_LIMIT_LOCK = threading.RLock()
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,99}$")

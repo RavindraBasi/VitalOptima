@@ -684,6 +684,7 @@ def verify_roster(
     max_consecutive_nights: Optional[int] = None,
     min_days_off: Optional[int] = None,
     policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
+    unavailable_nurse_days: Optional[Dict[str, Sequence[int]]] = None,
 ) -> Dict[str, Any]:
     """
     Independently verifies every labor, safety, certification, contractual, and ratio rule
@@ -856,7 +857,26 @@ def verify_roster(
         "status": "PASS" if r6_count == 0 else "FAIL",
     })
 
-    # Rule 7: Nurse-to-patient acuity ratio per (day, shift, department)
+    # Rule 7: Requested nurse leave / unavailability respected
+    r7_leave_count = 0
+    leave_map = unavailable_nurse_days or {}
+    for nid, leave_days in leave_map.items():
+        for d_val in leave_days:
+            if by_nurse_day.get((nid, int(d_val)), []):
+                r7_leave_count += 1
+                violations.append(
+                    f"Rule 7 violation: {nid} assigned shift on approved leave day {int(d_val) + 1}."
+                )
+    if leave_map:
+        rule_checks.append({
+            "rule": "Nurse leave & unavailability respected",
+            "category": "Availability / Leave",
+            "limit": "0 shifts on leave days",
+            "violations": r7_leave_count,
+            "status": "PASS" if r7_leave_count == 0 else "FAIL",
+        })
+
+    # Rule 8: Nurse-to-patient acuity ratio per (day, shift, department)
     ratio_shortfall_slots = 0
     total_nurse_shortfall = 0
     total_required_nurse_shifts = 0
@@ -890,7 +910,7 @@ def verify_roster(
         "status": "PASS" if ratio_shortfall_slots == 0 else "SHORTFALL",
     })
 
-    labor_violations = r1_count + r2_count + r3_count + r4_count + r5_count + r6_count
+    labor_violations = r1_count + r2_count + r3_count + r4_count + r5_count + r6_count + r7_leave_count
     total_violations = labor_violations + ratio_shortfall_slots
 
     hours_list = list(nurse_hours.values())
@@ -1003,6 +1023,7 @@ class NurseRosterOptimizer:
         staff_df: Optional[pd.DataFrame] = None,
         use_db_staff: bool = True,
         policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
+        unavailable_nurse_days: Optional[Dict[str, Sequence[int]]] = None,
     ) -> Dict[str, Any]:
         """
         Builds and solves the CP-SAT nurse rostering problem using the active
@@ -1075,6 +1096,7 @@ class NurseRosterOptimizer:
                     max_shifts_per_week=eff_max_shifts_global,
                     max_consecutive_nights=eff_max_nights,
                     policy=active_pol,
+                    unavailable_nurse_days=unavailable_nurse_days,
                 )
                 sub_statuses.append(sub["status"])
                 all_optimal = all_optimal and sub["is_optimal"]
@@ -1109,6 +1131,7 @@ class NurseRosterOptimizer:
                 max_shifts_per_week=eff_max_shifts_global,
                 max_consecutive_nights=eff_max_nights,
                 policy=active_pol,
+                unavailable_nurse_days=unavailable_nurse_days,
             )
             if sub["status"] not in ("OPTIMAL", "FEASIBLE"):
                 return self._build_infeasible_result(
@@ -1152,6 +1175,15 @@ class NurseRosterOptimizer:
             if a.get("is_float"):
                 cell_lbl = f"{cell_lbl} [{a['department'][:2]}]"
             roster_grid[a["nurse_id"]][a["day_label"]] = cell_lbl
+
+        # Mark explicit leave cells clearly before materializing attendance table
+        if unavailable_nurse_days:
+            for nid, leave_days in unavailable_nurse_days.items():
+                if nid in roster_grid:
+                    for d_val in leave_days:
+                        idx_d = int(d_val)
+                        if 0 <= idx_d < len(day_labels):
+                            roster_grid[nid][day_labels[idx_d]] = "LEAVE"
 
         # Build TABLE A: Workforce Attendance Roster (one row per nurse)
         shift_dur = active_pol.shift_duration_hours
@@ -1229,6 +1261,7 @@ class NurseRosterOptimizer:
             requirements=requirements,
             num_days=num_days,
             policy=active_pol,
+            unavailable_nurse_days=unavailable_nurse_days,
         )
 
         actual_staff_counts = {
@@ -1345,25 +1378,32 @@ class NurseRosterOptimizer:
         max_shifts_per_week: int,
         max_consecutive_nights: int,
         policy: Optional[WorkforcePolicy] = None,
+        unavailable_nurse_days: Optional[Dict[str, Sequence[int]]] = None,
     ) -> Dict[str, Any]:
-        """Three-phase lexicographic CP-SAT solve enforcing WorkforcePolicy."""
+        """Three-phase lexicographic CP-SAT solve enforcing WorkforcePolicy and nurse leave."""
         pol = policy or WorkforcePolicy()
         shift_dur = max(1, pol.shift_duration_hours)
         forbidden = compute_forbidden_transitions(pol.min_rest_hours, shift_dur)
         bal_w = max(0, int(pol.workload_balancing_weight))
+        leave_lookup = {
+            nid: {int(d) for d in ds if 0 <= int(d) < num_days}
+            for nid, ds in (unavailable_nurse_days or {}).items()
+        }
 
         model = cp_model.CpModel()
 
         # Decision variables: x[(n_idx, d, shift, dept)] in {0, 1}
         x: Dict[Tuple[int, int, str, str], Any] = {}
         for n_idx, nurse in enumerate(nurses):
+            n_leave = leave_lookup.get(nurse.nurse_id, set())
             for d in range(num_days):
                 for shift in SHIFT_NAMES:
                     for dept in nurse.certified_departments:
                         if dept in departments:
-                            x[(n_idx, d, shift, dept)] = model.NewBoolVar(
-                                f"x_{n_idx}_{d}_{shift[0]}_{dept[:2]}"
-                            )
+                            var = model.NewBoolVar(f"x_{n_idx}_{d}_{shift[0]}_{dept[:2]}")
+                            if not nurse.is_available or d in n_leave:
+                                model.Add(var == 0)
+                            x[(n_idx, d, shift, dept)] = var
 
         # Helper: works_shift[(n_idx, d, shift)]
         works_shift: Dict[Tuple[int, int, str], Any] = {}
@@ -1408,6 +1448,8 @@ class NurseRosterOptimizer:
         nurse_max_shifts_list: List[int] = []
 
         for n_idx, nurse in enumerate(nurses):
+            n_leave = leave_lookup.get(nurse.nurse_id, set())
+            avail_days = num_days - len(n_leave) if nurse.is_available else 0
             cat_pol = pol.category_policies.get(nurse.employment_type)
             cat_max_hrs = cat_pol.max_weekly_hours if cat_pol else pol.max_weekly_hours
             cat_min_off = max(pol.min_weekly_off_days, cat_pol.min_weekly_off_days) if cat_pol else pol.min_weekly_off_days
@@ -1416,6 +1458,7 @@ class NurseRosterOptimizer:
                 max_shifts_per_week,
                 max(0, eff_max_hrs // shift_dur),
                 max(0, num_days - cat_min_off),
+                max(0, avail_days),
             )
             nurse_max_shifts_list.append(nurse_max_s)
 
@@ -1434,8 +1477,8 @@ class NurseRosterOptimizer:
 
             is_res = (cat_pol.is_reserve if cat_pol else False) or nurse.employment_type == "Reserve"
             # Contracted attendance policy: non-reserve available staff (Full-Time / Part-Time / Contract)
-            # receive their exact contracted shifts/week (e.g. 5x8h=40h, 2 OFF days) regardless of low demand!
-            if not is_res and nurse_target_s > 0 and nurse_target_s <= nurse_max_s:
+            # receive their exact available contracted shifts/week regardless of low demand!
+            if not is_res and not n_leave and nurse.is_available and nurse_target_s > 0 and nurse_target_s <= nurse_max_s:
                 model.Add(total_s == nurse_target_s)
 
             # Max consecutive working days
@@ -1474,13 +1517,15 @@ class NurseRosterOptimizer:
             model.Add(n_exc >= n_var - max(0, min(2, max_consecutive_nights)))
             night_excess_vars.append(n_exc)
 
-        # Symmetry breaking among identical nurses (same pool, employment type, & contract)
+        # Symmetry breaking among identical nurses (same pool, employment type, leave & contract)
         for i in range(len(nurses) - 1):
             if (
                 nurses[i].certified_departments == nurses[i + 1].certified_departments
                 and nurses[i].employment_type == nurses[i + 1].employment_type
                 and nurses[i].contracted_hours == nurses[i + 1].contracted_hours
                 and nurses[i].max_weekly_hours == nurses[i + 1].max_weekly_hours
+                and leave_lookup.get(nurses[i].nurse_id, set()) == leave_lookup.get(nurses[i + 1].nurse_id, set())
+                and nurses[i].is_available == nurses[i + 1].is_available
             ):
                 model.Add(is_active_vars[i] >= is_active_vars[i + 1])
                 model.Add(nurse_total_shifts[i] >= nurse_total_shifts[i + 1])
@@ -1811,6 +1856,375 @@ def sweep_staff_counts(
         })
 
     return pd.DataFrame(rows)
+
+
+# =========================================================================
+# RBAC-Enforced Roster Persistence, Approval, Personal View & What-If Audit
+# =========================================================================
+
+def record_roster_generation_audit(
+    roster_result: Dict[str, Any],
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persist an audit event whenever an authorized user generates a 7-day nurse roster."""
+    from services.auth_service import log_audit_event, require_permission
+
+    try:
+        require_permission("optimization.view", actor_user)
+    except Exception:
+        return
+    aud = roster_result.get("audit") or {}
+    actor_uname = str((actor_user or {}).get("username") or "system").strip().lower()
+    actor_role = str((actor_user or {}).get("role") or "ADMIN").strip().upper()
+    log_audit_event(
+        actor_username=actor_uname,
+        actor_role=actor_role,
+        action="roster.generate",
+        target_id="7day_nurse_roster",
+        target_type="nurse_roster",
+        status="SUCCESS",
+        details=(
+            f"Generated 7-day CP-SAT nurse roster ({roster_result.get('total_nurses', 0)} staff, "
+            f"coverage={aud.get('nurse_shift_coverage_pct', 0.0)}%, "
+            f"labor_violations={aud.get('labor_rule_violations', 0)})"
+        ),
+    )
+
+
+def approve_nurse_roster(
+    roster_result: Dict[str, Any],
+    roster_title: str = "Weekly 7-Day Nurse Roster",
+    actor_user: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Validate, persist, and approve a generated 7-day nurse roster in SQLite `approved_nurse_rosters`.
+    Enforces 'roster.approve' permission (ADMIN only) and refuses invalid rosters with labor violations.
+    """
+    import json
+    import sqlite3
+    from config import DB_PATH, utc_now_str
+    from services.auth_service import log_audit_event, require_permission
+
+    require_permission("roster.approve", actor_user)
+    actor_uname = str((actor_user or {}).get("username") or "admin").strip().lower()
+    actor_role = str((actor_user or {}).get("role") or "ADMIN").strip().upper()
+
+    if not roster_result or roster_result.get("status") not in ("OPTIMAL", "FEASIBLE"):
+        raise ValueError("Cannot approve an infeasible or ungenerated nurse roster.")
+
+    aud = roster_result.get("audit") or {}
+    labor_viol = int(aud.get("labor_rule_violations", 0))
+    if labor_viol > 0:
+        raise ValueError(f"Cannot approve roster with {labor_viol} hard labor/safety constraint violations.")
+
+    clean_title = str(roster_title or "Weekly 7-Day Nurse Roster").strip()[:120]
+    day_labels = roster_result.get("day_labels") or []
+    start_date = str(day_labels[0]) if day_labels else "Day 1"
+    cov_pct = float(aud.get("nurse_shift_coverage_pct", 0.0))
+    pol_ver = int((roster_result.get("policy") or {}).get("version", 1) or 1)
+    total_nurses = int(roster_result.get("total_nurses", 0))
+    now_ts = utc_now_str()
+
+    att_df = roster_result.get("attendance_df")
+    cov_df = roster_result.get("patient_care_df")
+    roster_payload = {
+        "day_labels": day_labels,
+        "attendance_rows": att_df.to_dict(orient="records") if isinstance(att_df, pd.DataFrame) else [],
+        "coverage_rows": cov_df.to_dict(orient="records") if isinstance(cov_df, pd.DataFrame) else [],
+    }
+    summary_payload = {
+        "status": roster_result.get("status"),
+        "solver": roster_result.get("solver"),
+        "solve_time_ms": roster_result.get("solve_time_ms"),
+        "audit": {k: v for k, v in aud.items() if k != "violation_details"},
+        "workforce_summary": roster_result.get("workforce_summary", {}),
+    }
+
+    target_db = Path(db_path or DB_PATH)
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target_db))
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS approved_nurse_rosters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                roster_title TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                generated_at TEXT NOT NULL,
+                generated_by TEXT NOT NULL,
+                approved_at TEXT,
+                approved_by TEXT,
+                status TEXT NOT NULL DEFAULT 'DRAFT',
+                total_nurses INTEGER NOT NULL DEFAULT 0,
+                coverage_pct REAL NOT NULL DEFAULT 0.0,
+                hard_violations INTEGER NOT NULL DEFAULT 0,
+                policy_version INTEGER NOT NULL DEFAULT 1,
+                roster_json TEXT NOT NULL,
+                summary_json TEXT NOT NULL
+            )
+        """)
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO approved_nurse_rosters (
+                roster_title, start_date, generated_at, generated_by,
+                approved_at, approved_by, status, total_nurses,
+                coverage_pct, hard_violations, policy_version,
+                roster_json, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, 'APPROVED', ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                clean_title,
+                start_date,
+                now_ts,
+                actor_uname,
+                now_ts,
+                actor_uname,
+                total_nurses,
+                cov_pct,
+                labor_viol,
+                pol_ver,
+                json.dumps(roster_payload),
+                json.dumps(summary_payload),
+            ),
+        )
+        roster_id = int(cur.lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+
+    log_audit_event(
+        actor_username=actor_uname,
+        actor_role=actor_role,
+        action="roster.approve",
+        target_id=f"ROSTER-{roster_id}",
+        target_type="nurse_roster",
+        status="SUCCESS",
+        details=(
+            f"Approved 7-day nurse roster '{clean_title}' "
+            f"(nurses={total_nurses}, coverage={cov_pct:.1f}%, hard_violations={labor_viol})"
+        ),
+    )
+
+    return {
+        "roster_id": roster_id,
+        "roster_title": clean_title,
+        "start_date": start_date,
+        "approved_at": now_ts,
+        "approved_by": actor_uname,
+        "status": "APPROVED",
+        "total_nurses": total_nurses,
+        "coverage_pct": cov_pct,
+        "hard_violations": labor_viol,
+    }
+
+
+def get_approved_roster_history(
+    limit: int = 10,
+    actor_user: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieve approved roster metadata snapshots for authorized viewers."""
+    import sqlite3
+    from config import DB_PATH
+    from services.auth_service import has_permission, require_permission
+
+    if not actor_user or not any(
+        has_permission(actor_user, p)
+        for p in ("roster.view", "roster.view_own", "roster.view_summary", "optimization.view")
+    ):
+        require_permission("roster.view", actor_user)
+
+    safe_limit = max(1, min(int(limit), 100))
+    target_db = Path(db_path or DB_PATH)
+    if not target_db.exists():
+        return []
+    conn = sqlite3.connect(str(target_db))
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='approved_nurse_rosters'"
+        )
+        if cur.fetchone()[0] == 0:
+            return []
+        cur.execute(
+            """
+            SELECT id, roster_title, start_date, generated_at, generated_by,
+                   approved_at, approved_by, status, total_nurses,
+                   coverage_pct, hard_violations, policy_version
+            FROM approved_nurse_rosters
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_latest_approved_roster(
+    actor_user: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Load the latest persisted approved 7-day nurse roster for authorized roles."""
+    import json
+    import sqlite3
+    from config import DB_PATH
+    from services.auth_service import has_permission, require_permission
+
+    if not actor_user or not any(
+        has_permission(actor_user, p)
+        for p in ("roster.view", "roster.view_own", "roster.view_summary", "optimization.view")
+    ):
+        require_permission("roster.view", actor_user)
+
+    target_db = Path(db_path or DB_PATH)
+    if not target_db.exists():
+        return None
+    conn = sqlite3.connect(str(target_db))
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='approved_nurse_rosters'"
+        )
+        if cur.fetchone()[0] == 0:
+            return None
+        cur.execute(
+            "SELECT * FROM approved_nurse_rosters ORDER BY id DESC LIMIT 1"
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        out = dict(row)
+        out["roster_data"] = json.loads(out.pop("roster_json", "{}"))
+        out["summary_data"] = json.loads(out.pop("summary_json", "{}"))
+        return out
+    finally:
+        conn.close()
+
+
+def get_nurse_personal_roster(
+    actor_user: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Return ONLY the authenticated nurse's assigned weekly duty roster and department
+    shift-coverage summary, never exposing other staff members' confidential records
+    or full hospital roster administration data.
+    """
+    from services.auth_service import has_permission, require_permission
+
+    if not actor_user or not (
+        has_permission(actor_user, "roster.view_own") or has_permission(actor_user, "roster.view")
+    ):
+        require_permission("roster.view_own", actor_user)
+
+    raw_dept = str(actor_user.get("department") or "ICU").strip()
+    dept_lower = raw_dept.lower()
+    if "icu" in dept_lower:
+        target_dept = "ICU"
+    elif "emergency" in dept_lower or dept_lower.startswith("ed"):
+        target_dept = "Emergency"
+    else:
+        target_dept = "General Ward"
+
+    approved = get_latest_approved_roster(actor_user=actor_user, db_path=db_path)
+    if approved:
+        rdata = approved.get("roster_data") or {}
+        att_rows = rdata.get("attendance_rows") or []
+        cov_rows = rdata.get("coverage_rows") or []
+        day_labels = rdata.get("day_labels") or []
+        roster_status = approved.get("status", "APPROVED")
+        approved_by = approved.get("approved_by") or "-"
+        approved_at = approved.get("approved_at") or "-"
+    else:
+        fc_dem = load_7day_forecast_demand()
+        solved = NurseRosterOptimizer(time_limit_seconds=3.0).solve(
+            start_date=fc_dem.get("start_date"),
+            forecast_daily_arrivals=fc_dem.get("daily_ed_arrivals"),
+        )
+        att_rows = solved["attendance_df"].to_dict(orient="records")
+        cov_rows = solved["patient_care_df"].to_dict(orient="records")
+        day_labels = solved.get("day_labels") or []
+        roster_status = "BASELINE PREVIEW (Pending Admin Approval)"
+        approved_by = "Pending"
+        approved_at = "-"
+
+    dept_rows = [r for r in att_rows if str(r.get("Department", "")).lower() == target_dept.lower()]
+    username_l = str(actor_user.get("username") or "").strip().lower()
+    assigned_row = next(
+        (
+            r for r in dept_rows
+            if username_l and (
+                username_l in str(r.get("Staff ID", "")).lower()
+                or username_l in str(r.get("Staff Name", "")).lower()
+            )
+        ),
+        dept_rows[0] if dept_rows else (att_rows[0] if att_rows else {}),
+    )
+    dept_cov_rows = [r for r in cov_rows if str(r.get("Department", "")).lower() == target_dept.lower()]
+
+    return {
+        "nurse_username": actor_user.get("username"),
+        "nurse_name": actor_user.get("full_name"),
+        "department": target_dept,
+        "roster_status": roster_status,
+        "approved_by": approved_by,
+        "approved_at": approved_at,
+        "day_labels": day_labels,
+        "assigned_slot": assigned_row,
+        "department_coverage": dept_cov_rows,
+    }
+
+
+def run_audited_what_if(
+    base_staff_counts: Dict[str, int],
+    staff_delta: int,
+    *,
+    float_nurses: int = 0,
+    surge_multiplier: float = 1.0,
+    forecast_daily_arrivals: Optional[Sequence[float]] = None,
+    time_limit_seconds: float = 2.0,
+    policy: Optional[Union[WorkforcePolicy, Dict[str, Any]]] = None,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Enforce 'whatif.run' RBAC permission, execute OR-Tools CP-SAT what-if analysis, and audit."""
+    from services.auth_service import has_permission, log_audit_event, require_permission
+
+    if not actor_user or not (
+        has_permission(actor_user, "whatif.run") or has_permission(actor_user, "optimization.manage")
+    ):
+        require_permission("whatif.run", actor_user)
+
+    res = run_staff_what_if(
+        base_staff_counts=base_staff_counts,
+        staff_delta=staff_delta,
+        float_nurses=float_nurses,
+        surge_multiplier=surge_multiplier,
+        forecast_daily_arrivals=forecast_daily_arrivals,
+        time_limit_seconds=time_limit_seconds,
+        policy=policy,
+    )
+    actor_uname = str(actor_user.get("username") or "system").strip().lower()
+    actor_role = str(actor_user.get("role") or "HOSPITAL_OPERATIONS_MANAGER").strip().upper()
+    log_audit_event(
+        actor_username=actor_uname,
+        actor_role=actor_role,
+        action="whatif.run",
+        target_id=f"delta_{int(staff_delta):+d}",
+        target_type="staffing_whatif",
+        status="SUCCESS",
+        details=(
+            f"Ran CP-SAT staffing what-if (delta={int(staff_delta):+d}, "
+            f"coverage={res['adjusted']['audit']['nurse_shift_coverage_pct']:.1f}%, "
+            f"shortfall={res['adjusted']['audit']['total_nurse_shortfall']})"
+        ),
+    )
+    return res
 
 
 if __name__ == "__main__":

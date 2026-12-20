@@ -16,6 +16,8 @@ from pydantic import BaseModel
 from services.admission_service import (
     create_patient_admission,
     discharge_patient,
+    get_active_admissions,
+    get_operational_admission_summary,
 )
 from services.auth_service import (
     AccessDeniedError,
@@ -23,6 +25,7 @@ from services.auth_service import (
     RateLimitExceededError,
     authenticate_user,
     create_new_user,
+    get_all_users,
     get_recent_audit_logs,
     require_permission,
     validate_server_session,
@@ -33,7 +36,7 @@ from services.resource_service import get_recent_forecasts_snapshot
 app = FastAPI(
     title="VitalOptima RBAC API",
     version="2.0.0",
-    description="Role-based REST API for VitalOptima (ADMIN, DOCTOR, NURSE, ADMISSION_OFFICER).",
+    description="Role-based REST API for VitalOptima (ADMIN, DOCTOR, NURSE, ADMISSION_OFFICER, HOSPITAL_OPERATIONS_MANAGER).",
 )
 
 
@@ -118,6 +121,23 @@ def api_get_beds(user: Dict[str, Any] = Depends(_get_authenticated_actor)) -> Di
     return {"count": len(beds), "beds": beds}
 
 
+@app.get("/api/admissions")
+def api_get_admissions(
+    department: Optional[str] = None,
+    limit: int = 100,
+    user: Dict[str, Any] = Depends(_get_authenticated_actor),
+) -> Dict[str, Any]:
+    rows = get_active_admissions(department_filter=department, limit=limit, actor_user=user)
+    return {"count": len(rows), "admissions": rows}
+
+
+@app.get("/api/admissions/summary")
+def api_get_admissions_summary(
+    user: Dict[str, Any] = Depends(_get_authenticated_actor),
+) -> Dict[str, Any]:
+    return get_operational_admission_summary(actor_user=user)
+
+
 @app.post("/api/admissions", status_code=201)
 def api_create_admission(
     body: AdmissionRequest,
@@ -162,6 +182,12 @@ def api_get_audit_logs(
 ) -> Dict[str, Any]:
     logs = get_recent_audit_logs(limit=limit, actor_user=user)
     return {"count": len(logs), "logs": logs}
+
+
+@app.get("/api/admin/users")
+def api_list_users(user: Dict[str, Any] = Depends(_get_authenticated_actor)) -> Dict[str, Any]:
+    users = get_all_users(actor_user=user)
+    return {"count": len(users), "users": users}
 
 
 @app.post("/api/admin/users", status_code=201)

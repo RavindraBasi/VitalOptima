@@ -600,8 +600,37 @@ def show_dashboard():
         with st.container(border=True, key="panel_operational_surge_book"):
             render_surge_book(compact=True, user=user)
 
-    # 7. AI Helper Tip
+    # 7. Admin Governance & Security Summary Strip
+    if user and user.get("role") == "ADMIN":
+        try:
+            from services.auth_service import get_all_users, get_recent_audit_logs
+
+            _users = get_all_users(actor_user=user)
+            _active_u = sum(1 for _u in _users if _u.get("is_active", 1))
+            _logs = get_recent_audit_logs(limit=100, actor_user=user)
+            _denied_cnt = sum(1 for _l in _logs if str(_l.get("status", "")).upper() != "SUCCESS")
+            _role_counts = {}
+            for _u in _users:
+                _r = str(_u.get("role") or "UNKNOWN")
+                _role_counts[_r] = _role_counts.get(_r, 0) + 1
+            _role_summary = ", ".join(f"{rk}: {rv}" for rk, rv in sorted(_role_counts.items()))
+
+            with st.expander("🛡️ Multi-Role Governance & Security Summary (Admin)", expanded=False):
+                g1, g2, g3, g4 = st.columns(4)
+                with g1:
+                    st.metric("Registered Users", len(_users))
+                with g2:
+                    st.metric("Active Accounts", _active_u)
+                with g3:
+                    st.metric("Recent Security Events", len(_logs))
+                with g4:
+                    st.metric("Denied / Alert Events", _denied_cnt, delta="Audit Protected", delta_color="inverse" if _denied_cnt else "normal")
+                st.caption(f"Role distribution: {_role_summary} · Manage users and verify SHA-256 hash chain under **Settings ⚙️**.")
+        except Exception:
+            pass
+
+    # 8. AI Helper Tip
     render_ai_helper_tip()
 
-    # 8. Footer
+    # 9. Footer
     render_footer()
