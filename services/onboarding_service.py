@@ -16,33 +16,84 @@ ONBOARDING_STEPS: List[Dict[str, str]] = [
         "step": "1",
         "icon": "🏥",
         "title_key": "onb_step1_title",
+        "modules_key": "onb_step1_modules",
         "desc_key": "onb_step1_desc",
     },
     {
         "step": "2",
         "icon": "📊",
         "title_key": "onb_step2_title",
+        "modules_key": "onb_step2_modules",
         "desc_key": "onb_step2_desc",
     },
     {
         "step": "3",
         "icon": "📈",
         "title_key": "onb_step3_title",
+        "modules_key": "onb_step3_modules",
         "desc_key": "onb_step3_desc",
     },
     {
         "step": "4",
         "icon": "🩺",
         "title_key": "onb_step4_title",
+        "modules_key": "onb_step4_modules",
         "desc_key": "onb_step4_desc",
     },
     {
         "step": "5",
         "icon": "🔔",
         "title_key": "onb_step5_title",
+        "modules_key": "onb_step5_modules",
         "desc_key": "onb_step5_desc",
     },
 ]
+
+
+OFFICER_ONBOARDING_STEPS: List[Dict[str, str]] = [
+    {
+        "step": "1",
+        "icon": "🏥",
+        "title_key": "onb_off_step1_title",
+        "modules_key": "onb_off_step1_modules",
+        "desc_key": "onb_off_step1_desc",
+    },
+    {
+        "step": "2",
+        "icon": "🩺",
+        "title_key": "onb_off_step2_title",
+        "modules_key": "onb_off_step2_modules",
+        "desc_key": "onb_off_step2_desc",
+    },
+    {
+        "step": "3",
+        "icon": "🛏️",
+        "title_key": "onb_off_step3_title",
+        "modules_key": "onb_off_step3_modules",
+        "desc_key": "onb_off_step3_desc",
+    },
+    {
+        "step": "4",
+        "icon": "📋",
+        "title_key": "onb_off_step4_title",
+        "modules_key": "onb_off_step4_modules",
+        "desc_key": "onb_off_step4_desc",
+    },
+    {
+        "step": "5",
+        "icon": "⚙️",
+        "title_key": "onb_off_step5_title",
+        "modules_key": "onb_off_step5_modules",
+        "desc_key": "onb_off_step5_desc",
+    },
+]
+
+
+def get_onboarding_steps_for_role(role: Optional[str]) -> List[Dict[str, str]]:
+    """Return role-appropriate 5-step onboarding metadata without exposing restricted modules."""
+    if str(role or "").strip().upper() == "ADMISSION_OFFICER":
+        return OFFICER_ONBOARDING_STEPS
+    return ONBOARDING_STEPS
 
 
 def _get_st():
