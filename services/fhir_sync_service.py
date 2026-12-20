@@ -589,6 +589,7 @@ def sync_incoming_encounters(
     client: Optional[FhirClient] = None,
     actor_user: Optional[Dict[str, Any]] = None,
     status_filter: Optional[str] = None,
+    enqueue_on_error: bool = True,
 ) -> Dict[str, Any]:
     """
     Poll HAPI FHIR for inpatient Encounters and synchronize new admissions
@@ -601,17 +602,19 @@ def sync_incoming_encounters(
     try:
         encounters = fhir_client.search_resources("Encounter", params=params)
     except FhirRecoverableError as exc:
-        q_id = enqueue_fhir_sync_operation(
-            local_record_id="INBOUND_POLL",
-            fhir_resource_id=None,
-            resource_type="Encounter",
-            operation_type="IMPORT",
-            sync_direction="INBOUND",
-            origin="FHIR",
-            payload={"status_filter": status_filter},
-            status="RETRYING",
-            error_message=str(exc),
-        )
+        q_id = None
+        if enqueue_on_error:
+            q_id = enqueue_fhir_sync_operation(
+                local_record_id="INBOUND_POLL",
+                fhir_resource_id=None,
+                resource_type="Encounter",
+                operation_type="IMPORT",
+                sync_direction="INBOUND",
+                origin="FHIR",
+                payload={"status_filter": status_filter},
+                status="RETRYING",
+                error_message=str(exc),
+            )
         return {"success": False, "imported": 0, "discharged": 0, "unchanged": 0, "errors": [str(exc)], "queue_id": q_id}
     except FhirPermanentError as exc:
         return {"success": False, "imported": 0, "discharged": 0, "unchanged": 0, "errors": [str(exc)]}
@@ -778,6 +781,18 @@ def enqueue_fhir_sync_operation(
     return queue_id
 
 
+def _normalize_fhir_gender(raw_gender: Any) -> str:
+    """Normalize local gender strings to valid HL7 FHIR R4 administrative gender codes."""
+    val = str(raw_gender or "").strip().lower()
+    if val in ("m", "male"):
+        return "male"
+    if val in ("f", "female"):
+        return "female"
+    if val in ("o", "other"):
+        return "other"
+    return "unknown"
+
+
 def _ensure_outbound_patient_and_location(client: FhirClient, payload: Dict[str, Any]) -> Tuple[str, Optional[str]]:
     pat_id = str(payload.get("patient_id") or "").strip()
     pat_name = str(payload.get("patient_name") or "Unknown Patient").strip()
@@ -792,7 +807,7 @@ def _ensure_outbound_patient_and_location(client: FhirClient, payload: Dict[str,
             "resourceType": "Patient",
             "identifier": [{"system": "http://vitaloptima.local/patient-id", "value": pat_id}],
             "name": [{"text": pat_name, "family": family, "given": given}],
-            "gender": str(payload.get("gender") or "unknown").lower(),
+            "gender": _normalize_fhir_gender(payload.get("gender")),
         }
         created_pat = client.create_resource("Patient", pat_body)
         fhir_pat_id = str(created_pat["id"])
@@ -890,14 +905,76 @@ def _execute_outbound_queue_item(client: FhirClient, item: Dict[str, Any]) -> st
     raise FhirPermanentError(f"Unsupported outbound FHIR operation '{op}'.")
 
 
+def enqueue_missing_outbound_admissions() -> int:
+    """
+    Ensure active local admissions that are still PENDING/RETRYING without an
+    active outbound queue entry (such as seeded baseline admissions) are queued
+    for outbound FHIR synchronization.
+    """
+    conn = get_sqlite_connection()
+    rows = []
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT admission_id, patient_id, patient_name, gender,
+                   department, bed_number, admission_type
+            FROM patient_admissions pa
+            WHERE pa.status = 'Admitted'
+              AND UPPER(COALESCE(pa.data_source, 'LOCAL')) = 'LOCAL'
+              AND UPPER(COALESCE(pa.fhir_sync_status, 'PENDING')) IN ('PENDING', 'RETRYING')
+              AND pa.fhir_encounter_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM fhir_sync_queue q
+                  WHERE q.local_record_id = pa.admission_id
+                    AND q.sync_direction = 'OUTBOUND'
+                    AND q.operation_type = 'CREATE'
+                    AND q.status IN ('PENDING', 'RETRYING', 'SYNCED')
+              )
+            ORDER BY pa.id ASC
+            """
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+
+    enqueued = 0
+    for row in rows:
+        q_id = enqueue_fhir_sync_operation(
+            local_record_id=row["admission_id"],
+            fhir_resource_id=None,
+            resource_type="Encounter",
+            operation_type="CREATE",
+            sync_direction="OUTBOUND",
+            origin="LOCAL",
+            payload={
+                "admission_id": row["admission_id"],
+                "patient_id": row["patient_id"],
+                "patient_name": row["patient_name"],
+                "gender": row.get("gender"),
+                "department": row["department"],
+                "bed_number": row["bed_number"],
+                "admission_type": row.get("admission_type") or "Emergency",
+            },
+        )
+        if q_id:
+            enqueued += 1
+    return enqueued
+
+
 def process_fhir_sync_queue(
     client: Optional[FhirClient] = None,
     ignore_backoff: bool = False,
+    include_untracked_local: bool = False,
 ) -> Dict[str, Any]:
     """
     Process PENDING and due RETRYING FHIR sync operations with exponential backoff
     up to 3 retries after the initial attempt (4 total attempts).
     """
+    if include_untracked_local:
+        enqueue_missing_outbound_admissions()
     fhir_client = client or FhirClient()
     now_dt = _utc_now()
     now_ts = _utc_str(now_dt)
@@ -936,7 +1013,7 @@ def process_fhir_sync_queue(
             if item["sync_direction"] == "OUTBOUND":
                 fhir_res_id = _execute_outbound_queue_item(fhir_client, item)
             else:
-                res_poll = sync_incoming_encounters(client=fhir_client)
+                res_poll = sync_incoming_encounters(client=fhir_client, enqueue_on_error=False)
                 if not res_poll.get("success"):
                     raise FhirRecoverableError("; ".join(res_poll.get("errors") or ["Inbound poll failed"]))
                 fhir_res_id = item.get("fhir_resource_id")

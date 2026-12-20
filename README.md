@@ -291,6 +291,36 @@ python -m unittest tests/test_smoke.py                     # Cold-start smoke ve
 
 ---
 
+## Performance & NFR Verification
+
+VitalOptima provides automated Non-Functional Requirement (NFR) verification scripts for performance benchmarking and production-code test coverage:
+
+### 1. Backend Performance Benchmark (`scripts/nfr_benchmark.py`)
+- **200-Bed Optimization (`< 10s`)**: Executes `models.optimizer.ResourceOptimizer.optimize_bed_allocation` across a 200-bed, 5-department hospital configuration (`ICU`, `Surgery`, `Internal Medicine`, `Pediatrics`, `Emergency`) using `time.perf_counter()`. Requires `OPTIMAL` or `FEASIBLE` solver status, independent allocation verification (`is_verified=True`), and execution strictly under **10 seconds**.
+- **Dashboard Data Refresh (`< 3s`)**: Measures the pure backend dashboard data-layer pipeline (`get_bed_board_data`, `get_all_departments`, `get_six_hour_discharge_predictions`, `get_live_bed_metrics`, `get_live_staffing_metrics`, `get_dashboard_optimization_snapshot`, `get_recent_forecasts_snapshot`, and `AlertManager.get_active_alerts`) after clearing Streamlit caches so fresh database/service execution is timed (not browser rendering). Requires execution strictly under **3 seconds** without modifying production patient records.
+
+### 2. Code Coverage Verification (`pytest-cov`, `>= 60%`)
+- Coverage is measured across the production backend packages (`services`, `models`, `db`, `src`) using `pytest-cov` while excluding test files and benchmark scripts, with `--cov-report=term-missing` and `--cov-fail-under=60`.
+
+### 3. Running NFR Checks
+
+```powershell
+# Run performance benchmark independently
+python scripts/nfr_benchmark.py
+
+# Run full pytest suite with >= 60% coverage enforcement
+$env:APP_ENV="testing"; python -m pytest tests/ --cov=services --cov=models --cov=db --cov=src --cov-report=term-missing --cov-fail-under=60
+
+# Run both checks sequentially via the single PowerShell NFR runner
+.\scripts\run_nfr_checks.ps1
+```
+
+### 4. Interpreting `PASS` vs `FAIL`
+- **PASS**: Exit code `0` — 200-bed optimization solved (`OPTIMAL`/`FEASIBLE`) in `< 10s`, backend dashboard data refresh completed in `< 3s`, all pytest tests passed, and combined coverage across `services`, `models`, `db`, and `src` is `>= 60%`.
+- **FAIL**: Non-zero exit code — at least one performance threshold was exceeded, a solver/data-loader check failed, one or more tests failed, or measured coverage fell below `60%`.
+
+---
+
 ## Quick Start & Docker Deployment
 
 ### Docker Compose (Production Hardened)
