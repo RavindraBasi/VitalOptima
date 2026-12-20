@@ -82,8 +82,8 @@ def get_engine():
             try:
                 Base.metadata.create_all(_ENGINE)
             except Exception as e_create:
-                print(f"[PostgreSQL] Warning auto-creating tables: {e_create}")
-        except Exception as e:
+                logger.warning("[PostgreSQL] Warning auto-creating tables: %s", e_create)
+        except Exception:
             _ENGINE = None
             _IS_PG_AVAILABLE = False
             return None
@@ -111,7 +111,7 @@ def test_connection():
             conn = get_sqlite_connection()
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) FROM hospital_census_daily;")
-            cnt = cur.fetchone()[0]
+            _ = cur.fetchone()[0]
             conn.close()
             return True, {
                 "version": "SQLite 3.45 (Local Fast Engine)",
@@ -339,7 +339,8 @@ ALLOWED_TABLES = {
 }
 
 _RESTRICTED_SQL_TABLES = re.compile(
-    r"\b(users|login_attempts|active_sessions|patient_admissions|audit_logs|rate_limit_events)\b",
+    r"\b(users|login_attempts|active_sessions|patient_admissions|audit_logs|rate_limit_events|"
+    r"sqlite_master|sqlite_temp_master|sqlite_schema|pg_catalog|information_schema)\b",
     re.IGNORECASE,
 )
 
@@ -413,7 +414,7 @@ def get_table_summary():
                     }
             return summary
         except Exception as e:
-            print(f"[PostgreSQL] Error inspecting tables: {e}")
+            logger.warning("[PostgreSQL] Error inspecting tables: %s", e)
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
@@ -486,7 +487,7 @@ def run_custom_query(sql_str: str):
                 df = pd.read_sql(text(cleaned), conn)
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error in query, attempting SQLite fallback: {e}")
+            logger.warning("[PostgreSQL] Error in query, attempting SQLite fallback: %s", e)
 
     # Fallback to local SQLite embedded database opened in read-only mode when available
     from config import DB_PATH
@@ -541,7 +542,7 @@ def log_decision_pg(
             })
         return True
     except Exception as e:
-        print(f"[PostgreSQL] Failed to insert decision log: {e}")
+        logger.warning("[PostgreSQL] Failed to insert decision log: %s", e)
         return False
 
 def save_scenario_pg(
@@ -575,7 +576,7 @@ def save_scenario_pg(
             })
         return True
     except Exception as e:
-        print(f"[PostgreSQL] Failed to save scenario: {e}")
+        logger.warning("[PostgreSQL] Failed to save scenario: %s", e)
         return False
 
 def get_scenarios_pg(limit: int = 50, actor_user=None):

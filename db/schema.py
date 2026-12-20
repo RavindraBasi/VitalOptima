@@ -5,11 +5,14 @@ Maps all hospital operational datasets, telemetry, and audit logs to strongly-ty
 from sqlalchemy import (
     Column, Integer, String, Float, Text, DateTime, Date, Boolean
 )
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import DeclarativeBase
 
 from config import utc_now_naive
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    """Shared SQLAlchemy 2.0 declarative base for all VitalOptima ORM tables."""
+
 
 class DepartmentResource(Base):
     """Departmental capacity and resource utilization baseline."""

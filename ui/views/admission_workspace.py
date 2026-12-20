@@ -3,12 +3,11 @@ VitalOptima Admission Officer Workspace View
 Dedicated workspace for Patient Registration, Real-Time Bed Allocation, Active Roster Management,
 Department Capacity Visualization, and Officer Preferences matching the Admin dashboard design.
 """
-from datetime import datetime
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import HOSPITAL_NAME, get_greeting, get_system_timestamp
+from config import HOSPITAL_NAME, get_greeting, get_system_timestamp, utc_now
 from localization import SUPPORTED_LANGUAGES, get_current_language, set_current_language, t
 from services.admission_service import (
     create_patient_admission,
@@ -209,7 +208,7 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
 
             p_c1, p_c2 = st.columns(2)
             with p_c1:
-                default_mrn = f"PAT-{int(datetime.utcnow().timestamp()) % 100000:05d}"
+                default_mrn = f"PAT-{int(utc_now().timestamp()) % 100000:05d}"
                 in_patient_id = st.text_input("Patient ID / MRN *", value=default_mrn, key="adm_in_patient_id")
             with p_c2:
                 in_patient_name = st.text_input("Patient Full Name *", placeholder="e.g. Ramesh Chandra", key="adm_in_patient_name")

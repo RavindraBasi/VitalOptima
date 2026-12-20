@@ -15,7 +15,51 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 
-from config import utc_now_naive, utc_now_str
+from config import (
+    RATE_LIMIT_ADMISSION_MAX_REQUESTS,
+    RATE_LIMIT_ADMISSION_WINDOW_SECONDS,
+    RATE_LIMIT_USER_MGMT_MAX_REQUESTS,
+    RATE_LIMIT_USER_MGMT_WINDOW_SECONDS,
+    get_logger,
+    utc_now_naive,
+    utc_now_str,
+)
+from services.auth_audit import (
+    _AUDIT_LOG_LOCK as _AUDIT_LOG_LOCK,
+    compute_audit_record_hash as compute_audit_record_hash,
+    compute_legacy_audit_record_hash as compute_legacy_audit_record_hash,
+    export_audit_chain_checkpoint as export_audit_chain_checkpoint,
+    get_recent_audit_logs as get_recent_audit_logs,
+    log_audit_event,
+    verify_audit_checkpoint as verify_audit_checkpoint,
+    verify_audit_log_chain as verify_audit_log_chain,
+)
+from services.auth_session import (
+    _FAILED_LOGINS as _FAILED_LOGINS,
+    _FAILED_LOGIN_LOCK as _FAILED_LOGIN_LOCK,
+    _LOGIN_THROTTLE_LOCK as _LOGIN_THROTTLE_LOCK,
+    GLOBAL_FALLBACK_ATTEMPT_TYPE as GLOBAL_FALLBACK_ATTEMPT_TYPE,
+    GLOBAL_FALLBACK_BUCKET_ID as GLOBAL_FALLBACK_BUCKET_ID,
+    LOCKOUT_WINDOW_SECONDS as LOCKOUT_WINDOW_SECONDS,
+    MAX_FAILED_ATTEMPTS as MAX_FAILED_ATTEMPTS,
+    MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS as MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS,
+    MAX_FAILED_IP_ATTEMPTS as MAX_FAILED_IP_ATTEMPTS,
+    SESSION_ABSOLUTE_LIFETIME_SECONDS as SESSION_ABSOLUTE_LIFETIME_SECONDS,
+    SESSION_IDLE_TIMEOUT_SECONDS as SESSION_IDLE_TIMEOUT_SECONDS,
+    _read_positive_int_override as _read_positive_int_override,
+    clear_failed_login_attempts as clear_failed_login_attempts,
+    clear_global_fallback_lockout as clear_global_fallback_lockout,
+    create_server_session as create_server_session,
+    is_account_locked as is_account_locked,
+    is_global_fallback_locked as is_global_fallback_locked,
+    is_ip_locked as is_ip_locked,
+    record_login_attempt as record_login_attempt,
+    revoke_all_user_sessions as revoke_all_user_sessions,
+    revoke_server_session as revoke_server_session,
+    validate_server_session as validate_server_session,
+)
+
+logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -113,6 +157,7 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "optimization.manage",
         "simulator.view",
         "inventory.view",
+        "resources.manage",
         "decisions.manage",
         "audit.view",
         "users.manage",
@@ -127,57 +172,15 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
     }
 }
 
-
-import json
-
-from config import (
-    RATE_LIMIT_LOGIN_ATTEMPTS,
-    RATE_LIMIT_LOGIN_IP_ATTEMPTS,
-    RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS,
-    RATE_LIMIT_LOGIN_WINDOW_SECONDS,
-    RATE_LIMIT_ADMISSION_MAX_REQUESTS,
-    RATE_LIMIT_ADMISSION_WINDOW_SECONDS,
-    RATE_LIMIT_USER_MGMT_MAX_REQUESTS,
-    RATE_LIMIT_USER_MGMT_WINDOW_SECONDS,
-)
-
-# Re-entrant thread lock for serialized append-only audit logging
-_AUDIT_LOG_LOCK = threading.RLock()
 _RATE_LIMIT_LOCK = threading.RLock()
-_LOGIN_THROTTLE_LOCK = threading.RLock()
-
-# Login attempt throttling tracker: {username: [timestamp1, timestamp2, ...]}
-_FAILED_LOGINS = {}
-_FAILED_LOGIN_LOCK = threading.Lock()
-MAX_FAILED_ATTEMPTS = RATE_LIMIT_LOGIN_ATTEMPTS
-LOCKOUT_WINDOW_SECONDS = RATE_LIMIT_LOGIN_WINDOW_SECONDS
-MAX_FAILED_IP_ATTEMPTS = RATE_LIMIT_LOGIN_IP_ATTEMPTS
-MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS = RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS
-GLOBAL_FALLBACK_BUCKET_ID = "__global_no_ip__"
-GLOBAL_FALLBACK_ATTEMPT_TYPE = "global_fallback"
-SESSION_IDLE_TIMEOUT_SECONDS = 1800       # 30 minutes
-SESSION_ABSOLUTE_LIFETIME_SECONDS = 28800  # 8 hours
-
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,99}$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
 # Timing attack mitigation static dummy salt
 _DUMMY_SALT = "0" * 32
 
 # Modern cryptographic parameters (OWASP Password Storage Cheat Sheet recommendation for PBKDF2-HMAC-SHA256)
 DEFAULT_PBKDF2_ITERATIONS = 600000
 LEGACY_PBKDF2_ITERATIONS = 100000
-
-
-def _read_positive_int_override(env_name: str, fallback: int) -> int:
-    raw = os.getenv(env_name)
-    if raw is None or not str(raw).strip():
-        return fallback
-    try:
-        val = int(str(raw).strip())
-        return val if val > 0 else fallback
-    except ValueError:
-        return fallback
 
 
 def get_configured_rate_limit(action_name: str) -> tuple[int, int]:
@@ -341,7 +344,7 @@ def validate_safe_text(
 def validate_username_input(username: Any) -> str:
     """Validate and canonicalize a hospital account username (3-100 chars, safe identifier)."""
     cleaned = validate_safe_text(username, "Username", required=True, min_len=3, max_len=100)
-    if not _USERNAME_PATTERN.fullmatch(cleaned or ""):
+    if not cleaned or not _USERNAME_PATTERN.fullmatch(cleaned):
         raise ValueError(
             "Username must be 3-100 characters, start with a letter or digit, "
             "and use only letters, digits, '.', '_', or '-'."
@@ -428,421 +431,6 @@ def get_sqlite_conn():
     conn.row_factory = sqlite3.Row
     return conn
 
-
-
-def record_login_attempt(identifier: str, attempt_type: str, success: bool, ip_address: Optional[str] = None):
-    """
-    Records a login attempt persistently in SQLite and PostgreSQL.
-    Tracks username, client IP, or unattributed global fallback buckets without storing secrets.
-    """
-    if not identifier:
-        return
-    clean_id = identifier.strip().lower()
-    now_ts = time.time()
-    suc_int = 1 if success else 0
-
-    # Write to SQLite under throttle lock for concurrency safety
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
-                VALUES (?, ?, ?, ?, ?)
-            """, (clean_id, attempt_type, now_ts, suc_int, ip_address))
-            conn.commit()
-        except Exception as e:
-            print(f"[Auth] Warning recording login attempt to SQLite: {e}")
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    # Write to Postgres asynchronously if available
-    def _pg_attempt():
-        try:
-            from db.postgres import get_engine
-            from sqlalchemy import text
-            engine = get_engine()
-            if engine is not None:
-                with engine.begin() as pg_conn:
-                    pg_conn.execute(text("""
-                        INSERT INTO login_attempts (identifier, attempt_type, attempt_time, success, ip_address)
-                        VALUES (:ident, :atype, :atime, :suc, :ip);
-                    """), {"ident": clean_id, "atype": attempt_type, "atime": now_ts, "suc": suc_int, "ip": ip_address})
-        except Exception:
-            pass
-    _dispatch_pg_sync(_pg_attempt)
-
-
-def is_account_locked(username: str) -> tuple[bool, int]:
-    """
-    Checks if an account is locked due to >= 5 failed attempts in the last 15 minutes.
-    Queries persistent database storage to survive application restarts.
-    Returns (is_locked, remaining_lockout_seconds).
-    """
-    if not username:
-        return False, 0
-    clean_user = username.strip().lower()
-    now_ts = time.time()
-    cutoff_ts = now_ts - LOCKOUT_WINDOW_SECONDS
-
-    # 1. Query persistent SQLite
-    recent_failures = []
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT attempt_time FROM login_attempts
-                WHERE LOWER(identifier) = ? AND attempt_type = 'username' AND success = 0 AND attempt_time >= ?
-                ORDER BY attempt_time ASC
-            """, (clean_user, cutoff_ts))
-            recent_failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-    # 2. Check in-memory mirror as well (for test compatibility)
-    with _FAILED_LOGIN_LOCK:
-        in_mem = [ts for ts in _FAILED_LOGINS.get(clean_user, []) if ts >= cutoff_ts]
-        _FAILED_LOGINS[clean_user] = in_mem
-
-    total_count = max(len(recent_failures), len(_FAILED_LOGINS.get(clean_user, [])))
-    if total_count >= MAX_FAILED_ATTEMPTS:
-        oldest_ts = recent_failures[0] if recent_failures else (_FAILED_LOGINS[clean_user][0] if _FAILED_LOGINS.get(clean_user) else cutoff_ts)
-        remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - oldest_ts))
-        return True, max(1, remaining)
-
-    return False, 0
-
-
-def is_ip_locked(ip_address: Optional[str]) -> tuple[bool, int]:
-    """
-    Checks if an IP address is throttled due to excessive failed attempts across accounts.
-    Returns (is_locked, remaining_lockout_seconds).
-    """
-    if not ip_address or not str(ip_address).strip():
-        return False, 0
-    clean_ip = str(ip_address).strip()
-    now_ts = time.time()
-    cutoff_ts = now_ts - LOCKOUT_WINDOW_SECONDS
-
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT attempt_time FROM login_attempts
-                WHERE identifier = ? AND attempt_type = 'ip' AND success = 0 AND attempt_time >= ?
-                ORDER BY attempt_time ASC
-            """, (clean_ip, cutoff_ts))
-            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-            if len(failures) >= MAX_FAILED_IP_ATTEMPTS:
-                remaining = int(LOCKOUT_WINDOW_SECONDS - (now_ts - failures[0]))
-                return True, max(1, remaining)
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-    return False, 0
-
-
-def is_global_fallback_locked() -> tuple[bool, int]:
-    """
-    Checks the persistent global fallback throttle bucket used ONLY when client IP is unavailable.
-    Mitigates username-spraying brute-force attacks across rotating accounts in proxy-less deployments.
-    Default threshold: RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS (25) failures per LOCKOUT_WINDOW_SECONDS (900s).
-    Returns (is_locked, remaining_lockout_seconds).
-    """
-    max_attempts = _read_positive_int_override(
-        "RATE_LIMIT_LOGIN_GLOBAL_FALLBACK_ATTEMPTS",
-        MAX_FAILED_GLOBAL_FALLBACK_ATTEMPTS,
-    )
-    window_secs = _read_positive_int_override(
-        "RATE_LIMIT_LOGIN_WINDOW_SECONDS",
-        LOCKOUT_WINDOW_SECONDS,
-    )
-    now_ts = time.time()
-    cutoff_ts = now_ts - window_secs
-
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT attempt_time FROM login_attempts
-                WHERE identifier = ? AND attempt_type = ? AND success = 0 AND attempt_time >= ?
-                ORDER BY attempt_time ASC
-            """, (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE, cutoff_ts))
-            failures = [float(r["attempt_time"]) for r in cursor.fetchall()]
-            if len(failures) >= max_attempts:
-                remaining = int(window_secs - (now_ts - failures[0]))
-                return True, max(1, remaining)
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-    return False, 0
-
-
-def clear_global_fallback_lockout():
-    """Explicitly clears the unattributed global fallback login throttle bucket (admin/test reset)."""
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute(
-                "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
-                (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
-            )
-            conn.commit()
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-
-def clear_failed_login_attempts(
-    username: str,
-    ip_address: Optional[str] = None,
-    clear_global: bool = False,
-):
-    """
-    Resets failed attempt counters upon successful authentication for username and explicit IP.
-    Never clears the global fallback security throttle unless explicitly requested via clear_global=True.
-    """
-    clean_user = username.strip().lower()
-    with _FAILED_LOGIN_LOCK:
-        _FAILED_LOGINS.pop(clean_user, None)
-
-    with _LOGIN_THROTTLE_LOCK:
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM login_attempts WHERE LOWER(identifier) = ? AND attempt_type = 'username'", (clean_user,))
-            if ip_address and str(ip_address).strip():
-                cursor.execute("DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = 'ip'", (str(ip_address).strip(),))
-            if clear_global:
-                cursor.execute(
-                    "DELETE FROM login_attempts WHERE identifier = ? AND attempt_type = ?",
-                    (GLOBAL_FALLBACK_BUCKET_ID, GLOBAL_FALLBACK_ATTEMPT_TYPE),
-                )
-            conn.commit()
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-
-def create_server_session(username: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> str:
-    """
-    Creates a server-side tracked session token with idle and absolute lifetime limits.
-    """
-    session_token = secrets.token_urlsafe(32)
-    now_epoch = time.time()
-    clean_user = username.strip().lower()
-
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO active_sessions (session_id, username, created_at, last_activity_at, ip_address, user_agent, is_revoked)
-            VALUES (?, ?, ?, ?, ?, ?, 0)
-        """, (session_token, clean_user, now_epoch, now_epoch, ip_address, user_agent))
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f"[Auth] Notice creating server session in SQLite: {e}")
-
-    def _pg_session():
-        try:
-            from db.postgres import get_engine
-            from sqlalchemy import text
-            engine = get_engine()
-            if engine is not None:
-                with engine.begin() as pg_conn:
-                    pg_conn.execute(text("""
-                        INSERT INTO active_sessions (session_id, username, created_at, last_activity_at, ip_address, user_agent, is_revoked)
-                        VALUES (:sid, :u, :cat, :lat, :ip, :ua, false)
-                        ON CONFLICT (session_id) DO NOTHING;
-                    """), {"sid": session_token, "u": clean_user, "cat": now_epoch, "lat": now_epoch, "ip": ip_address, "ua": user_agent})
-        except Exception:
-            pass
-    _dispatch_pg_sync(_pg_session)
-
-    return session_token
-
-
-def validate_server_session(
-    session_token: str,
-    max_age_seconds: int = SESSION_ABSOLUTE_LIFETIME_SECONDS,
-    max_idle_seconds: int = SESSION_IDLE_TIMEOUT_SECONDS
-) -> Optional[Dict[str, Any]]:
-    """
-    Authoritatively validates a server-side session token.
-    Enforces idle timeout, absolute lifetime, account activity, and revocation.
-    Returns the refreshed user dictionary if valid, or None if invalid.
-    """
-    if not session_token:
-        return None
-
-    now_epoch = time.time()
-
-    # Query SQLite active_sessions with retry for transient busy locks
-    session_row = None
-    db_error = False
-    for _ in range(3):
-        try:
-            conn = get_sqlite_conn()
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM active_sessions WHERE session_id = ? LIMIT 1", (session_token,))
-            session_row = cursor.fetchone()
-            conn.close()
-            db_error = False
-            break
-        except Exception:
-            db_error = True
-            time.sleep(0.04)
-
-    # If database encountered a transient lock/timeout, do NOT invalidate the active session
-    if db_error and session_row is None:
-        return {"_transient": True}
-
-    if not session_row:
-        return None
-
-    if bool(session_row["is_revoked"]):
-        return None
-
-    # Check absolute lifetime
-    session_created = float(session_row["created_at"])
-    if now_epoch - session_created > max_age_seconds:
-        revoke_server_session(session_token)
-        log_audit_event(
-            actor_username=session_row["username"],
-            actor_role="SESSION",
-            action="auth.session_expired_absolute",
-            status="DENIED",
-            details="Session exceeded maximum permitted absolute lifetime."
-        )
-        return None
-
-    # Check idle timeout
-    last_act = float(session_row["last_activity_at"])
-    if now_epoch - last_act > max_idle_seconds:
-        revoke_server_session(session_token)
-        log_audit_event(
-            actor_username=session_row["username"],
-            actor_role="SESSION",
-            action="auth.session_idle_timeout",
-            status="DENIED",
-            details="Session terminated due to inactivity."
-        )
-        return None
-
-    # Verify user account in database remains active
-    user = get_user_by_username(session_row["username"], raise_on_error=True)
-    if not user or not user.get("is_active"):
-        revoke_server_session(session_token)
-        return None
-
-    # Touch session last_activity_at
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE active_sessions SET last_activity_at = ? WHERE session_id = ?", (now_epoch, session_token))
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
-
-    safe_user = {
-        "id": user["id"],
-        "username": user["username"],
-        "role": user["role"],
-        "full_name": user["full_name"],
-        "department": user.get("department", "Hospital"),
-        "last_login": user.get("last_login"),
-        "login_timestamp": session_created,
-        "must_change_password": bool(user.get("must_change_password", 0)),
-        "session_token": session_token,
-        "_session_sig": _compute_session_binding(session_token, user["username"], user["role"]),
-    }
-    return safe_user
-
-
-def revoke_server_session(session_token: str):
-    """Explicitly revokes a session token (e.g. on logout or timeout)."""
-    if not session_token:
-        return
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE active_sessions SET is_revoked = 1 WHERE session_id = ?", (session_token,))
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
-
-    def _pg_revoke():
-        try:
-            from db.postgres import get_engine
-            from sqlalchemy import text
-            engine = get_engine()
-            if engine is not None:
-                with engine.begin() as pg_conn:
-                    pg_conn.execute(
-                        text("UPDATE active_sessions SET is_revoked = true WHERE session_id = :sid;"),
-                        {"sid": session_token},
-                    )
-        except Exception:
-            pass
-    _dispatch_pg_sync(_pg_revoke)
-
-
-def revoke_all_user_sessions(username: str):
-    """Revokes all active sessions for a user (e.g. upon password change or account deactivation)."""
-    if not username:
-        return
-    clean_user = username.strip().lower()
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE active_sessions SET is_revoked = 1 WHERE LOWER(username) = ?", (clean_user,))
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
 
 def get_user_by_username(
     username: str,
@@ -1186,14 +774,32 @@ def require_permission(permission: str, user: Optional[Dict[str, Any]] = None):
             f"Access Denied: Role '{verified_user.get('role')}' is not authorized to perform '{permission}'"
         )
 
+    if bool(verified_user.get("must_change_password", False)) and permission in {
+        "users.manage",
+        "resources.manage",
+        "decisions.manage",
+        "settings.view",
+        "optimization.manage",
+    }:
+        log_audit_event(
+            actor_username=verified_user.get("username", "unknown"),
+            actor_role=verified_user.get("role", "unknown"),
+            action=permission,
+            status="DENIED",
+            details="Blocked privileged action until forced password change completes",
+        )
+        raise AccessDeniedError(
+            "Password rotation required before performing privileged administrative actions."
+        )
+
 
 def require_role(allowed_roles: List[str], user: Optional[Dict[str, Any]] = None):
     """Verifies that the caller is authenticated and possesses one of the allowed roles."""
     verified_user = _resolve_verified_caller(user, "role.check")
 
     if verified_user.get("role") not in allowed_roles:
-        actor_role = verified_user.get("role", "NONE")
-        actor_name = verified_user.get("username", "anonymous")
+        actor_role = str(verified_user.get("role") or "NONE")
+        actor_name = str(verified_user.get("username") or "anonymous")
         log_audit_event(
             actor_username=actor_name,
             actor_role=actor_role,
@@ -1354,230 +960,6 @@ def logout_user():
         pass
 
 
-def compute_audit_record_hash(
-    prev_hash: str,
-    timestamp: str,
-    actor_username: str,
-    actor_role: str,
-    action: str,
-    target_id: Optional[str],
-    target_type: Optional[str],
-    status: str,
-    details: Optional[str]
-) -> str:
-    """
-    Computes SHA-256 digest over unambiguous canonical JSON representation of an audit event.
-    Keys are strictly sorted with compact separators to prevent boundary blurring.
-    """
-    canonical_payload = {
-        "action": str(action),
-        "actor_role": str(actor_role),
-        "actor_username": str(actor_username),
-        "details": str(details or ""),
-        "prev_hash": str(prev_hash),
-        "status": str(status),
-        "target_id": str(target_id or ""),
-        "target_type": str(target_type or ""),
-        "timestamp": str(timestamp)
-    }
-    canonical_str = json.dumps(canonical_payload, sort_keys=True, separators=(',', ':'))
-    return hashlib.sha256(canonical_str.encode('utf-8')).hexdigest()
-
-
-def compute_legacy_audit_record_hash(
-    prev_hash: str,
-    timestamp: str,
-    actor_username: str,
-    actor_role: str,
-    action: str,
-    target_id: Optional[str],
-    target_type: Optional[str],
-    status: str,
-    details: Optional[str]
-) -> str:
-    """Legacy pipe-delimited digest for backward-compatibility with historical pre-audit records."""
-    canonical_payload = (
-        f"{prev_hash}|{timestamp}|{actor_username}|{actor_role}|{action}|"
-        f"{target_id or ''}|{target_type or ''}|{status}|{details or ''}"
-    )
-    return hashlib.sha256(canonical_payload.encode('utf-8')).hexdigest()
-
-
-def log_audit_event(
-    actor_username: str,
-    actor_role: str,
-    action: str,
-    target_id: Optional[str] = None,
-    target_type: Optional[str] = None,
-    status: str = "SUCCESS",
-    details: Optional[str] = None
-):
-    """
-    Records an append-only, cryptographic hash-chained audit event in both PostgreSQL and SQLite.
-    Each record links to the previous event's SHA-256 hash to detect unauthorized tampering.
-    Thread-safe and concurrency-locked: uses _AUDIT_LOG_LOCK and serialized DB transactions
-    to prevent competing chain entries from referencing stale prev_hash values.
-    Never logs plaintext passwords, tokens, or sensitive patient identifiable keys.
-    """
-    with _AUDIT_LOG_LOCK:
-        now_str = utc_now_str()
-
-        # Local SQLite serialized append
-        prev_hash = "GENESIS"
-        conn = None
-        try:
-            conn = get_sqlite_conn()
-            conn.execute("BEGIN IMMEDIATE")
-            cur = conn.cursor()
-            cur.execute("SELECT record_hash FROM audit_logs WHERE record_hash IS NOT NULL ORDER BY id DESC LIMIT 1")
-            last_row = cur.fetchone()
-            if last_row and last_row["record_hash"]:
-                prev_hash = last_row["record_hash"]
-
-            record_hash = compute_audit_record_hash(
-                prev_hash=prev_hash,
-                timestamp=now_str,
-                actor_username=actor_username,
-                actor_role=actor_role,
-                action=action,
-                target_id=target_id,
-                target_type=target_type,
-                status=status,
-                details=details
-            )
-
-            cur.execute("""
-                INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (now_str, actor_username, actor_role, action, target_id, target_type, status, details or "", prev_hash, record_hash))
-            conn.commit()
-            conn.close()
-            conn = None
-        except Exception as e:
-            if conn:
-                try:
-                    conn.rollback()
-                    conn.close()
-                except Exception:
-                    pass
-            print(f"[AuditLog] Fallback write error: {e}")
-            record_hash = "ERROR_HASH"
-
-        # PostgreSQL sync asynchronously if available
-        def _pg_audit():
-            try:
-                from db.postgres import get_engine
-                from sqlalchemy import text
-                engine = get_engine()
-                if engine is not None:
-                    with engine.begin() as pg_conn:
-                        pg_conn.execute(text("""
-                            INSERT INTO audit_logs (timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash)
-                            VALUES (:ts, :act_user, :act_role, :action, :tgt_id, :tgt_type, :status, :details, :phash, :rhash);
-                        """), {
-                            "ts": utc_now_naive(),
-                            "act_user": actor_username,
-                            "act_role": actor_role,
-                            "action": action,
-                            "tgt_id": target_id,
-                            "tgt_type": target_type,
-                            "status": status,
-                            "details": details or "",
-                            "phash": prev_hash,
-                            "rhash": record_hash
-                        })
-            except Exception:
-                pass
-        _dispatch_pg_sync(_pg_audit)
-
-
-def verify_audit_log_chain() -> Dict[str, Any]:
-    """
-    Cryptographically verifies the append-only SHA-256 hash chain of the audit log.
-    Detects tampering, modified record payloads, modified prev_hash links, dropped middle records,
-    reordered records, and sequential corruptions.
-    Supports both canonical JSON hashing and legacy format backward compatibility.
-    """
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash FROM audit_logs ORDER BY id ASC")
-        rows = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-
-        if not rows:
-            return {"valid": True, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": "Audit log is empty."}
-
-        expected_prev_hash = "GENESIS"
-        chained_count = 0
-
-        for row in rows:
-            rec_id = row["id"]
-            actual_prev = row.get("prev_hash")
-            actual_hash = row.get("record_hash")
-
-            # Records before cryptographic chaining was introduced have NULL hash
-            if actual_hash is None:
-                continue
-
-            chained_count += 1
-
-            # Verify chain link (including GENESIS on the first chained record)
-            if actual_prev != expected_prev_hash:
-                return {
-                    "valid": False,
-                    "total_records": len(rows),
-                    "chained_records": chained_count,
-                    "tampered_at_id": rec_id,
-                    "details": f"Broken chain link at log ID {rec_id}: expected prev_hash '{expected_prev_hash}', got '{actual_prev}'."
-                }
-
-            # Verify payload digest: check canonical JSON first, fallback to legacy pipe
-            canonical_hash = compute_audit_record_hash(
-                prev_hash=actual_prev or "GENESIS",
-                timestamp=row["timestamp"],
-                actor_username=row["actor_username"],
-                actor_role=row["actor_role"],
-                action=row["action"],
-                target_id=row["target_id"],
-                target_type=row["target_type"],
-                status=row["status"],
-                details=row["details"]
-            )
-            legacy_hash = compute_legacy_audit_record_hash(
-                prev_hash=actual_prev or "GENESIS",
-                timestamp=row["timestamp"],
-                actor_username=row["actor_username"],
-                actor_role=row["actor_role"],
-                action=row["action"],
-                target_id=row["target_id"],
-                target_type=row["target_type"],
-                status=row["status"],
-                details=row["details"]
-            )
-
-            if actual_hash not in (canonical_hash, legacy_hash):
-                return {
-                    "valid": False,
-                    "total_records": len(rows),
-                    "chained_records": chained_count,
-                    "tampered_at_id": rec_id,
-                    "details": f"Digest mismatch at log ID {rec_id}: record payload has been altered."
-                }
-
-            expected_prev_hash = actual_hash
-
-        return {
-            "valid": True,
-            "total_records": len(rows),
-            "chained_records": chained_count,
-            "tampered_at_id": None,
-            "details": f"Cryptographic integrity verified across {chained_count} chained audit records."
-        }
-    except Exception as e:
-        return {"valid": False, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": f"Verification error: {str(e)}"}
-
-
 def verify_audit_integrity(actor_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     ADMIN-only read-only audit integrity verification wrapper around verify_audit_log_chain().
@@ -1653,41 +1035,6 @@ def verify_audit_integrity(actor_user: Optional[Dict[str, Any]] = None) -> Dict[
         "limitation_note": limitation_note,
         "summary": summary,
     }
-
-
-def get_recent_audit_logs(
-    limit: int = 50,
-    actor_user: Optional[Dict[str, Any]] = None,
-) -> List[Dict[str, Any]]:
-    """Retrieves recent audit logs for authorized administrative inspection ('audit.view')."""
-    require_permission("audit.view", actor_user)
-    safe_limit = max(1, min(int(limit), 1000))
-    # Try PostgreSQL first if available
-    try:
-        from db.postgres import get_engine
-        from sqlalchemy import text
-        engine = get_engine()
-        if engine is not None:
-            with engine.connect() as conn:
-                res = conn.execute(
-                    text("SELECT * FROM audit_logs ORDER BY id DESC LIMIT :limit;"),
-                    {"limit": safe_limit}
-                ).mappings().all()
-                if res:
-                    return [dict(r) for r in res]
-    except Exception:
-        pass
-
-    # Fallback to local SQLite
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (safe_limit,))
-        rows = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return rows
-    except Exception:
-        return []
 
 
 def get_all_users(actor_user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -2172,80 +1519,6 @@ def is_session_valid(user: Optional[Dict[str, Any]], max_age_seconds: int = 2880
         except Exception:
             pass
     return True
-
-
-def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
-    """
-    Exports a signed cryptographic checkpoint of the current audit chain head.
-    Enables detection of trailing record deletion (threat model limitation mitigation).
-    """
-    from config import DB_DIR
-    checkpoint_path = target_file or (DB_DIR / "audit_checkpoint_latest.json")
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-
-    conn = get_sqlite_conn()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, timestamp, action, prev_hash, record_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
-    latest = cursor.fetchone()
-    cursor.execute("SELECT COUNT(*) FROM audit_logs")
-    total_count = cursor.fetchone()[0]
-    conn.close()
-
-    curr_hash = latest["record_hash"] if latest else "GENESIS"
-    checkpoint_data = {
-        "checkpoint_timestamp": f"{utc_now_str()} UTC",
-        "total_records": total_count,
-        "latest_record_id": latest["id"] if latest else 0,
-        "latest_record_hash": curr_hash,
-        "latest_action": latest["action"] if latest else "NONE",
-        "signature_digest": hashlib.sha256(f"{total_count}|{curr_hash}".encode("utf-8")).hexdigest()
-    }
-
-    with open(checkpoint_path, "w", encoding="utf-8") as f:
-        json.dump(checkpoint_data, f, indent=2)
-
-    return checkpoint_path
-
-
-def verify_audit_checkpoint(checkpoint_file: Path) -> Dict[str, Any]:
-    """
-    Verifies the current audit log table against an exported chain checkpoint.
-    Detects trailing truncation where records were silently deleted from the tail.
-    """
-    p = Path(checkpoint_file)
-    if not p.exists():
-        return {"valid": False, "error": f"Checkpoint file not found: {checkpoint_file}"}
-
-    with open(p, "r", encoding="utf-8") as f:
-        cp = json.load(f)
-
-    conn = get_sqlite_conn()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM audit_logs")
-    curr_count = cursor.fetchone()[0]
-    cursor.execute("SELECT id, record_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
-    latest = cursor.fetchone()
-    conn.close()
-
-    if curr_count < cp["total_records"]:
-        return {
-            "valid": False,
-            "error": f"Trailing truncation detected! Checkpoint expected {cp['total_records']} records, but table only contains {curr_count}."
-        }
-
-    curr_hash = latest["record_hash"] if latest else "GENESIS"
-    if cp["latest_record_id"] == (latest["id"] if latest else 0) and curr_hash != cp["latest_record_hash"]:
-        return {
-            "valid": False,
-            "error": f"Chain head mismatch! Expected hash {cp['latest_record_hash']}, found {curr_hash}."
-        }
-
-    return {
-        "valid": True,
-        "checkpoint_records": cp["total_records"],
-        "current_records": curr_count,
-        "details": "Audit chain matches or extends exported cryptographic checkpoint."
-    }
 
 
 def provision_initial_admin(

@@ -14,11 +14,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from config import DB_DIR, get_logger, is_postgres_primary, utc_now_naive, utc_now_str
-from db.database import get_sqlite_connection
 
 logger = get_logger(__name__)
 _AUDIT_LOG_LOCK = threading.RLock()
 _DEFAULT_DEV_HMAC = "vitaloptima-local-audit-hmac-key"
+
+
+def _get_conn():
+    from services.auth_service import get_sqlite_conn
+    return get_sqlite_conn()
 
 
 def _get_audit_hmac_secret() -> bytes:
@@ -111,7 +115,7 @@ def log_audit_event(
         prev_hash = "GENESIS"
         conn = None
         try:
-            conn = get_sqlite_connection()
+            conn = _get_conn()
             conn.execute("BEGIN IMMEDIATE")
             cur = conn.cursor()
             cur.execute("SELECT record_hash FROM audit_logs WHERE record_hash IS NOT NULL ORDER BY id DESC LIMIT 1")
@@ -185,7 +189,7 @@ def log_audit_event(
 def verify_audit_log_chain() -> Dict[str, Any]:
     """Cryptographically verifies the append-only SHA-256 hash chain of audit_logs."""
     try:
-        conn = get_sqlite_connection()
+        conn = _get_conn()
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, timestamp, actor_username, actor_role, action, target_id, target_type, status, details, prev_hash, record_hash FROM audit_logs ORDER BY id ASC"
@@ -283,8 +287,15 @@ def verify_audit_log_chain() -> Dict[str, Any]:
         return {"valid": False, "total_records": 0, "chained_records": 0, "tampered_at_id": None, "details": f"Verification error: {str(e)}"}
 
 
-def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
-    """Retrieves recent audit logs for administrative inspection."""
+def get_recent_audit_logs(
+    limit: int = 50,
+    actor_user: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieves recent audit logs for authorized administrative inspection ('audit.view')."""
+    from services.auth_service import require_permission
+
+    require_permission("audit.view", actor_user)
+    safe_limit = max(1, min(int(limit), 1000))
     try:
         from db.postgres import get_engine
         from sqlalchemy import text
@@ -293,7 +304,7 @@ def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
             with engine.connect() as conn:
                 res = conn.execute(
                     text("SELECT * FROM audit_logs ORDER BY id DESC LIMIT :limit;"),
-                    {"limit": limit},
+                    {"limit": safe_limit},
                 ).mappings().all()
                 if res:
                     return [dict(r) for r in res]
@@ -301,9 +312,9 @@ def get_recent_audit_logs(limit: int = 50) -> List[Dict[str, Any]]:
         pass
 
     try:
-        conn = get_sqlite_connection()
+        conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (safe_limit,))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -316,7 +327,7 @@ def export_audit_chain_checkpoint(target_file: Optional[Path] = None) -> Path:
     checkpoint_path = target_file or (DB_DIR / "audit_checkpoint_latest.json")
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
 
-    conn = get_sqlite_connection()
+    conn = _get_conn()
     cursor = conn.cursor()
     cursor.execute("SELECT id, timestamp, action, prev_hash, record_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
     latest = cursor.fetchone()
@@ -363,7 +374,7 @@ def verify_audit_checkpoint(checkpoint_file: Path) -> Dict[str, Any]:
                 "error": "Checkpoint HMAC signature invalid — checkpoint metadata may have been forged.",
             }
 
-    conn = get_sqlite_connection()
+    conn = _get_conn()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM audit_logs")
     curr_count = cursor.fetchone()[0]

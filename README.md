@@ -7,7 +7,7 @@
 [![Scikit-Learn](https://img.shields.io/badge/Scikit--Learn-1.3+-F7931E.svg?logo=scikit-learn&logoColor=white)](https://scikit-learn.org)
 [![Google OR-Tools](https://img.shields.io/badge/Google-OR--Tools%20SCIP%2FCBC-EA4335.svg?logo=google&logoColor=white)](https://developers.google.com/optimization)
 [![Database](https://img.shields.io/badge/Database-SQLite%20WAL%20%7C%20PostgreSQL-003B57.svg?logo=sqlite&logoColor=white)](#database-reliability--concurrency)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-132%20Passing%20(100%25)-success.svg)](#automated-testing--verification)
+[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-420%2B%20Passing-success.svg)](#automated-testing--verification)
 [![Conformal Prediction](https://img.shields.io/badge/Uncertainty-Split%20Conformal%20(90%25)-blueviolet.svg)](#1-time-series-ml--split-conformal-intervals)
 [![Security Audited](https://img.shields.io/badge/Security-PBKDF2%20600k%20%7C%20Audit%20Chain-darkgreen.svg)](#cybersecurity--ai-governance)
 [![Docker](https://img.shields.io/badge/Docker-Non--Root%20Multi--Stage-2496ED.svg?logo=docker&logoColor=white)](#quick-start--docker-deployment)
@@ -31,7 +31,9 @@ VitalOptima is an enterprise-grade hospital operations intelligence and decision
 - [Cybersecurity, RBAC & Audit Ledger](#cybersecurity-rbac--audit-ledger)
 - [Operational Failure Resilience](#operational-failure-resilience)
 - [Automated Testing & Verification](#automated-testing--verification)
+- [NFR Performance Benchmarks](#nfr-performance-benchmarks)
 - [Quick Start & Docker Deployment](#quick-start--docker-deployment)
+- [Environment Variables Reference](#environment-variables-reference)
 - [11-Step Clinical Operator Workflow](#11-step-clinical-operator-workflow)
 - [Technical Documentation Suite](#technical-documentation-suite)
 - [License & Open Science](#license--open-science)
@@ -271,22 +273,36 @@ VitalOptima includes an automated operational failure test suite (`tests/test_op
 
 ## Automated Testing & Verification
 
-VitalOptima maintains a test matrix of **132 discoverable automated unit, integration, and stress tests** with **100% passing rate**:
+VitalOptima maintains a comprehensive automated test suite (`420+` pytest unit, integration, security, UI, and end-to-end tests) covering >70% of the backend/logic modules (`services/`, `models/`, `db/`, `src/`, `localization/`):
 
 ```bash
-# Discover and execute all 132 automated tests
-python -m unittest discover tests
+# Run the full test suite with one command
+python -m pytest
 
-# Domain-specific test suites
-python -m unittest tests/test_forecast_integrity.py        # Zero-leakage & conformal coverage (12 tests)
-python -m unittest tests/test_optimizer_rigor.py           # MILP global optimality & bounds (9 tests)
-python -m unittest tests/test_scenario_optimizer.py        # Two-stage stochastic optimization (7 tests)
-python -m unittest tests/test_multiprocess_concurrency.py  # OS-level multi-process locking (2 tests)
-python -m unittest tests/test_database_reliability.py      # Partial unique index & backup tests (6 tests)
-python -m unittest tests/test_operational_failures.py      # Operational failure & crisis suite (5 tests)
-python -m unittest tests/test_rbac_and_admissions.py       # RBAC & dashboard synchronization (20 tests)
-python -m unittest tests/test_cybersecurity_and_governance.py # PBKDF2, lockout, & audit chain (5 tests)
-python -m unittest tests/test_smoke.py                     # Cold-start smoke verification (6 tests)
+# Run the full test suite with backend coverage report (NFR >= 60% target)
+python -m pytest --cov=services --cov=models --cov=db --cov=src --cov=localization --cov-report=term-missing
+
+# Run the end-to-end Phase-2 main user flow integration test
+python -m pytest tests/test_nfr_e2e_user_flow.py -v
+
+# Run HL7 FHIR R4 integration test suite
+python -m pytest tests/test_fhir_integration.py -v
+
+# Static lint & security checks
+ruff check .
+bandit -r models services db src -c pyproject.toml -ll
+```
+
+---
+
+## NFR Performance Benchmarks
+
+Verify that 200-bed optimization (MILP, Two-Stage Stochastic MILP, Time-Indexed MILP, and 7-day CP-SAT Nurse Roster) completes under **10 seconds** and dashboard refresh completes under **3 seconds**:
+
+```bash
+python scripts/benchmark_nfr.py
+# Or JSON output:
+python scripts/benchmark_nfr.py --json
 ```
 
 ---
@@ -323,10 +339,27 @@ $env:APP_ENV="testing"; python -m pytest tests/ --cov=services --cov=models --co
 
 ## Quick Start & Docker Deployment
 
-### Docker Compose (Production Hardened)
+### One-Command Local Setup & Launch
 
 ```bash
-# Build and launch production containers
+# Setup venv (if needed), install deps, initialize DB, verify readiness, and launch on :8501
+./start.sh
+
+# Run setup verification + NFR performance benchmark without starting the server
+./start.sh --check
+
+# Run full pytest suite with backend coverage
+./start.sh --test
+```
+
+### One-Command Docker Compose (App + HAPI FHIR R4)
+
+```bash
+# Launch VitalOptima + HAPI FHIR R4 server with one command (defaults to evaluation/demo mode)
+docker compose up -d --build
+
+# For strict production mode, copy .env.example to .env, set APP_ENV=production,
+# SEED_DEMO_USERS=false, and a strong 64-hex SESSION_SIGNING_KEY, then run:
 docker compose up -d --build
 
 # Run standalone database readiness probe inside container
@@ -343,26 +376,57 @@ docker exec vitaloptima-decision-engine python scripts/healthcheck.py
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/VenkataMadhuSudan/VitalOptima.git
-cd VitalOptima
+git clone https://github.com/VenkataMadhuSudan/HWA26-RB2W.git
+cd HWA26-RB2W
 
-# 2. Initialize virtual environment (Python 3.11 required)
-python -m venv venv
-source venv/bin/activate  # On Windows: .\venv\Scripts\Activate.ps1
+# 2. Initialize virtual environment (Python 3.11+ required)
+python -m venv .venv
+source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
 
-# 3. Install production dependencies
+# 3. Install dependencies
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Initialize database schema & seed baseline resources
+# 4. Configure environment (optional for local dev; required for production)
+cp .env.example .env
+
+# 5. Initialize database schema & seed baseline resources
 python -c "from db.database import init_db; init_db()"
 
-# 5. Verify database storage readiness
+# 6. Verify database storage readiness
 python scripts/db_readiness.py
 
-# 6. Launch Streamlit operations dashboard
+# 7. Launch Streamlit operations dashboard
 streamlit run app.py
 ```
+
+---
+
+## Environment Variables Reference
+
+| Variable | Default / Example | Required In | Description |
+| :--- | :--- | :--- | :--- |
+| `APP_ENV` | `development` (`production` / `staging`) | All | Controls strict security mode & demo-user seeding. |
+| `SEED_DEMO_USERS` | `true` in dev, `false` in prod | All | Enables/disables seeded demo accounts and quick-demo UI. Must be `false` in production. |
+| `SESSION_SIGNING_KEY` | 64-char hex (`secrets.token_hex(32)`) | Production / Staging | HMAC signing secret for server-side session integrity. |
+| `APP_PORT` | `8501` | Optional | Streamlit server port used by `start.sh`. |
+| `HOSPITAL_NAME` | `"City General Hospital"` | Optional | Hospital display name in top status bar. |
+| `DB_PRIMARY_ENGINE` | `auto` (`sqlite` / `postgres`) | Optional | Selects SQLite WAL or PostgreSQL as primary database engine. |
+| `DATABASE_URL` | `postgresql://...` | Optional (Cloud PG) | Neon/PostgreSQL connection string; falls back to SQLite when unset. |
+| `SQLITE_BUSY_TIMEOUT_MS` | `15000` | Optional | SQLite lock wait timeout in milliseconds. |
+| `FHIR_BASE_URL` | `http://localhost:8080/fhir` | Optional (R3) | HAPI FHIR R4 server base URL (`http://hapi-fhir:8080/fhir` in Docker). |
+| `FHIR_VERSION` | `R4` | Optional (R3) | FHIR specification version. |
+| `FHIR_TIMEOUT_SECONDS` | `10.0` | Optional (R3) | HTTP request timeout for FHIR client calls. |
+| `FHIR_MAX_RETRIES` | `3` | Optional (R3) | Automatic retry limit for recoverable FHIR sync failures. |
+| `FHIR_AUTH_TOKEN` | _(empty)_ | Optional (R3) | Bearer token when connecting to an authenticated FHIR server. |
+| `GEMINI_API_KEY` / `XAI_API_KEY` | _(empty)_ | Optional | Cloud LLM keys for What-If & AI Insights (deterministic fallback works offline with no key). |
+| `RATE_LIMIT_LOGIN_ATTEMPTS` | `5` | Optional (R4) | Failed login attempts before 15-minute account lockout. |
+| `RATE_LIMIT_LOGIN_IP_ATTEMPTS` | `15` | Optional (R4) | Failed login attempts per IP before throttling. |
+| `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `900` | Optional (R4) | Sliding window duration (seconds) for login throttling. |
+| `RATE_LIMIT_ADMISSION_MAX_REQUESTS` | `30` | Optional (R4) | Max admission mutations per user per window. |
+| `RATE_LIMIT_ADMISSION_WINDOW_SECONDS` | `60` | Optional (R4) | Sliding window duration (seconds) for admission rate limiting. |
+| `RATE_LIMIT_USER_MGMT_MAX_REQUESTS` | `20` | Optional (R4) | Max admin user-management mutations per window. |
+| `RATE_LIMIT_USER_MGMT_WINDOW_SECONDS` | `60` | Optional (R4) | Sliding window duration (seconds) for user-management rate limiting. |
 
 ---
 

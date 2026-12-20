@@ -342,7 +342,6 @@ def process_natural_language_query(user_text: str, api_key: str = None):
     has_lowest_intent = any(w in query_clean for w in ["lowest", "minimum", "min", "least", "slowest", "calmest", "fewest"])
     has_grouped_day = any(p in query_clean for p in ["by day", "by day of week", "each day", "per day of week"])
     has_grouped_dept = any(p in query_clean for p in ["by department", "each department", "per department", "all departments"])
-    has_grouped_shift = any(p in query_clean for p in ["by shift", "each shift", "per shift"])
     limit = _extract_limit(query_clean, default=10)
     numeric_threshold = _extract_number_threshold(query_clean)
 

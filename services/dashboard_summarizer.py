@@ -356,7 +356,6 @@ class DashboardSummarizerService:
         gb = metrics["general_beds"]
         icu = metrics["icu_beds"]
         stf = metrics["staffing"]
-        or_m = metrics["operating_rooms"]
         fc = metrics["demand_forecast"]
 
         # Capacity Gaps
@@ -434,9 +433,9 @@ class DashboardSummarizerService:
         gb = metrics["general_beds"]
         icu = metrics["icu_beds"]
         stf = metrics["staffing"]
-        or_m = metrics["operating_rooms"]
         fc = metrics["demand_forecast"]
         opt = metrics["optimization"]
+        or_m = metrics["operating_rooms"]
         shift = metrics["shift"]
 
         # A. Overall Status
@@ -1006,7 +1005,6 @@ Return a JSON object conforming exactly to this schema:
             fallback_summary = self.generate_rule_based_summary(metrics, language=lang_code)
 
             final_summary = fallback_summary
-            provider_used = "rule_based"
 
             # Step 6: Try LLM if requested
             if use_llm:
@@ -1031,7 +1029,6 @@ Return a JSON object conforming exactly to this schema:
                             "Clinical decisions remain the sole responsibility of attending medical personnel."
                         ]
                     }
-                    provider_used = provider
 
             # Store in cache
             with self._cache_lock:
@@ -1243,7 +1240,6 @@ Return a JSON object conforming exactly to this schema:
         from src.nlp_intent import get_nlp_logger, new_request_id
         req_id = new_request_id()
         logger = get_nlp_logger()
-        t0 = time.monotonic()
         lang_code = self._resolve_lang(language)
 
         is_auth, reason = self.authenticate_and_authorize(auth_context)
@@ -1265,9 +1261,9 @@ Return a JSON object conforming exactly to this schema:
         gb = metrics["general_beds"]
         icu = metrics["icu_beds"]
         stf = metrics["staffing"]
-        or_m = metrics["operating_rooms"]
         fc = metrics["demand_forecast"]
         opt = metrics["optimization"]
+        or_m = metrics["operating_rooms"]
 
         # Hybrid Intent Routing: use ML intent classifier when keywords are ambiguous
         from src.nlp_intent import classify_hospital_intent
@@ -1283,8 +1279,8 @@ Return a JSON object conforming exactly to this schema:
         if any(w in q for w in ["alert", "warning", "alarm", "incident", "acknowledged", "unacknowledged", "హెచ్చరిక", "अलर्ट", "चेतावनी"]) or ml_intent == "alerts":
             alert_rows = []
             try:
-                from db.database import get_connection
-                with get_connection() as conn:
+                from db.database import sqlite_session
+                with sqlite_session() as conn:
                     cur = conn.cursor()
                     cur.execute(
                         "SELECT title, category, severity, timestamp, acknowledged "
@@ -1347,7 +1343,7 @@ Return a JSON object conforming exactly to this schema:
                 return dept_resp
 
         # Intent 2: Why is ICU utilization high / ICU beds
-        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu", "ఐసియు", "आईसीयू"]) or ml_intent == "icu_capacity":
+        if any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu", "ఐసియు", "आईसीयू"]) or ml_intent == "icu_capacity":
             if lang_code == "te":
                 ans_txt = (
                     f"**ICU వినియోగం: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} పడకలు నిండినవి)\n\n"

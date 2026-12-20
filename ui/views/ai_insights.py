@@ -25,8 +25,6 @@ from src.ai_analytics import (
     load_forecast_outputs,
 )
 from src.grok_client import (
-    get_api_key,
-    get_gemini_api_key,
     is_grok_available,
     is_gemini_available,
     generate_deterministic_insights,
@@ -65,7 +63,6 @@ def show_ai_insights():
     override_key = st.session_state["runtime_xai_key"] or None
     has_grok = is_grok_available(override_key)
     has_gemini = is_gemini_available(override_key)
-    current_key = get_api_key(override_key) if has_grok else get_gemini_api_key(override_key)
 
     # Top Brand / Header Section
     st.html(f"""

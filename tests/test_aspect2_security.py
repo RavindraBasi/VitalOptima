@@ -137,18 +137,20 @@ def test_xss_payloads_escaped_in_ai_insights_and_explorer(tmp_path, monkeypatch)
     _isolated_security_db(tmp_path, monkeypatch)
     xss_payload = "<script>alert('xss')</script>"
 
+    conn = auth_svc.get_sqlite_conn()
+    conn.execute("UPDATE users SET must_change_password = 0 WHERE LOWER(username) = 'admin'")
+    conn.commit()
+    conn.close()
+    token = auth_svc.create_server_session("admin")
+    auth_user = auth_svc.validate_server_session(token)
+    assert auth_user is not None
+
     at_ai = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
-    at_ai.session_state["authenticated_user"] = {
-        "username": "admin",
-        "role": "ADMIN",
-        "full_name": "Security Admin",
-        "department": "Hospital Administration",
-        "must_change_password": False,
-    }
+    at_ai.session_state["authenticated_user"] = auth_user
     at_ai.session_state["current_page"] = "AI Insights & Agent"
-    at_ai.session_state["ai_chat_history"] = [
-        {"role": "user", "content": xss_payload},
-        {"role": "assistant", "content": "Safe response", "tools": [{"tool": "<img src=x onerror=alert(1)>"}]},
+    at_ai.session_state["show_ai_summary_panel"] = True
+    at_ai.session_state["ai_qa_history"] = [
+        {"id": "1", "question": xss_payload, "answer": "Safe response", "timestamp": "12:00"},
     ]
     at_ai.run()
     assert not at_ai.exception
@@ -156,3 +158,30 @@ def test_xss_payloads_escaped_in_ai_insights_and_explorer(tmp_path, monkeypatch)
     assert "<script>alert('xss')</script>" not in rendered_html
     assert "&lt;script&gt;" in rendered_html
     assert "<img src=x" not in rendered_html
+
+    import pandas as pd
+
+    at_exp = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=25)
+    at_exp.session_state["authenticated_user"] = auth_user
+    at_exp.session_state["current_page"] = "Historical Data & Records"
+    at_exp.session_state["nlp_chat_history"] = [
+        {
+            "question": xss_payload,
+            "result": {
+                "success": True,
+                "engine": "<img src=x onerror=alert(1)>",
+                "answer_summary": "Safe",
+                "df": pd.DataFrame(),
+                "sql_query": "SELECT 1",
+                "table_name": "hospital_census_daily",
+            },
+            "time": "12:00:00",
+            "exec_ms": 1,
+        }
+    ]
+    at_exp.run()
+    assert not at_exp.exception
+    exp_md = " ".join(getattr(e, "value", "") for e in at_exp.markdown)
+    assert "<script>alert('xss')</script>" not in exp_md
+    assert "&lt;script&gt;" in exp_md
+    assert "<img src=x" not in exp_md

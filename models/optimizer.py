@@ -342,7 +342,7 @@ class ResourceOptimizer:
         # -------------------------------------------------------------
         # Process Results & Status Handling
         # -------------------------------------------------------------
-        allocations = []
+        allocations: List[Dict[str, Any]] = []
         unmet_summary = {}
         saturated_depts = []
 
@@ -464,7 +464,7 @@ class ResourceOptimizer:
 
         if solver is None:
             # Priority fallback when OR-Tools unavailable
-            period_results = []
+            fallback_results: List[Dict[str, Any]] = []
             total_obj = 0.0
             carryover_by_dept: Dict[str, int] = {}
             total_carry = 0
@@ -474,7 +474,9 @@ class ResourceOptimizer:
                     dept: max(0, int(cap) - carryover_by_dept.get(dept, 0))
                     for dept, cap in capacities_per_period[t_idx].items()
                 }
-                res_t = self._solve_priority_fallback(d_t, c_t, start_time)
+                res_t = self._solve_priority_fallback(
+                    d_t, c_t, allow_float_pool, start_time, {}
+                )
                 next_carry: Dict[str, int] = {}
                 for a in res_t.get("allocations", []):
                     dept = a["Assigned_Department"]
@@ -482,7 +484,7 @@ class ResourceOptimizer:
                     next_carry[dept] = next_carry.get(dept, 0) + carry_cnt
                     total_carry += carry_cnt
                 carryover_by_dept = next_carry
-                period_results.append({
+                fallback_results.append({
                     "period_index": t_idx + 1,
                     "demands": d_t,
                     "capacities": c_t,
@@ -495,12 +497,12 @@ class ResourceOptimizer:
                 "status": "Feasible",
                 "horizon_periods": horizon_len,
                 "solver_backend": "Priority Heuristic Time-Indexed Fallback",
-                "period_breakdown": period_results,
-                "total_horizon_allocated": sum(p["result"]["total_allocated"] for p in period_results),
-                "total_horizon_unmet": sum(p["result"]["total_unmet"] for p in period_results),
+                "period_breakdown": fallback_results,
+                "total_horizon_allocated": sum(p["result"]["total_allocated"] for p in fallback_results),
+                "total_horizon_unmet": sum(p["result"]["total_unmet"] for p in fallback_results),
                 "coupled_carryover_patients": total_carry,
                 "aggregate_objective": round(total_obj, 1),
-                "is_verified": all(p["result"]["is_verified"] for p in period_results),
+                "is_verified": all(p["result"]["is_verified"] for p in fallback_results),
                 "execution_time_ms": round((time.time() - start_time) * 1000, 2),
             }
 
@@ -571,7 +573,7 @@ class ResourceOptimizer:
                 "execution_time_ms": round((time.time() - start_time) * 1000, 2),
             }
 
-        period_results = []
+        period_results: List[Dict[str, Any]] = []
         total_alloc = 0
         total_unmet = 0
         total_carry = 0
@@ -583,7 +585,7 @@ class ResourceOptimizer:
             total_carry += sum(p_carry.values())
             eff_c_t = {d: max(0, int(cap) - p_carry.get(d, 0)) for d, cap in c_t.items()}
 
-            allocs = []
+            allocs: List[Dict[str, Any]] = []
             for (ti, g, d), var in x.items():
                 if ti != t_idx:
                     continue
@@ -717,7 +719,7 @@ class ResourceOptimizer:
         gross_caps = {k: max(0, int(v)) for k, v in clean_capacities.items()}
         net_caps = {k: max(0, cap - damaged_beds.get(k, 0)) for k, cap in gross_caps.items()}
         rem_caps = dict(net_caps)
-        allocations = []
+        allocations: List[Dict[str, Any]] = []
         unmet_summary = {}
         total_obj = 0.0
 

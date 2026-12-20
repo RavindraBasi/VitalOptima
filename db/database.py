@@ -3,6 +3,7 @@ VitalOptima Database Access Layer
 Seamless dual-engine: Neon PostgreSQL (primary cloud) with automatic local SQLite fallback.
 Stores administrator decisions, alert logs, scenarios, and audit trails.
 """
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -10,8 +11,8 @@ import sqlite3
 import sys
 import threading
 import uuid
-from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import DB_PATH, get_ist_now, is_postgres_primary, utc_now_str
+from config import DB_PATH, get_ist_now, is_postgres_primary, utc_now, utc_now_str
 
 # Try importing PostgreSQL engine
 try:
@@ -70,6 +71,24 @@ def get_sqlite_connection():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+@contextmanager
+def sqlite_session(commit: bool = False):
+    """Context-managed SQLite connection with automatic rollback/commit and guaranteed close."""
+    conn = get_sqlite_connection()
+    try:
+        yield conn
+        if commit:
+            conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -777,7 +796,7 @@ def log_decision(
     # Try PostgreSQL first
     if POSTGRES_AVAILABLE:
         try:
-            pg_success = log_decision_pg(
+            log_decision_pg(
                 category=clean_category,
                 recommendation=clean_rec,
                 decision=clean_dec,
@@ -790,7 +809,6 @@ def log_decision(
             raise
         except Exception as exc:
             logger.debug("PostgreSQL decision log skipped; using SQLite: %s", exc)
-            pg_success = False
 
     # Also record in SQLite for local durability/fallback
     try:
@@ -816,7 +834,7 @@ def log_decision(
 
 def get_decision_logs(actor_user=None):
     """Retrieves all decision logs for authorized administrative review ('decisions.manage')."""
-    verified = _authorize_db_operation("decisions.manage", actor_user)
+    _authorize_db_operation("decisions.manage", actor_user)
     if POSTGRES_AVAILABLE:
         try:
             df = fetch_table_df("decision_log", limit=500)
@@ -978,7 +996,7 @@ def record_sync_outbox(
     operation: str,
     payload: dict,
     status: str = "PENDING",
-    error_msg: str = None
+    error_msg: Optional[str] = None
 ) -> str:
     """Records an operational event in the sync outbox journal."""
     import uuid
@@ -999,7 +1017,7 @@ def record_sync_outbox(
     return event_id
 
 
-def get_pending_outbox_events(limit: int = 500, entity_id: str = None):
+def get_pending_outbox_events(limit: int = 500, entity_id: Optional[str] = None):
     """Retrieves pending outbox events awaiting synchronization."""
     try:
         conn = get_sqlite_connection()
@@ -1217,7 +1235,7 @@ def backup_database(backup_path=None, actor_user=None):
         if target.exists() and target.is_dir():
             raise ValueError("Backup path must refer to a file, not a directory.")
     else:
-        target = DB_DIR / f"vitaloptima_backup_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
+        target = DB_DIR / f"vitaloptima_backup_{utc_now().strftime('%Y%m%d_%H%M%S')}.db"
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_target = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
 
