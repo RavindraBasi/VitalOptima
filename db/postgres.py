@@ -2,6 +2,7 @@
 VitalOptima Neon PostgreSQL Database Connector & Synchronization Engine
 Provides connection pooling, schema initialization, CSV synchronization, and table query utilities.
 """
+import logging
 import os
 import re
 import sqlite3
@@ -9,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+
+logger = logging.getLogger(__name__)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 import pandas as pd
 from dotenv import load_dotenv
@@ -143,7 +146,7 @@ def test_connection():
                 "status": "Online (Neon Serverless PostgreSQL)"
             }
     except Exception as e:
-        return False, {"error": str(e), "latency_ms": round((time.time() - start_time) * 1000, 1)}
+        return False, {"error": _sanitize_pg_error(e), "latency_ms": round((time.time() - start_time) * 1000, 1)}
 
 def init_postgres_schema():
     """Create all mapped tables in PostgreSQL if they do not exist."""
@@ -153,127 +156,165 @@ def init_postgres_schema():
     Base.metadata.create_all(engine)
     return True
 
-def sync_csvs_to_postgres():
+def _sanitize_pg_error(exc: Exception) -> str:
+    """Redact credentials/URIs before auditing or surfacing PostgreSQL failure details."""
+    msg = re.sub(r"://[^@\s]+@", "://***@", str(exc))
+    return f"{type(exc).__name__}: {msg[:180]}"
+
+
+def sync_csvs_to_postgres(actor_user=None):
     """
     Seeds and synchronizes all raw clinical and operational CSV files
     from data/ directory directly into Neon PostgreSQL tables.
+    Requires a verified ADMIN session and records an audit trail entry.
     Returns: dict of table names and row counts inserted/synced.
     """
+    from services.auth_service import log_audit_event, require_verified_admin
+
+    verified = require_verified_admin("db.sync_csvs_to_postgres", "audit.view", actor_user)
+
     engine = get_engine()
     if engine is None:
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="db.sync_csvs_to_postgres",
+            target_type="database",
+            status="FAILED",
+            details="PostgreSQL engine unavailable during CSV sync",
+        )
         raise RuntimeError("Database engine not initialized")
 
-    # 1. Ensure tables exist
-    init_postgres_schema()
-    
-    data_dir = PROJECT_ROOT / "data"
-    results = {}
+    try:
+        # 1. Ensure tables exist
+        init_postgres_schema()
 
-    with engine.begin() as conn:
-        # Table 1: Department Resources
-        dept_csv = data_dir / "department_resources.csv"
-        if dept_csv.exists():
-            df_dept = pd.read_csv(dept_csv)
-            # Truncate and reload
-            conn.execute(text("TRUNCATE TABLE department_resources RESTART IDENTITY CASCADE;"))
-            df_dept.to_sql("department_resources", conn, if_exists="append", index=False)
-            results["department_resources"] = len(df_dept)
+        data_dir = PROJECT_ROOT / "data"
+        results = {}
 
-        # Table 2: Hospital Census Daily (365 days)
-        census_csv = data_dir / "hospital_census_daily.csv"
-        if census_csv.exists():
-            df_census = pd.read_csv(census_csv)
-            conn.execute(text("TRUNCATE TABLE hospital_census_daily RESTART IDENTITY CASCADE;"))
-            df_census.to_sql("hospital_census_daily", conn, if_exists="append", index=False)
-            results["hospital_census_daily"] = len(df_census)
+        with engine.begin() as conn:
+            # Table 1: Department Resources
+            dept_csv = data_dir / "department_resources.csv"
+            if dept_csv.exists():
+                df_dept = pd.read_csv(dept_csv)
+                # Truncate and reload
+                conn.execute(text("TRUNCATE TABLE department_resources RESTART IDENTITY CASCADE;"))
+                df_dept.to_sql("department_resources", conn, if_exists="append", index=False)
+                results["department_resources"] = len(df_dept)
 
-        # Table 3: Staffing Roster
-        staff_csv = data_dir / "staffing_roster.csv"
-        if staff_csv.exists():
-            df_staff = pd.read_csv(staff_csv)
-            conn.execute(text("TRUNCATE TABLE staffing_roster RESTART IDENTITY CASCADE;"))
-            df_staff.to_sql("staffing_roster", conn, if_exists="append", index=False)
-            results["staffing_roster"] = len(df_staff)
+            # Table 2: Hospital Census Daily (365 days)
+            census_csv = data_dir / "hospital_census_daily.csv"
+            if census_csv.exists():
+                df_census = pd.read_csv(census_csv)
+                conn.execute(text("TRUNCATE TABLE hospital_census_daily RESTART IDENTITY CASCADE;"))
+                df_census.to_sql("hospital_census_daily", conn, if_exists="append", index=False)
+                results["hospital_census_daily"] = len(df_census)
 
-        # Table 4: Inventory Supplies
-        inv_csv = data_dir / "inventory_supplies.csv"
-        if inv_csv.exists():
-            df_inv = pd.read_csv(inv_csv)
-            conn.execute(text("TRUNCATE TABLE inventory_supplies RESTART IDENTITY CASCADE;"))
-            df_inv.to_sql("inventory_supplies", conn, if_exists="append", index=False)
-            results["inventory_supplies"] = len(df_inv)
+            # Table 3: Staffing Roster
+            staff_csv = data_dir / "staffing_roster.csv"
+            if staff_csv.exists():
+                df_staff = pd.read_csv(staff_csv)
+                conn.execute(text("TRUNCATE TABLE staffing_roster RESTART IDENTITY CASCADE;"))
+                df_staff.to_sql("staffing_roster", conn, if_exists="append", index=False)
+                results["staffing_roster"] = len(df_staff)
 
-        # Table 5: Demand Forecast Hourly
-        forecast_csv = data_dir / "demand_forecast.csv"
-        if forecast_csv.exists():
-            df_fc = pd.read_csv(forecast_csv)
-            df_fc.columns = [c.lower() for c in df_fc.columns]
-            conn.execute(text("TRUNCATE TABLE demand_forecast_hourly RESTART IDENTITY CASCADE;"))
-            df_fc.to_sql("demand_forecast_hourly", conn, if_exists="append", index=False)
-            results["demand_forecast_hourly"] = len(df_fc)
+            # Table 4: Inventory Supplies
+            inv_csv = data_dir / "inventory_supplies.csv"
+            if inv_csv.exists():
+                df_inv = pd.read_csv(inv_csv)
+                conn.execute(text("TRUNCATE TABLE inventory_supplies RESTART IDENTITY CASCADE;"))
+                df_inv.to_sql("inventory_supplies", conn, if_exists="append", index=False)
+                results["inventory_supplies"] = len(df_inv)
 
-        # Table 5b: Blood Bank Inventory Backup
-        blood_csv = data_dir / "blood_bank_inventory.csv"
-        if blood_csv.exists():
-            df_blood = pd.read_csv(blood_csv)
-            conn.execute(text("TRUNCATE TABLE blood_bank_inventory RESTART IDENTITY CASCADE;"))
-            df_blood.to_sql("blood_bank_inventory", conn, if_exists="append", index=False)
-            results["blood_bank_inventory"] = len(df_blood)
+            # Table 5: Demand Forecast Hourly
+            forecast_csv = data_dir / "demand_forecast.csv"
+            if forecast_csv.exists():
+                df_fc = pd.read_csv(forecast_csv)
+                df_fc.columns = [c.lower() for c in df_fc.columns]
+                conn.execute(text("TRUNCATE TABLE demand_forecast_hourly RESTART IDENTITY CASCADE;"))
+                df_fc.to_sql("demand_forecast_hourly", conn, if_exists="append", index=False)
+                results["demand_forecast_hourly"] = len(df_fc)
 
-        # Table 6: Seed Default Decision Log if empty
-        check_dec = conn.execute(text("SELECT COUNT(*) FROM decision_log;")).scalar()
-        if check_dec == 0:
-            initial_decisions = [
-                {"timestamp": "2025-04-27 13:58", "category": "Staff Allocation", "recommendation": "Deploy 4 float nurses to Emergency Room during 15:00-18:00 peak", "decision": "Accepted", "modified_details": "", "administrator": "Admin (AD)", "rationale": "ED forecasted peak at 15:00 with 92 arrivals exceeds safe nurse-patient ratio"},
-                {"timestamp": "2025-04-27 12:45", "category": "ICU Capacity", "recommendation": "Transfer 2 stable post-op ICU patients to Step-Down ward", "decision": "Modified", "modified_details": "Transfer 1 patient to Step-Down, monitor second patient until 16:00", "administrator": "Admin (AD)", "rationale": "Attending physician requested additional 2hr observation on patient #B4"},
-                {"timestamp": "2025-04-27 10:30", "category": "OR Rescheduling", "recommendation": "Postpone 2 elective orthopedic procedures to clear OR 3 for trauma standby", "decision": "Accepted", "modified_details": "", "administrator": "Admin (AD)", "rationale": "Preparedness for incoming multi-vehicle highway accident victims"}
-            ]
-            for dec in initial_decisions:
-                conn.execute(text("""
-                    INSERT INTO decision_log (timestamp, category, recommendation, decision, modified_details, administrator, rationale)
-                    VALUES (:timestamp, :category, :recommendation, :decision, :modified_details, :administrator, :rationale);
-                """), dec)
-            results["decision_log"] = len(initial_decisions)
-        else:
-            results["decision_log"] = check_dec
+            # Table 5b: Blood Bank Inventory Backup
+            blood_csv = data_dir / "blood_bank_inventory.csv"
+            if blood_csv.exists():
+                df_blood = pd.read_csv(blood_csv)
+                conn.execute(text("TRUNCATE TABLE blood_bank_inventory RESTART IDENTITY CASCADE;"))
+                df_blood.to_sql("blood_bank_inventory", conn, if_exists="append", index=False)
+                results["blood_bank_inventory"] = len(df_blood)
 
-        # Table 7: Seed Default Recent Activities if empty
-        check_act = conn.execute(text("SELECT COUNT(*) FROM recent_activity;")).scalar()
-        if check_act == 0:
-            initial_acts = [
-                {"time_str": "14:20", "title": "New forecast run completed", "details": "Emergency arrivals (next 24h)", "color": "#3B82F6"},
-                {"time_str": "13:55", "title": "Optimization run completed", "details": "8 allocations, 3 unmet demands", "color": "#10B981"},
-                {"time_str": "12:40", "title": "Staff shift change", "details": "Night shift → Day shift (6 staff)", "color": "#F59E0B"},
-                {"time_str": "11:30", "title": "Patient surge alert", "details": "ED arrivals 20% above forecast", "color": "#EF4444"},
-                {"time_str": "10:15", "title": "Model training completed", "details": "Random Forest v1.2.0", "color": "#06B6D4"}
-            ]
-            for act in initial_acts:
-                conn.execute(text("""
-                    INSERT INTO recent_activity (time_str, title, details, color)
-                    VALUES (:time_str, :title, :details, :color);
-                """), act)
-            results["recent_activity"] = len(initial_acts)
-        else:
-            results["recent_activity"] = check_act
+            # Table 6: Seed Default Decision Log if empty
+            check_dec = conn.execute(text("SELECT COUNT(*) FROM decision_log;")).scalar()
+            if check_dec == 0:
+                initial_decisions = [
+                    {"timestamp": "2025-04-27 13:58", "category": "Staff Allocation", "recommendation": "Deploy 4 float nurses to Emergency Room during 15:00-18:00 peak", "decision": "Accepted", "modified_details": "", "administrator": "Admin (AD)", "rationale": "ED forecasted peak at 15:00 with 92 arrivals exceeds safe nurse-patient ratio"},
+                    {"timestamp": "2025-04-27 12:45", "category": "ICU Capacity", "recommendation": "Transfer 2 stable post-op ICU patients to Step-Down ward", "decision": "Modified", "modified_details": "Transfer 1 patient to Step-Down, monitor second patient until 16:00", "administrator": "Admin (AD)", "rationale": "Attending physician requested additional 2hr observation on patient #B4"},
+                    {"timestamp": "2025-04-27 10:30", "category": "OR Rescheduling", "recommendation": "Postpone 2 elective orthopedic procedures to clear OR 3 for trauma standby", "decision": "Accepted", "modified_details": "", "administrator": "Admin (AD)", "rationale": "Preparedness for incoming multi-vehicle highway accident victims"}
+                ]
+                for dec in initial_decisions:
+                    conn.execute(text("""
+                        INSERT INTO decision_log (timestamp, category, recommendation, decision, modified_details, administrator, rationale)
+                        VALUES (:timestamp, :category, :recommendation, :decision, :modified_details, :administrator, :rationale);
+                    """), dec)
+                results["decision_log"] = len(initial_decisions)
+            else:
+                results["decision_log"] = check_dec
 
-        # Table 8: Seed System Alerts if empty
-        check_alt = conn.execute(text("SELECT COUNT(*) FROM system_alerts;")).scalar()
-        if check_alt == 0:
-            initial_alerts = [
-                {"title": "Emergency Department surge expected at 15:00 (+28% arrivals)", "category": "Surge", "severity": "High", "timestamp": "2025-04-27 14:15", "acknowledged": 0},
-                {"title": "ICU Bed Availability below 15% safety threshold", "category": "Active", "severity": "High", "timestamp": "2025-04-27 13:45", "acknowledged": 0},
-                {"title": "N95 Respirator consumable stockout alert", "category": "Shortage", "severity": "Medium", "timestamp": "2025-04-27 12:00", "acknowledged": 1}
-            ]
-            for alt in initial_alerts:
-                conn.execute(text("""
-                    INSERT INTO system_alerts (title, category, severity, timestamp, acknowledged)
-                    VALUES (:title, :category, :severity, :timestamp, :acknowledged);
-                """), alt)
-            results["system_alerts"] = len(initial_alerts)
-        else:
-            results["system_alerts"] = check_alt
+            # Table 7: Seed Default Recent Activities if empty
+            check_act = conn.execute(text("SELECT COUNT(*) FROM recent_activity;")).scalar()
+            if check_act == 0:
+                initial_acts = [
+                    {"time_str": "14:20", "title": "New forecast run completed", "details": "Emergency arrivals (next 24h)", "color": "#3B82F6"},
+                    {"time_str": "13:55", "title": "Optimization run completed", "details": "8 allocations, 3 unmet demands", "color": "#10B981"},
+                    {"time_str": "12:40", "title": "Staff shift change", "details": "Night shift → Day shift (6 staff)", "color": "#F59E0B"},
+                    {"time_str": "11:30", "title": "Patient surge alert", "details": "ED arrivals 20% above forecast", "color": "#EF4444"},
+                    {"time_str": "10:15", "title": "Model training completed", "details": "Random Forest v1.2.0", "color": "#06B6D4"}
+                ]
+                for act in initial_acts:
+                    conn.execute(text("""
+                        INSERT INTO recent_activity (time_str, title, details, color)
+                        VALUES (:time_str, :title, :details, :color);
+                    """), act)
+                results["recent_activity"] = len(initial_acts)
+            else:
+                results["recent_activity"] = check_act
 
-    return results
+            # Table 8: Seed System Alerts if empty
+            check_alt = conn.execute(text("SELECT COUNT(*) FROM system_alerts;")).scalar()
+            if check_alt == 0:
+                initial_alerts = [
+                    {"title": "Emergency Department surge expected at 15:00 (+28% arrivals)", "category": "Surge", "severity": "High", "timestamp": "2025-04-27 14:15", "acknowledged": 0},
+                    {"title": "ICU Bed Availability below 15% safety threshold", "category": "Active", "severity": "High", "timestamp": "2025-04-27 13:45", "acknowledged": 0},
+                    {"title": "N95 Respirator consumable stockout alert", "category": "Shortage", "severity": "Medium", "timestamp": "2025-04-27 12:00", "acknowledged": 1}
+                ]
+                for alt in initial_alerts:
+                    conn.execute(text("""
+                        INSERT INTO system_alerts (title, category, severity, timestamp, acknowledged)
+                        VALUES (:title, :category, :severity, :timestamp, :acknowledged);
+                    """), alt)
+                results["system_alerts"] = len(initial_alerts)
+            else:
+                results["system_alerts"] = check_alt
+
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="db.sync_csvs_to_postgres",
+            target_type="database",
+            status="SUCCESS",
+            details=f"Synchronized {len(results)} PostgreSQL operational tables ({sum(results.values())} rows)",
+        )
+        return results
+    except Exception as exc:
+        log_audit_event(
+            actor_username=verified["username"],
+            actor_role=verified["role"],
+            action="db.sync_csvs_to_postgres",
+            target_type="database",
+            status="FAILED",
+            details=f"PostgreSQL CSV sync failed ({_sanitize_pg_error(exc)})",
+        )
+        raise RuntimeError(f"PostgreSQL CSV synchronization failed ({type(exc).__name__}).") from exc
 
 ALLOWED_TABLES = {
     "department_resources",
@@ -293,14 +334,14 @@ ALLOWED_TABLES = {
     "recent_activity",
     "scenarios",
     "blood_bank_inventory",
-    "users",
-    "login_attempts",
-    "active_sessions",
-    "patient_admissions",
-    "audit_logs",
     "hospital_data_sync",
     "sync_outbox",
 }
+
+_RESTRICTED_SQL_TABLES = re.compile(
+    r"\b(users|login_attempts|active_sessions|patient_admissions|audit_logs|rate_limit_events)\b",
+    re.IGNORECASE,
+)
 
 _PROHIBITED_SQL_KEYWORDS = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|"
@@ -397,11 +438,11 @@ def get_table_summary():
                     "columns": columns,
                     "primary_key": pk[0] if pk else None
                 }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Skipping invalid table %s during SQLite summary: %s", tbl, exc)
         conn.close()
     except Exception as sq_e:
-        print(f"[SQLite] Error inspecting tables: {sq_e}")
+        logger.warning("[SQLite] Error inspecting tables: %s", sq_e)
     return summary
 
 def fetch_table_df(table_name: str, limit: int = 1000):
@@ -416,22 +457,27 @@ def fetch_table_df(table_name: str, limit: int = 1000):
                 df = pd.read_sql(query, conn, params={"limit": safe_limit})
                 return df
         except Exception as e:
-            print(f"[PostgreSQL] Error fetching table {safe_tbl}: {e}")
+            logger.warning("[PostgreSQL] Error fetching table %s: %s", safe_tbl, e)
 
     # Fallback to local SQLite embedded database
     from db.database import get_sqlite_connection
     try:
         conn = get_sqlite_connection()
-        df = pd.read_sql_query(f'SELECT * FROM "{safe_tbl}" LIMIT {safe_limit};', conn)
+        df = pd.read_sql_query(f'SELECT * FROM "{safe_tbl}" LIMIT ?;', conn, params=(safe_limit,))
         conn.close()
         return df
     except Exception as sq_e:
-        print(f"[SQLite] Error fetching table {safe_tbl}: {sq_e}")
+        logger.warning("[SQLite] Error fetching table %s: %s", safe_tbl, sq_e)
         return pd.DataFrame()
 
 def run_custom_query(sql_str: str):
     """Executes a custom read-only SELECT/WITH query safely."""
     cleaned = validate_read_only_sql(sql_str)
+    restricted = _RESTRICTED_SQL_TABLES.search(_strip_sql_literals(cleaned))
+    if restricted:
+        raise ValueError(
+            f"Access to restricted table '{restricted.group(1)}' is not permitted via custom SQL."
+        )
     engine = get_engine()
 
     if engine is not None:
@@ -462,8 +508,19 @@ def run_custom_query(sql_str: str):
     finally:
         conn.close()
 
-def log_decision_pg(category, recommendation, decision, modified_details="", administrator="Admin (AD)", rationale=""):
+def log_decision_pg(
+    category,
+    recommendation,
+    decision,
+    modified_details="",
+    administrator="Admin (AD)",
+    rationale="",
+    actor_user=None,
+):
     """Insert decision log directly into PostgreSQL."""
+    from services.auth_service import require_permission
+
+    require_permission("decisions.manage", actor_user)
     engine = get_engine()
     if engine is None:
         return False
@@ -487,8 +544,18 @@ def log_decision_pg(category, recommendation, decision, modified_details="", adm
         print(f"[PostgreSQL] Failed to insert decision log: {e}")
         return False
 
-def save_scenario_pg(name: str, surge_pct: float, icu_reduction: int, staff_loss: float, results_json: str = ""):
+def save_scenario_pg(
+    name: str,
+    surge_pct: float,
+    icu_reduction: int,
+    staff_loss: float,
+    results_json: str = "",
+    actor_user=None,
+):
     """Insert What-if scenario stress run directly into PostgreSQL."""
+    from services.auth_service import require_permission
+
+    require_permission("simulator.view", actor_user)
     engine = get_engine()
     if engine is None:
         return False
@@ -511,8 +578,11 @@ def save_scenario_pg(name: str, surge_pct: float, icu_reduction: int, staff_loss
         print(f"[PostgreSQL] Failed to save scenario: {e}")
         return False
 
-def get_scenarios_pg(limit: int = 50):
+def get_scenarios_pg(limit: int = 50, actor_user=None):
     """Retrieve saved scenarios from PostgreSQL."""
+    from services.auth_service import require_permission
+
+    require_permission("simulator.view", actor_user)
     df = fetch_table_df("scenarios", limit=limit)
     if not df.empty and "id" in df.columns:
         df = df.sort_values(by="id", ascending=False)

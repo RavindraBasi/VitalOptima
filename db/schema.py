@@ -2,11 +2,12 @@
 VitalOptima Relational Schema & ORM Mapping for PostgreSQL
 Maps all hospital operational datasets, telemetry, and audit logs to strongly-typed PostgreSQL tables.
 """
-from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, Float, Text, DateTime, Date, Boolean
 )
 from sqlalchemy.orm import declarative_base
+
+from config import utc_now_naive
 
 Base = declarative_base()
 
@@ -24,7 +25,7 @@ class DepartmentResource(Base):
     available_capacity = Column(Integer, nullable=False, default=0)
     staffed_capacity = Column(Integer, nullable=False, default=0)
     forecast_demand = Column(Integer, nullable=False, default=0)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     def __repr__(self):
         return f"<DepartmentResource(resource_id='{self.resource_id}', dept='{self.department}')>"
@@ -237,7 +238,7 @@ class User(Base):
     full_name = Column(String(150), nullable=False)
     department = Column(String(100), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     last_login = Column(DateTime, nullable=True)
     must_change_password = Column(Boolean, default=False, nullable=False)
 
@@ -276,6 +277,19 @@ class ActiveSession(Base):
         return f"<ActiveSession(session_id='{self.session_id[:8]}...', user='{self.username}', revoked={self.is_revoked})>"
 
 
+class RateLimitEvent(Base):
+    """Persistent sliding-window rate-limiting records for admissions and user management."""
+    __tablename__ = "rate_limit_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    bucket_key = Column(String(150), nullable=False, index=True)
+    action_name = Column(String(100), nullable=False, index=True)
+    event_time = Column(Float, nullable=False, index=True)
+
+    def __repr__(self):
+        return f"<RateLimitEvent(action='{self.action_name}', bucket='{self.bucket_key}')>"
+
+
 class PatientAdmission(Base):
     """Database-backed hospital patient admission records, bed allocations, and discharge lifecycles."""
     __tablename__ = "patient_admissions"
@@ -290,7 +304,7 @@ class PatientAdmission(Base):
     admission_type = Column(String(50), nullable=False)  # "Emergency", "Elective", "Urgent", "Transfer"
     status = Column(String(50), nullable=False, default="Admitted", index=True)  # "Admitted", "Discharged", "Transferred"
     bed_number = Column(String(50), nullable=True, index=True)
-    admitted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    admitted_at = Column(DateTime, default=utc_now_naive, nullable=False)
     discharged_at = Column(DateTime, nullable=True)
     admitted_by = Column(String(100), nullable=False)
     discharged_by = Column(String(100), nullable=True)
@@ -299,7 +313,7 @@ class PatientAdmission(Base):
     fhir_encounter_id = Column(String(100), nullable=True, index=True)
     fhir_sync_status = Column(String(20), nullable=False, default="PENDING")
     fhir_last_synced_at = Column(String(50), nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     def __repr__(self):
         return f"<PatientAdmission(id='{self.admission_id}', patient='{self.patient_name}', bed='{self.bed_number}', status='{self.status}')>"
@@ -310,7 +324,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    timestamp = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
+    timestamp = Column(DateTime, default=utc_now_naive, index=True, nullable=False)
     actor_username = Column(String(100), nullable=False, index=True)
     actor_role = Column(String(50), nullable=False)
     action = Column(String(100), nullable=False, index=True)  # e.g., "admissions.create", "admissions.discharge"
@@ -332,7 +346,7 @@ class HospitalDataSync(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     entity_type = Column(String(50), unique=True, nullable=False, index=True)  # "admissions", "resources"
     version = Column(Integer, default=1, nullable=False)
-    last_updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_updated_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_by = Column(String(100), nullable=True)
 
     def __repr__(self):
@@ -353,7 +367,7 @@ class SyncOutbox(Base):
     payload_json = Column(Text, nullable=False)
     status = Column(String(20), nullable=False, default="PENDING", index=True)
     retry_count = Column(Integer, nullable=False, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     synced_at = Column(DateTime, nullable=True)
     error_message = Column(Text, nullable=True)
 

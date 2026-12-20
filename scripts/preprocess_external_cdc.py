@@ -314,7 +314,7 @@ def run_preprocessing(
     clean_df, audit = preprocess_cdc_dataframe(raw_df)
 
     output_csv.parent.mkdir(parents=True, exist_ok=True)
-    clean_df.to_csv(output_csv, index=False)
+    clean_df.to_csv(output_csv, index=False, lineterminator="\n")
     output_sha256 = compute_sha256(output_csv)
 
     manifest = {

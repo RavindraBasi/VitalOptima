@@ -156,7 +156,7 @@ class GeminiProvider(BaseAIProvider):
         from src.grok_client import answer_agent_question
         return answer_agent_question(
             question=question,
-            chat_history=chat_history,
+            conversation_history=chat_history,
             api_key=self.override_key,
             model_name=self.model_name
         )

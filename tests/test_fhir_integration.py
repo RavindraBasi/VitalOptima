@@ -193,7 +193,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.assertEqual(fetched["id"], pat["id"])
 
     def test_02_incoming_admission_outgoing_discharge_and_loop_prevention(self):
-        avail_beds = get_available_beds_for_department("Medicine")
+        avail_beds = get_available_beds_for_department("Medicine", actor_user=self.officer)
         self.assertTrue(len(avail_beds) > 0)
         target_bed = avail_beds[0]
 
@@ -236,7 +236,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.assertEqual(res2["unchanged"], 1)
 
         # Live Bed Board shows bed occupied with data_source = FHIR
-        board_bed = next(b for b in get_bed_board_data() if b["bed_number"] == target_bed)
+        board_bed = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == target_bed)
         self.assertEqual(board_bed["status"], "Occupied")
         self.assertEqual(board_bed["data_source"], "FHIR")
         self.assertEqual(board_bed["fhir_encounter_id"], enc["id"])
@@ -251,7 +251,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.assertIn("end", enc_after["period"])
 
     def test_03_incoming_completed_discharge_updates_local_admission(self):
-        avail_beds = get_available_beds_for_department("Surgery")
+        avail_beds = get_available_beds_for_department("Surgery", actor_user=self.officer)
         target_bed = avail_beds[0]
         pat = self.client.create_resource("Patient", {
             "resourceType": "Patient",
@@ -284,7 +284,7 @@ class TestFhirIntegration(unittest.TestCase):
 
         dis_sync = sync_incoming_encounters(client=self.client, actor_user=self.officer)
         self.assertEqual(dis_sync["discharged"], 1)
-        active_ids = {a["admission_id"] for a in get_active_admissions()}
+        active_ids = {a["admission_id"] for a in get_active_admissions(actor_user=self.officer)}
         self.assertNotIn(adm_id, active_ids)
         # Incoming discharge must NOT create an outbound loop event
         self.assertEqual(len(get_fhir_sync_queue()), 0)
@@ -316,7 +316,7 @@ class TestFhirIntegration(unittest.TestCase):
             })
 
         # 2. Outpatient AMB encounter must be rejected
-        avail_med = get_available_beds_for_department("Medicine")[0]
+        avail_med = get_available_beds_for_department("Medicine", actor_user=self.officer)[0]
         loc_ok = self.client.create_resource("Location", {
             "resourceType": "Location",
             "status": "active",
@@ -345,7 +345,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.assertFalse(down_status["connected"])
 
         # Local admission MUST succeed even when HAPI FHIR is down
-        avail_med = get_available_beds_for_department("Medicine")[0]
+        avail_med = get_available_beds_for_department("Medicine", actor_user=self.officer)[0]
         adm = create_patient_admission(
             patient_id="PAT-LOCAL-999",
             patient_name="Suresh Nair",
@@ -386,7 +386,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.assertIsNotNone(q_after["fhir_resource_id"])
 
         # Verify Bed Board shows LOCAL + SYNCED
-        board_bed = next(b for b in get_bed_board_data() if b["bed_number"] == avail_med)
+        board_bed = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == avail_med)
         self.assertEqual(board_bed["data_source"], "LOCAL")
         self.assertEqual(board_bed["fhir_sync_status"], "SYNCED")
 

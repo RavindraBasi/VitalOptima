@@ -89,5 +89,5 @@
     "real_time_reporting_delay_disclosure": "Historical lagged auxiliary values (lag_1_icu_beds_used, lag_1_beds_total, lag_1_covid_admissions, lag_1_reporting_participation_pct) reflect retrospective CDC/HHS daily snapshots and may not have been finalized in real time due to hospital reporting delays and subsequent back-revision. Use target-lag-only features for strict real-time deployment baselines."
   },
   "output_file": "data/external_ca_hospital_occupancy_daily.csv",
-  "output_file_sha256": "8A90DED29CD7ACB82A6D9B88138246F58D175DA617665A3D9328B41029FF7D44"
+  "output_file_sha256": "BD195000F58453070631F1042C1EB50E11EC4247B44E2EFFC50137C226D33A85"
 }

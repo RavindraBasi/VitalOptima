@@ -660,7 +660,8 @@ def answer_agent_question(
         "1. You have access to safe, read-only analytical tools for hospital census, forecasts, staffing, inventory, and what-if simulation.\n"
         "2. Call appropriate tools to retrieve real facts before answering.\n"
         "3. Ground all answers strictly on data returned by tools. Never hallucinate patient volumes or shortages.\n"
-        "4. If asked what-if questions, ALWAYS call the 'run_demand_what_if' tool with relevant parameters first.\n"
+        "4. If asked what-if questions, ALWAYS call the 'run_demand_what_if' tool with relevant parameters first. "
+        "When the user mentions a specific department (e.g. 'Medical ICU', 'Surgical ICU', 'ICU', 'Medicine', 'Surgery', 'Orthopedics', 'Pediatrics', 'Obstetrics', 'Emergency', 'ED Adult'), you MUST pass the 'department' parameter so simulation uses that department's actual beds rather than total hospital beds.\n"
         "5. Clearly distinguish facts, predictions, and scenario simulations in your response.\n"
         "6. Provide structured, executive-grade responses with bullet points and clear operational recommendations.\n"
         f"7. LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n"
@@ -735,6 +736,32 @@ def answer_agent_question(
         return fallback_ans, tools_used
 
 
+def _extract_what_if_department(q: str) -> Optional[str]:
+    """Extract specific VitalOptima department from a what-if query, ordered most-specific first."""
+    low = f" {q.lower()} "
+    dept_patterns = [
+        (("medical icu", "micu"), "Medical ICU"),
+        (("surgical icu", "sicu"), "Surgical ICU"),
+        (("icu", "intensive care", "critical care"), "ICU"),
+        (("ed adult", "adult ed", "adult emergency"), "ED Adult"),
+        (("ed pediatric", "pediatric ed", "pediatric emergency"), "ED Pediatric"),
+        (("ed resuscitation", "resuscitation"), "ED Resuscitation"),
+        (("emergency theatre", "emergency theater"), "Emergency Theatre"),
+        (("main theatre", "main theater"), "Main Theatre"),
+        (("day surgery",), "Day Surgery"),
+        (("emergency", " er ", " ed "), "Emergency"),
+        (("orthopedic", "ortho"), "Orthopedics"),
+        (("pediatric", "paediatric"), "Pediatrics"),
+        (("obstetric", "maternity", "obgyn"), "Obstetrics"),
+        (("surgery", "surgical"), "Surgery"),
+        (("general medicine", "medicine", "general ward"), "Medicine"),
+    ]
+    for keywords, canonical in dept_patterns:
+        if any(kw in low for kw in keywords):
+            return canonical
+    return None
+
+
 def _deterministic_qa_handler(question: str, language: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """Deterministic natural language answer generator based on intent matching and real data."""
     lang_code = _resolve_language_code(language)
@@ -743,63 +770,79 @@ def _deterministic_qa_handler(question: str, language: Optional[str] = None) -> 
 
     # Scenario: What-if / surge simulation
     if any(k in q for k in [
-        "what if", "surge", "increase", "spike", "lost", "capacity drop", "simulate", "double",
+        "what if", "surge", "increase", "decrease", "drop", "reduce", "spike", "lost", "capacity drop", "simulate", "double",
         "పెరుగుదల", "పెరిగితే", "సిమ్యులేట్", "वृद्धि", "बढ़", "सिमुलेट",
     ]):
+        dept = _extract_what_if_department(q)
+        is_decrease = any(w in q for w in ("decrease", "drop", "reduce", "lower", "less", "decline")) and "capacity drop" not in q
         m_pct = re.search(r'(\d+(?:\.\d+)?)\s*(?:%|percent(?:age)?|pct)', q)
         if m_pct:
-            surge_pct = max(0.0, min(150.0, float(m_pct.group(1))))
+            raw_pct = max(0.0, min(150.0, float(m_pct.group(1))))
+            multiplier = round(max(0.3, 1.0 - (raw_pct / 100.0)), 4) if is_decrease else round(1.0 + (raw_pct / 100.0), 4)
         elif "double" in q:
-            surge_pct = 100.0
+            multiplier = 2.0
         else:
-            surge_pct = 20.0
-        multiplier = round(1.0 + (surge_pct / 100.0), 4)
+            multiplier = 0.8 if is_decrease else 1.2
 
         m_days = re.search(r'(\d+)\s*days?', q)
         days = max(1, min(7, int(m_days.group(1)))) if m_days else 3
 
-        m_icu = re.search(r'(\d+)\s*(?:icu\s*)?beds?', q)
-        if m_icu and "icu" in q:
-            icu_lost = max(0, min(26, int(m_icu.group(1))))
-        elif "icu" in q and ("lost" in q or "drop" in q or "close" in q):
+        m_beds = re.search(r'(\d+)\s*(?:icu\s*)?beds?', q)
+        if m_beds and ("lost" in q or "offline" in q or "close" in q or "unavailable" in q or "drop" in q or "reduce" in q):
+            icu_lost = max(0, min(25, int(m_beds.group(1))))
+        elif "icu" in q and ("lost" in q or "drop" in q or "close" in q or "offline" in q):
             icu_lost = 2
         else:
             icu_lost = 0
 
-        sim = execute_tool("run_demand_what_if", {
+        tool_args: Dict[str, Any] = {
             "surge_multiplier": multiplier,
             "surge_days": days,
-            "icu_beds_lost": icu_lost
-        })
-        tools_used.append({"tool": "run_demand_what_if", "args": {"surge_multiplier": multiplier, "surge_days": days, "icu_beds_lost": icu_lost}})
+            "icu_beds_lost": icu_lost,
+        }
+        if dept:
+            tool_args["department"] = dept
 
+        sim = execute_tool("run_demand_what_if", tool_args)
+        tools_used.append({"tool": "run_demand_what_if", "args": tool_args})
+
+        scope_label = sim["parameters"].get("department") or "All Hospital Wards"
         pct_display = int(round((multiplier - 1.0) * 100.0))
+        pct_sign = f"+{pct_display}%" if pct_display >= 0 else f"{pct_display}%"
+        overflow_deficit = float(sim.get("overflow_bed_deficit", 0.0) or 0.0)
+
         if lang_code == "te":
+            deficit_line = f"- **అదనపు బెడ్ లోటు (Overflow):** **{overflow_deficit} పడకలు**\n" if overflow_deficit > 0 else ""
             ans = (
-                f"### డిటర్మినిస్టిక్ సిమ్యులేషన్ ఫలితాలు: డిమాండ్ పెరుగుదల (+{pct_display}% — {days} రోజులు)\n\n"
-                f"- **అందుబాటులో ఉన్న మొత్తం పడకలు:** {sim['parameters']['effective_total_beds']}\n"
+                f"### డిటర్మినిస్టిక్ సిమ్యులేషన్ ఫలితాలు ({scope_label}): డిమాండ్ మార్పు ({pct_sign} — {days} రోజులు)\n\n"
+                f"- **అందుబాటులో ఉన్న {scope_label} పడకలు:** {sim['parameters']['effective_total_beds']}\n"
                 f"- **గరిష్ట అంచనా సెన్సస్:** **{sim['peak_simulated_occupancy']} రోగులు** ({sim['peak_simulated_occupancy_pct']}% సామర్థ్యం)\n"
+                f"{deficit_line}"
                 f"- **90% ప్రమాద పరిమితికి మించిన రోజులు:** **{sim['days_above_risk_threshold']} రోజు(లు)**\n"
                 f"- **సామర్థ్య స్థితి:** {'⚠️ తీవ్రమైన సామర్థ్య ఉల్లంఘన' if sim['breach_occurred'] else '✅ సురక్షిత పరిమితులలో ఉంది'}\n"
             )
         elif lang_code == "hi":
+            deficit_line = f"- **अतिरिक्त बेड कमी (Overflow):** **{overflow_deficit} बेड**\n" if overflow_deficit > 0 else ""
             ans = (
-                f"### निर्धारक सिमुलेशन परिणाम: मांग वृद्धि (+{pct_display}% — {days} दिन)\n\n"
-                f"- **प्रभावी कुल बेड:** {sim['parameters']['effective_total_beds']}\n"
+                f"### निर्धारक सिमुलेशन परिणाम ({scope_label}): मांग परिवर्तन ({pct_sign} — {days} दिन)\n\n"
+                f"- **प्रभावी {scope_label} बेड:** {sim['parameters']['effective_total_beds']}\n"
                 f"- **अधिकतम अनुमानित बेड जनगणना:** **{sim['peak_simulated_occupancy']} मरीज** ({sim['peak_simulated_occupancy_pct']}% क्षमता)\n"
+                f"{deficit_line}"
                 f"- **90% जोखिम सीमा से ऊपर दिन:** **{sim['days_above_risk_threshold']} दिन**\n"
                 f"- **क्षमता स्थिति:** {'⚠️ गंभीर क्षमता उल्लंघन' if sim['breach_occurred'] else '✅ सुरक्षित परिचालन सीमा के भीतर'}\n"
             )
         else:
+            deficit_line = f"- **Overflow Bed Deficit:** **{overflow_deficit} bed(s)** above capacity\n" if overflow_deficit > 0 else ""
             ans = (
-                f"### Deterministic Simulation Results: Demand Surge (+{pct_display}% for {days} days)\n\n"
-                f"- **Effective Total Beds:** {sim['parameters']['effective_total_beds']}\n"
-                f"- **Peak Simulated Bed Census:** **{sim['peak_simulated_occupancy']} patients** ({sim['peak_simulated_occupancy_pct']}% capacity)\n"
+                f"### Deterministic Simulation Results: {scope_label} ({pct_sign} for {days} days)\n\n"
+                f"- **Effective {scope_label} Beds:** {sim['parameters']['effective_total_beds']}\n"
+                f"- **Peak Simulated Census:** **{sim['peak_simulated_occupancy']} patients** ({sim['peak_simulated_occupancy_pct']}% capacity)\n"
+                f"{deficit_line}"
                 f"- **Days Above 90% Risk Barrier:** **{sim['days_above_risk_threshold']} day(s)**\n"
                 f"- **Capacity Breach Status:** {'⚠️ CRITICAL CAPACITY BREACH' if sim['breach_occurred'] else '✅ Within Safe Operating Limits'}\n\n"
                 f"**Operational Interpretation:**\n"
-                f"Under this {pct_display}% emergency arrival surge over {days} days, hospital occupancy peaks at {sim['peak_simulated_occupancy_pct']}%. "
-                f"If occupancy approaches 90%, the hospital must enact early discharge protocols and activate overflow units. "
+                f"Under this {pct_sign} demand shift in **{scope_label}** over {days} days, occupancy peaks at {sim['peak_simulated_occupancy_pct']}%. "
+                f"If occupancy approaches 90%, enact early step-down/discharge protocols and activate overflow units. "
                 f"*(Note: Simulated scenario calculated by deterministic simulation engine; not a baseline forecast).*"
             )
         return ans, tools_used

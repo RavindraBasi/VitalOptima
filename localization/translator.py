@@ -5,10 +5,12 @@ and translation completeness verification.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
 from localization.translations import LANGUAGE_LABELS, SUPPORTED_LANGUAGES, TRANSLATIONS
 
+logger = logging.getLogger(__name__)
 DEFAULT_LANGUAGE = "en"
 
 
@@ -16,7 +18,7 @@ def _get_st():
     try:
         import streamlit as st
         return st
-    except Exception:
+    except ImportError:
         return None
 
 
@@ -36,11 +38,11 @@ def get_current_language() -> str:
                     if saved in SUPPORTED_LANGUAGES:
                         st.session_state["language"] = saved
                         return saved
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not load persisted UI language preference: %s", exc)
             st.session_state["language"] = DEFAULT_LANGUAGE
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Session language lookup fallback: %s", exc)
     return DEFAULT_LANGUAGE
 
 
@@ -52,14 +54,14 @@ def set_current_language(lang_code: str, persist: bool = True) -> str:
         try:
             st.session_state["language"] = code
             st.session_state["_lang_loaded_from_db"] = True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Session language update fallback: %s", exc)
     if persist:
         try:
             from db.database import set_user_preference
             set_user_preference("ui_language", code)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed persisting UI language preference '%s': %s", code, exc)
     return code
 
 

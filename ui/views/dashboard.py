@@ -8,26 +8,25 @@ import streamlit as st
 
 from config import (
     HOSPITAL_NAME, ADMIN_INITIALS, ADMIN_USER,
-    ASSETS_DIR, get_system_timestamp, get_greeting,
+    get_system_timestamp, get_greeting,
     GENERAL_BEDS_TOTAL, GENERAL_BEDS_OCCUPIED,
     GENERAL_BEDS_AVAILABLE, GENERAL_BEDS_RATE,
     ICU_BEDS_TOTAL, ICU_BEDS_OCCUPIED,
     ICU_BEDS_AVAILABLE, ICU_BEDS_RATE,
-    STAFF_TOTAL, STAFF_AVAILABLE,
-    STAFF_RATE,
     OR_TOTAL, OR_OPERATIONAL, OR_AVAILABLE_SLOTS, OR_RATE
 )
+from services.resource_service import get_live_staffing_metrics
 
 from ui.components import (
     render_top_nav, render_welcome_header, render_kpi_card_compact,
     create_predicted_vs_actual_chart, render_before_after_cards, create_optimization_impact_chart,
-    render_recent_forecasts_table, render_footer
+    render_recent_forecasts_table, render_footer, enforce_view_permission, format_safe_ui_error
 )
 
 from datetime import timedelta
 from config import get_ist_now
 from db.database import log_decision
-from services.auth_service import get_current_user, require_permission
+from services.auth_service import get_current_user
 from services.admission_service import get_live_bed_metrics
 from ui.bed_board import render_bed_board
 from ui.surge_book import render_surge_book
@@ -56,15 +55,15 @@ def show_all_alerts_dialog():
         sev_bg = "#FEE2E2" if a["severity"] == "High" else ("#FEF3C7" if a["severity"] == "Medium" else "#EFF6FF")
 
         st.html(f"""
-        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center;">
-            <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
-                <span style="font-size: 1rem;">{a['icon']}</span>
-                <div>
+        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.45rem;">
+            <div style="display: flex; gap: 0.6rem; align-items: flex-start; flex: 1 1 190px; min-width: 0;">
+                <span style="font-size: 1rem; flex-shrink: 0;">{a['icon']}</span>
+                <div style="min-width: 0; overflow-wrap: anywhere;">
                     <div style="font-size: 0.84rem; font-weight: 700; color: #0F172A;">{a['title']}</div>
                     <div style="font-size: 0.74rem; color: #64748B;">{a['desc']}</div>
                 </div>
             </div>
-            <div style="text-align: right; min-width: 90px;">
+            <div style="text-align: right; flex-shrink: 0;">
                 <span style="font-size: 0.7rem; font-weight: 700; background: {sev_bg}; color: {sev_color}; padding: 2px 7px; border-radius: 4px;">{a['severity']}</span>
                 <div style="font-size: 0.7rem; color: #94A3B8; margin-top: 2px;">{a['time']}</div>
             </div>
@@ -153,11 +152,14 @@ def render_interactive_active_alerts():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
 
         with hdr2:
             if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
-                show_all_alerts_dialog()
+                from services.auth_service import get_current_user
+                from ui.alert_center import show_alert_center_dialog
+                u = get_current_user()
+                show_alert_center_dialog(user_role=u.get("role") if u else "ADMIN")
 
         st.html(f"""
         <div style="display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.15rem;">
@@ -211,7 +213,7 @@ def render_interactive_ai_recommendation():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
 
         with hdr2:
             if st.button("Details →", key="btn_view_rec_details_link", type="tertiary"):
@@ -253,62 +255,78 @@ def render_interactive_ai_recommendation():
             if st.button("Acknowledge", key="btn_rec_act_ack"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Acknowledged",
-                    administrator=actor_label,
-                    rationale="Reviewed emergency arrival forecast (+20%) and acknowledged reallocation mandate."
-                )
-                st.session_state["rec_decision_status"] = f"Acknowledged ({get_ist_now().strftime('%H:%M')})"
-                st.toast("✅ Recommendation acknowledged and logged to audit trail.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Acknowledged",
+                        administrator=actor_label,
+                        rationale="Reviewed emergency arrival forecast (+20%) and acknowledged reallocation mandate.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Acknowledged ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("✅ Recommendation acknowledged and logged to audit trail.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b2:
             if st.button("Assign", key="btn_rec_act_assign"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Assigned",
-                    modified_details="Assigned 4 Surgery nurses to ED triage coverage",
-                    administrator=actor_label,
-                    rationale="Shift roster modified to dispatch float nurses to ED."
-                )
-                st.session_state["rec_decision_status"] = f"Assigned ({get_ist_now().strftime('%H:%M')})"
-                st.toast("📋 4 Surgery nurses assigned to ED charge nurse.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Assigned",
+                        modified_details="Assigned 4 Surgery nurses to ED triage coverage",
+                        administrator=actor_label,
+                        rationale="Shift roster modified to dispatch float nurses to ED.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Assigned ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("📋 4 Surgery nurses assigned to ED charge nurse.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b3:
             if st.button("Approve", key="btn_rec_act_approve"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Approved",
-                    administrator=actor_label,
-                    rationale="Approved nurse reallocation to absorb forecasted +20% arrival influx."
-                )
-                st.session_state["rec_decision_status"] = f"Approved ({get_ist_now().strftime('%H:%M')})"
-                st.toast("🚀 Recommendation Approved! Roster committed.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Approved",
+                        administrator=actor_label,
+                        rationale="Approved nurse reallocation to absorb forecasted +20% arrival influx.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Approved ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("🚀 Recommendation Approved! Roster committed.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
         with b4:
             if st.button("Resolve", key="btn_rec_act_resolve"):
                 u = get_current_user()
                 actor_label = f"{u.get('full_name', ADMIN_USER)} ({u.get('username', ADMIN_INITIALS)})" if u else f"{ADMIN_USER} ({ADMIN_INITIALS})"
-                log_decision(
-                    category="Staffing Optimization",
-                    recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
-                    decision="Resolved",
-                    administrator=actor_label,
-                    rationale="Action completed. Shift coverage satisfied."
-                )
-                st.session_state["rec_decision_status"] = f"Resolved ({get_ist_now().strftime('%H:%M')})"
-                st.toast("✅ Action Resolved. Staffing constraint cleared.")
-                st.rerun()
+                try:
+                    log_decision(
+                        category="Staffing Optimization",
+                        recommendation="Reallocate 4 nurses from Surgery to ED (next 6 hours)",
+                        decision="Resolved",
+                        administrator=actor_label,
+                        rationale="Action completed. Shift coverage satisfied.",
+                        actor_user=u,
+                    )
+                    st.session_state["rec_decision_status"] = f"Resolved ({get_ist_now().strftime('%H:%M')})"
+                    st.toast("✅ Action Resolved. Staffing constraint cleared.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(format_safe_ui_error(exc))
 
 
 def render_interactive_whatif_simulator_card():
@@ -316,7 +334,7 @@ def render_interactive_whatif_simulator_card():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
 
         with hdr2:
             if st.button("Simulate →", key="btn_run_sim_trigger_link", type="tertiary"):
@@ -398,11 +416,12 @@ def render_live_dashboard_kpis():
         ))
 
     with k3:
+        staff_live = get_live_staffing_metrics()
         st.html(render_kpi_card_compact(
             "👥", t("staff_available"),
-            STAFF_AVAILABLE, STAFF_TOTAL, t("available"),
-            STAFF_RATE, "#10B981",
-            STAFF_TOTAL - STAFF_AVAILABLE, t("off_day"), "#3B82F6"
+            staff_live["available"], staff_live["total"], t("available"),
+            staff_live["rate"], "#10B981",
+            staff_live["off_duty"], t("off_day"), "#3B82F6"
         ))
 
     with k4:
@@ -464,22 +483,13 @@ def render_ai_helper_tip():
 
 
 def show_dashboard():
-    # Enforce authorization
-    user = get_current_user()
+    # Enforce authorization (never fall back to unauthenticated default identity)
+    user = enforce_view_permission("analytics.view")
+    if not user:
+        return
 
-    if user:
-        try:
-            require_permission("analytics.view", user)
-        except PermissionError as e:
-            st.error(f"⛔ {str(e)}")
-            return
-
-        user_name = user.get("full_name", ADMIN_USER)
-        user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
-
-    else:
-        user_name = ADMIN_USER
-        user_initials = ADMIN_INITIALS
+    user_name = user.get("full_name", ADMIN_USER)
+    user_initials = user.get("username", ADMIN_INITIALS)[:2].upper()
 
     # 1. Top Navigation Bar
     render_top_nav(
@@ -493,10 +503,13 @@ def show_dashboard():
     greeting_title, greeting_subtitle = get_greeting(user_name)
 
     render_welcome_header(
-        ASSETS_DIR / "hospital_building.jpg",
+        None,
         title=greeting_title,
         subtitle=greeting_subtitle
     )
+
+    from ui.alert_center import render_critical_alert_banner
+    render_critical_alert_banner(user_role=user.get("role") if user else "ADMIN")
 
     # 3. Live KPI Cards
     render_live_dashboard_kpis()
@@ -567,11 +580,11 @@ def show_dashboard():
                 show_expand=True
             )
 
+    # RIGHT COLUMN:
+    # AI Recommendation -> What-if Simulator -> Quick Actions
     with col_main_right:
-        # Card 1: Active Alerts
-        render_interactive_active_alerts()
 
-        # Card 2: AI Recommendation
+        # Card 1: AI Recommendation
         render_interactive_ai_recommendation()
 
         # Card 3: What-if Simulator

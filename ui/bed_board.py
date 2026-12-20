@@ -6,7 +6,10 @@ from services.bed_board_service import (
     get_bed_board_data,
     get_bed_board_last_updated
 )
-from services.admission_service import get_six_hour_discharge_predictions
+from services.admission_service import (
+    get_six_hour_discharge_predictions,
+)
+from services.auth_service import get_current_user
 
 
 # ============================================================
@@ -171,12 +174,15 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
             str(bed.get("department", "Unknown"))
         )
 
-        patient_name = html.escape(
-            str(
-                bed.get("patient_name")
-                or "No active patient"
-            )
-        )
+        raw_patient_name = bed.get("patient_name")
+        if raw_patient_name:
+            display_patient = str(raw_patient_name)
+        elif status_value == "Occupied":
+            display_patient = "Inpatient Occupied"
+        else:
+            display_patient = "No active patient"
+
+        patient_name = html.escape(display_patient)
 
         patient_id = html.escape(
             str(
@@ -205,7 +211,7 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
             f"Bed: {bed_number}\n"
             f"Department: {department}\n"
             f"Status: {status_value}\n"
-            f"Patient: {bed.get('patient_name') or 'No active patient'}\n"
+            f"Patient: {display_patient}\n"
             f"Patient ID: {bed.get('patient_id') or 'N/A'}{source_line}",
             quote=True
         )
@@ -812,7 +818,11 @@ def render_bed_board(
     2. Complete hospital-wide bed management board.
     """
 
-    beds = get_bed_board_data()
+    try:
+        beds = get_bed_board_data(actor_user=get_current_user())
+    except PermissionError as exc:
+        st.error(f"⛔ {exc}")
+        return
 
     if compact:
 

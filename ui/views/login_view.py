@@ -5,19 +5,38 @@ heartbeat sequence, 2D heart emblem above VitalOptima branding, bouncing downwar
 reveal arrow, glassmorphic credential reveal, server-side verification,
 brute-force lockout protection, and mandatory password rotation.
 """
-import os
 import time
 
 import streamlit as st
 
+from config import get_demo_credentials, is_demo_mode_enabled
 from localization import t
+from ui.components import escape_html
 from ui.navigation import ADMISSION_REGISTER_PAGE
 from services.auth_service import (
     authenticate_user,
     change_user_password,
     is_account_locked,
+    is_global_fallback_locked,
+    is_ip_locked,
+    MAX_FAILED_ATTEMPTS,
     validate_password_complexity,
 )
+
+
+def _get_client_ip():
+    """Extract client IP address from Streamlit request headers when available."""
+    try:
+        headers = getattr(getattr(st, "context", None), "headers", None) or {}
+        forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for")
+        if forwarded:
+            return str(forwarded).split(",")[0].strip()[:100]
+        remote = headers.get("Remote-Addr") or headers.get("remote-addr") or headers.get("Host")
+        if remote:
+            return str(remote).split(":")[0].strip()[:100]
+    except Exception:
+        pass
+    return None
 
 
 def _login_as_user(user: dict):
@@ -81,8 +100,15 @@ def _render_password_change_modal(pending_user: dict):
                     if success:
                         st.success(t("login_pw_updated"))
                         st.session_state.pop("pending_pw_change_user", None)
-                        pending_user["must_change_password"] = False
-                        _login_as_user(pending_user)
+                        refreshed_user = authenticate_user(
+                            pending_user["username"],
+                            new_pw,
+                            ip_address=_get_client_ip(),
+                        )
+                        if refreshed_user:
+                            _login_as_user(refreshed_user)
+                        else:
+                            st.info("Password updated. Please sign in with your new password.")
                     else:
                         st.error(f"❌ {res_msg}")
 
@@ -299,12 +325,12 @@ def _get_login_static_css() -> str:
         100% { stroke-dashoffset: -1000; opacity: 0; }
     }
 
-    /* 2D Heart Logo: slightly larger, always positioned above VitalOptima */
+    /* 2D Heart Logo: slightly larger, clean on plain white with no surrounding circle */
     .vo-heart-anchor {
         position: relative;
         z-index: 3;
-        width: clamp(96px, 12.5vh, 122px);
-        height: clamp(96px, 12.5vh, 122px);
+        width: clamp(112px, 15vh, 144px);
+        height: clamp(112px, 15vh, 144px);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -316,24 +342,8 @@ def _get_login_static_css() -> str:
     }
 
     [data-testid="stAppViewContainer"]:has(.vo-login-revealed-marker) .vo-heart-anchor {
-        width: clamp(76px, 9.8vh, 92px);
-        height: clamp(76px, 9.8vh, 92px);
-    }
-
-    .vo-heart-halo {
-        position: absolute;
-        inset: 4%;
-        border-radius: 50%;
-        background: radial-gradient(
-            circle at 50% 50%,
-            rgba(74, 222, 128, 0.28) 0%,
-            rgba(52, 211, 153, 0.16) 52%,
-            transparent 80%
-        );
-        filter: blur(15px);
-        z-index: 1;
-        will-change: transform, opacity;
-        animation: vo-halo-beat 1.6s cubic-bezier(0.4, 0, 0.2, 1) 1.55s infinite;
+        width: clamp(88px, 11.5vh, 108px);
+        height: clamp(88px, 11.5vh, 108px);
     }
 
     .vo-heart-pump {
@@ -350,19 +360,21 @@ def _get_login_static_css() -> str:
     }
 
     .vo-heart-2d {
-        font-size: clamp(3.9rem, 8.2vh, 5.1rem);
-        line-height: 1;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        width: clamp(86px, 13.5vh, 114px);
+        height: clamp(86px, 13.5vh, 114px);
+        object-fit: contain;
+        border-radius: 0;
+        mix-blend-mode: multiply;
+        display: inline-block;
         transform: translateY(-4px);
         user-select: none;
-        filter: drop-shadow(0 8px 18px rgba(16, 185, 129, 0.22));
-        transition: font-size 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+        transition: width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
+                    height 0.55s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     [data-testid="stAppViewContainer"]:has(.vo-login-revealed-marker) .vo-heart-2d {
-        font-size: clamp(3.1rem, 6.2vh, 3.8rem);
+        width: clamp(66px, 9.5vh, 84px);
+        height: clamp(66px, 9.5vh, 84px);
         transform: translateY(5px);
     }
 
@@ -378,15 +390,6 @@ def _get_login_static_css() -> str:
         31% { transform: scale(1.044); }
         46% { transform: scale(1); }
         100% { transform: scale(1); }
-    }
-
-    @keyframes vo-halo-beat {
-        0% { transform: scale(0.95); opacity: 0.58; }
-        13% { transform: scale(1.18); opacity: 0.92; }
-        24% { transform: scale(0.98); opacity: 0.68; }
-        34% { transform: scale(1.12); opacity: 0.85; }
-        52% { transform: scale(0.95); opacity: 0.58; }
-        100% { transform: scale(0.95); opacity: 0.58; }
     }
 
     /* VitalOptima Branding (always below heart logo) */
@@ -692,6 +695,13 @@ def _get_login_static_css() -> str:
         background: transparent !important;
     }
 
+    /* Hide Streamlit's "Press Enter to submit form" helper text inside text inputs */
+    div[class*="st-key-login_glass_card"] [data-testid="InputInstructions"],
+    [data-testid="stForm"] [data-testid="InputInstructions"] {
+        display: none !important;
+        visibility: hidden !important;
+    }
+
     div[class*="st-key-login_glass_card"] [data-baseweb="input"] {
         background: rgba(241, 245, 249, 0.45) !important;
         backdrop-filter: blur(6px) !important;
@@ -786,8 +796,8 @@ def _get_login_static_css() -> str:
             height: clamp(114px, 16vh, 148px);
         }
         .vo-heart-anchor {
-            width: clamp(86px, 11.5vh, 110px);
-            height: clamp(86px, 11.5vh, 110px);
+            width: clamp(98px, 13vh, 124px);
+            height: clamp(98px, 13vh, 124px);
         }
     }
 
@@ -806,8 +816,8 @@ def _get_login_static_css() -> str:
             height: 112px;
         }
         .vo-heart-anchor {
-            width: 82px;
-            height: 82px;
+            width: 94px;
+            height: 94px;
         }
     }
 
@@ -820,7 +830,6 @@ def _get_login_static_css() -> str:
         .vo-ecg-right-pulse,
         .vo-heart-morph,
         .vo-heart-anchor,
-        .vo-heart-halo,
         .vo-heart-pump,
         .vo-brand-block,
         div[class*="st-key-btn_get_started"],
@@ -845,9 +854,6 @@ def _get_login_static_css() -> str:
             opacity: 1 !important;
             transform: none !important;
         }
-        .vo-heart-halo {
-            opacity: 0.65 !important;
-        }
     }
     </style>
     """
@@ -860,7 +866,16 @@ def _build_hero_html() -> str:
     indentation or blank lines so rehype-raw preserves inline <svg> gradients
     and animated <path> elements, while keeping the markup constant across reruns.
     """
-    heart_media = '<span class="vo-heart-2d" role="img" aria-label="VitalOptima heart emblem">🫀</span>'
+    from ui.components import get_brand_logo_base64
+
+    b64_logo = get_brand_logo_base64()
+    if b64_logo:
+        heart_media = (
+            f'<img src="data:image/png;base64,{b64_logo}" '
+            'class="vo-heart-2d" alt="VitalOptima heart emblem" />'
+        )
+    else:
+        heart_media = '<span class="vo-heart-2d" role="img" aria-label="VitalOptima heart emblem">🫀</span>'
 
     left_d = (
         "M 0 126 L 190 126 "
@@ -917,7 +932,6 @@ def _build_hero_html() -> str:
         '</svg>',
         '<div class="vo-heart-morph">',
         '<div class="vo-heart-anchor">',
-        '<div class="vo-heart-halo" aria-hidden="true"></div>',
         f'<div class="vo-heart-pump">{heart_media}</div>',
         '</div>',
         '</div>',
@@ -960,22 +974,42 @@ def _render_login_card(is_demo_mode: bool):
 
         if submitted:
             clean_u = (username or "").strip().lower()
+            client_ip = _get_client_ip()
             if not clean_u or not password:
                 st.error(t("login_enter_both"))
+            elif len(clean_u) > 100 or len(password) > 256:
+                st.error("❌ Invalid username or password format.")
             else:
+                if client_ip:
+                    throttle_locked, throttle_rem = is_ip_locked(client_ip)
+                else:
+                    throttle_locked, throttle_rem = is_global_fallback_locked()
                 is_locked, rem_sec = is_account_locked(clean_u)
-                if is_locked:
+                if throttle_locked:
+                    rem_min = max(1, throttle_rem // 60)
+                    st.error(f"⏱️ Too many failed login attempts. Please retry in {rem_min} minute(s).")
+                elif is_locked:
                     rem_min = max(1, rem_sec // 60)
                     st.error(t("login_locked_retry", rem_min=rem_min))
                 else:
-                    user = authenticate_user(clean_u, password)
+                    user = authenticate_user(clean_u, password, ip_address=client_ip)
                     if user:
                         _complete_login(user)
                     else:
+                        if client_ip:
+                            now_throttle_locked, now_throttle_rem = is_ip_locked(client_ip)
+                        else:
+                            now_throttle_locked, now_throttle_rem = is_global_fallback_locked()
                         now_locked, now_rem = is_account_locked(clean_u)
-                        if now_locked:
+                        if now_throttle_locked:
+                            rem_min = max(1, now_throttle_rem // 60)
+                            st.error(f"⏱️ Too many failed login attempts. Cooldown active for {rem_min} minute(s).")
+                        elif now_locked:
                             rem_min = max(1, now_rem // 60)
-                            st.error(t("login_locked_5", rem_min=rem_min))
+                            st.error(
+                                f"🔒 Account locked after {MAX_FAILED_ATTEMPTS} failed attempts. "
+                                f"Cooldown: {rem_min} minute(s)."
+                            )
                         else:
                             st.error(t("login_invalid_creds"))
 
@@ -990,32 +1024,53 @@ def _render_login_card(is_demo_mode: bool):
                 unsafe_allow_html=True,
             )
 
+            demo_creds = get_demo_credentials()
+            admin_user, admin_pw = demo_creds.get("admin", ("admin", ""))
+            officer_user, officer_pw = demo_creds.get("admit_officer", ("admit_officer", ""))
+
             demo_c1, demo_c2 = st.columns(2)
+            client_ip = _get_client_ip()
+            if client_ip:
+                throttle_locked, throttle_rem = is_ip_locked(client_ip)
+            else:
+                throttle_locked, throttle_rem = is_global_fallback_locked()
             with demo_c1:
                 if st.button(t("login_admin_btn"), type="secondary", width="stretch", key="quick_admin_btn"):
-                    u = authenticate_user("admin", "Admin@Vital2026!")
-                    if u:
-                        _complete_login(u)
+                    locked, rem_s = is_account_locked(admin_user)
+                    if throttle_locked:
+                        st.error(f"⏱️ Too many failed login attempts ({max(1, throttle_rem // 60)} min remaining).")
+                    elif locked:
+                        st.error(f"🔒 Admin account is temporarily locked ({max(1, rem_s // 60)} min remaining).")
                     else:
-                        st.error(t("login_admin_fail"))
+                        u = authenticate_user(admin_user, admin_pw, ip_address=client_ip)
+                        if u:
+                            _complete_login(u)
+                        else:
+                            st.error(t("login_admin_fail"))
             with demo_c2:
                 if st.button(t("login_admit_btn"), type="secondary", width="stretch", key="quick_admit_btn"):
-                    u = authenticate_user("admit_officer", "Admit@Vital2026!")
-                    if u:
-                        _complete_login(u)
+                    locked, rem_s = is_account_locked(officer_user)
+                    if throttle_locked:
+                        st.error(f"⏱️ Too many failed login attempts ({max(1, throttle_rem // 60)} min remaining).")
+                    elif locked:
+                        st.error(f"🔒 Admission Officer account is temporarily locked ({max(1, rem_s // 60)} min remaining).")
                     else:
-                        st.error(t("login_admit_fail"))
+                        u = authenticate_user(officer_user, officer_pw, ip_address=client_ip)
+                        if u:
+                            _complete_login(u)
+                        else:
+                            st.error(t("login_admit_fail"))
 
             st.markdown(f"""
             <div style="margin-top: 0.38rem; padding: 0.48rem 0.7rem; background: rgba(241, 245, 249, 0.44); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.85); border-radius: 10px; font-size: 0.7rem;">
                 <div style="font-weight: 700; color: #1E293B; margin-bottom: 0.25rem;">{t('login_demo_creds')}</div>
                 <div style="display: flex; justify-content: space-between; margin-bottom: 0.18rem; gap: 0.5rem; flex-wrap: wrap;">
-                    <span><b>Admin:</b> <code>admin</code></span>
-                    <span><code>Admin@Vital2026!</code></span>
+                    <span><b>Admin:</b> <code>{escape_html(admin_user)}</code></span>
+                    <span><code>{escape_html(admin_pw)}</code></span>
                 </div>
                 <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                    <span><b>Admission Officer:</b> <code>admit_officer</code></span>
-                    <span><code>Admit@Vital2026!</code></span>
+                    <span><b>Admission Officer:</b> <code>{escape_html(officer_user)}</code></span>
+                    <span><code>{escape_html(officer_pw)}</code></span>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1030,9 +1085,7 @@ def _render_login_card(is_demo_mode: bool):
 
 def show_login_view():
     """Render the animated medical-tech VitalOptima login landing experience."""
-    app_env = os.getenv("APP_ENV", "development").lower()
-    seed_demo = os.getenv("SEED_DEMO_USERS", "true").lower() == "true"
-    is_demo_mode = seed_demo or (app_env != "production")
+    is_demo_mode = is_demo_mode_enabled()
 
     st.html(_get_login_static_css())
 

@@ -7,7 +7,7 @@ with idempotency guarantees and exponential retry tracking.
 import sys
 import argparse
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -53,9 +53,9 @@ def main():
         sys.exit(0)
 
     print(f"[*] Initiating outbox replay for {pending_cnt} pending / {failed_cnt} failed events...")
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
     result = sync_pending_outbox()
-    elapsed = (datetime.utcnow() - start_time).total_seconds()
+    elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
 
     print(f"[+] Outbox Replay Result: {result.get('status')}")
     print(f"    - Synced: {result.get('synced_count', 0)}")
