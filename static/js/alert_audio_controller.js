@@ -15,7 +15,13 @@
     var LEDGER_KEY = "vo_delivered_alert_ids";
     var MAX_LEDGER = 200;
     var MAX_QUEUE = 15;
-    var PRIORITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2, SUCCESS: 3 };
+    var MAX_RETRIES = 2;
+    var PRIORITY_RANK = { EMERGENCY: 0, CRITICAL: 1, WARNING: 2, INFO: 3, SUCCESS: 4 };
+
+    function isHighPrioritySeverity(sev) {
+        var s = String(sev || "").toUpperCase();
+        return s === "CRITICAL" || s === "EMERGENCY";
+    }
 
     function createController(deps) {
         deps = deps || {};
@@ -36,6 +42,9 @@
             activeHtmlAudio: null,
             missingVoiceForLocale: null,
             pendingRetrySpeech: null,
+            retryItems: [],
+            speakTimer: null,
+            watchdogTimer: null,
             voiceListenerAttached: false,
             onStatusChange: null,
             localProviderInfo: { available: false, provider: "piper_local", model_name: "te_IN-padmavathi-medium", last_status: "idle", last_error: "" },
@@ -111,6 +120,39 @@
             return state.voices;
         }
 
+        function clearTimers() {
+            if (state.speakTimer && win && typeof win.clearTimeout === "function") {
+                try { win.clearTimeout(state.speakTimer); } catch (_e) {}
+            }
+            state.speakTimer = null;
+            if (state.watchdogTimer && win && typeof win.clearTimeout === "function") {
+                try { win.clearTimeout(state.watchdogTimer); } catch (_e) {}
+            }
+            state.watchdogTimer = null;
+        }
+
+        function cancelActiveSpeech(forceCancel) {
+            clearTimers();
+            if (state.activeUtterance) {
+                state.activeUtterance._voCancelled = true;
+                state.activeUtterance = null;
+            }
+            var didCancel = false;
+            if (speech && typeof speech.cancel === "function" && (forceCancel || speech.speaking || speech.pending)) {
+                try {
+                    speech.cancel();
+                    didCancel = true;
+                } catch (_e) {}
+            }
+            return didCancel;
+        }
+
+        function notifyStatus(locale) {
+            if (typeof state.onStatusChange === "function") {
+                try { state.onStatusChange(getVoiceDiagnostics(locale || state.config.locale)); } catch (_e) {}
+            }
+        }
+
         function handleVoicesChanged() {
             var updated = refreshVoices();
             var activeLoc = state.config.locale || "en-IN";
@@ -126,9 +168,10 @@
                     speakText(retry.text, retry.locale, retry.volume, retry.onDone, retry.opts);
                 }
             }
-            if (typeof state.onStatusChange === "function") {
-                try { state.onStatusChange(getVoiceDiagnostics(activeLoc)); } catch (_e) {}
+            if (state.retryItems.length > 0 && !state.config.muted && state.config.voiceEnabled) {
+                retryPendingAlerts();
             }
+            notifyStatus(activeLoc);
         }
 
         if (speech && typeof speech === "object" && !state.voiceListenerAttached) {
@@ -249,7 +292,22 @@
                 missingVoice: isMissing,
                 lastSpeechError: state.lastSpeechError || "",
                 playbackStatus: playbackStatus,
+                audioStatus: state.audioStatus,
+                retryPendingCount: state.retryItems.length,
             };
+        }
+
+        function primeSpeech() {
+            if (!speech) return false;
+            try {
+                if (speech.paused && typeof speech.resume === "function") {
+                    speech.resume();
+                }
+                refreshVoices();
+                return true;
+            } catch (_e) {
+                return false;
+            }
         }
 
         function unlockAudio() {
@@ -266,10 +324,15 @@
                 }
                 state.audioStatus = "enabled";
                 state.lastError = "";
+                if (state.retryItems.length > 0 && !state.config.muted && state.config.voiceEnabled) {
+                    retryPendingAlerts();
+                }
+                notifyStatus(state.config.locale);
                 return { ok: true, status: state.audioStatus, error: "" };
             } catch (err) {
                 state.audioStatus = "blocked";
                 state.lastError = String(err && err.message ? err.message : err);
+                notifyStatus(state.config.locale);
                 return { ok: false, status: state.audioStatus, error: state.lastError };
             }
         }
@@ -377,58 +440,72 @@
             if (!audioDataUri || !AudioCtor) {
                 state.lastSpeechError = !AudioCtor ? "HTMLAudioElement unavailable" : "No local audio data";
                 state.lastPlaybackStatus = "error";
-                if (typeof state.onStatusChange === "function") {
-                    try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
-                }
-                if (onDone) onDone(false);
+                notifyStatus(locale);
+                if (onDone) onDone(false, state.lastSpeechError);
                 return false;
             }
             stopActiveHtmlAudio();
+            clearTimers();
             state.missingVoiceForLocale = null;
             state.lastSpeechError = "";
             try {
                 var audio = new AudioCtor(String(audioDataUri));
                 audio.volume = Math.max(0.0, Math.min(1.0, Number(volume || 0.45)));
                 state.activeHtmlAudio = audio;
-                state.lastPlaybackStatus = "playing";
-                audio.onended = function () {
+                state.lastPlaybackStatus = "starting";
+                var finished = false;
+                function finishAudio(ok, reason) {
+                    if (finished) return;
+                    finished = true;
+                    clearTimers();
                     stopActiveHtmlAudio();
-                    state.lastPlaybackStatus = "completed";
-                    if (typeof state.onStatusChange === "function") {
-                        try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                    if (ok) {
+                        state.lastPlaybackStatus = "completed";
+                    } else {
+                        state.lastSpeechError = reason || "Local Telugu audio playback failed";
+                        state.lastPlaybackStatus = (reason === "not-allowed" || String(reason || "").toLowerCase().indexOf("notallowed") !== -1) ? "blocked" : "error";
                     }
-                    if (onDone) onDone(true);
-                };
-                audio.onerror = function () {
-                    stopActiveHtmlAudio();
-                    state.lastSpeechError = "Local Telugu audio playback failed";
-                    state.lastPlaybackStatus = "error";
-                    if (typeof state.onStatusChange === "function") {
-                        try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
-                    }
-                    if (onDone) onDone(false);
-                };
-                if (typeof state.onStatusChange === "function") {
-                    try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                    notifyStatus(locale);
+                    if (onDone) onDone(ok, reason || "");
                 }
+                audio.onplay = function () {
+                    if (!finished) {
+                        state.lastPlaybackStatus = "playing";
+                        notifyStatus(locale);
+                    }
+                };
+                audio.onended = function () { finishAudio(true, ""); };
+                audio.onerror = function () { finishAudio(false, "Local Telugu audio playback failed"); };
+                if (win && typeof win.setTimeout === "function") {
+                    state.watchdogTimer = win.setTimeout(function () {
+                        finishAudio(false, "audio_timeout");
+                    }, 25000);
+                }
+                notifyStatus(locale);
                 var playRes = typeof audio.play === "function" ? audio.play() : null;
-                if (playRes && typeof playRes.catch === "function") {
-                    playRes.catch(function (err) {
-                        stopActiveHtmlAudio();
-                        state.lastSpeechError = String(err && err.message ? err.message : "Audio playback blocked");
-                        state.lastPlaybackStatus = "error";
-                        if (typeof state.onStatusChange === "function") {
-                            try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                if (playRes && typeof playRes.then === "function") {
+                    playRes.then(function () {
+                        if (!finished) {
+                            state.lastPlaybackStatus = "playing";
+                            notifyStatus(locale);
                         }
-                        if (onDone) onDone(false);
+                    }, function (err) {
+                        var msg = String(err && err.message ? err.message : "Audio playback blocked");
+                        var isBlocked = (err && err.name === "NotAllowedError") || msg.toLowerCase().indexOf("notallowed") !== -1 || msg.toLowerCase().indexOf("gesture") !== -1;
+                        finishAudio(false, isBlocked ? "not-allowed" : msg);
                     });
+                } else {
+                    state.lastPlaybackStatus = "playing";
+                    notifyStatus(locale);
                 }
                 return true;
             } catch (err) {
+                clearTimers();
                 stopActiveHtmlAudio();
                 state.lastSpeechError = String(err && err.message ? err.message : err);
                 state.lastPlaybackStatus = "error";
-                if (onDone) onDone(false);
+                notifyStatus(locale);
+                if (onDone) onDone(false, state.lastSpeechError);
                 return false;
             }
         }
@@ -436,7 +513,7 @@
         function speakText(text, locale, volume, onDone, opts) {
             opts = opts || {};
             if (!text || (!opts.force && (state.config.muted || !state.config.voiceEnabled))) {
-                if (onDone) onDone(false);
+                if (onDone) onDone(false, "disabled");
                 return false;
             }
             var voices = refreshVoices();
@@ -448,9 +525,7 @@
             if (!chosenVoice && opts.audioDataUri) {
                 if (opts.cancelExisting) {
                     stopActiveHtmlAudio();
-                    if (speech && typeof speech.cancel === "function") {
-                        try { speech.cancel(); } catch (_e) {}
-                    }
+                    cancelActiveSpeech();
                 }
                 return playLocalAudioUri(opts.audioDataUri, locale, volume, onDone);
             }
@@ -458,41 +533,46 @@
             if (!speech || !UtteranceCtor || typeof speech.speak !== "function") {
                 state.missingVoiceForLocale = locale;
                 state.lastSpeechError = "SpeechSynthesis API unavailable";
-                if (onDone) onDone(false);
+                state.lastPlaybackStatus = "unavailable";
+                notifyStatus(locale);
+                if (onDone) onDone(false, "unavailable");
                 return false;
             }
             if (!chosenVoice) {
                 // Never speak untranslated or wrong-language voice (e.g. never speak Telugu with English/Hindi voice)
                 state.missingVoiceForLocale = locale;
                 if (voices.length === 0) {
-                    // Voices may still be loading asynchronously; retry automatically when voiceschanged fires
                     state.pendingRetrySpeech = { text: text, locale: locale, volume: volume, onDone: onDone, opts: opts };
+                    state.lastPlaybackStatus = "loading_voices";
+                    notifyStatus(locale);
+                    if (onDone) onDone(false, "loading_voices");
                 } else {
                     state.pendingRetrySpeech = null;
+                    state.lastPlaybackStatus = "missing_voice";
                     if (typeof console !== "undefined" && console.warn) {
                         console.warn("[VitalOptimaAudio] No browser voice available for locale:", locale, "Available voices:", voices.length);
                     }
+                    notifyStatus(locale);
+                    if (onDone) onDone(false, "missing_voice");
                 }
-                if (typeof state.onStatusChange === "function") {
-                    try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
-                }
-                if (onDone) onDone(false);
                 return false;
             }
             state.missingVoiceForLocale = null;
             state.pendingRetrySpeech = null;
             state.lastSpeechError = "";
             try {
+                var didCancel = false;
                 if (opts.cancelExisting) {
                     stopActiveHtmlAudio();
-                    if ((speech.speaking || speech.pending) && typeof speech.cancel === "function") {
-                        try { speech.cancel(); } catch (_e) {}
-                    }
+                    didCancel = cancelActiveSpeech(true);
+                    state.isProcessing = false;
+                    state.currentVoiceSeverity = null;
                 }
                 if (speech.paused && typeof speech.resume === "function") {
                     try { speech.resume(); } catch (_e) {}
                 }
                 var utt = new UtteranceCtor(String(text));
+                utt._voCancelled = false;
                 utt.lang = chosenVoice.lang || locale;
                 utt.voice = chosenVoice;
                 utt.volume = Math.max(0.0, Math.min(1.0, Number(volume || 0.45)));
@@ -500,34 +580,53 @@
                 utt.pitch = 1.0;
                 // Keep strong reference so Chrome GC does not drop utterance callbacks
                 state.activeUtterance = utt;
-                state.lastPlaybackStatus = "playing";
-                utt.onend = function () {
-                    state.activeUtterance = null;
-                    state.lastPlaybackStatus = "completed";
-                    if (typeof state.onStatusChange === "function") {
-                        try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                state.lastPlaybackStatus = "starting";
+                var settled = false;
+                function finishSpeech(ok, reason) {
+                    if (settled || utt._voCancelled) return;
+                    settled = true;
+                    clearTimers();
+                    if (state.activeUtterance === utt) {
+                        state.activeUtterance = null;
                     }
-                    if (onDone) onDone(true);
-                };
-                utt.onerror = function (ev) {
-                    state.activeUtterance = null;
-                    state.lastSpeechError = String((ev && ev.error) ? ev.error : "speech_playback_error");
-                    state.lastPlaybackStatus = "error";
-                    if (typeof state.onStatusChange === "function") {
-                        try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                    if (ok) {
+                        state.lastPlaybackStatus = "completed";
+                    } else {
+                        var errStr = String(reason || "speech_playback_error");
+                        state.lastSpeechError = errStr;
+                        state.lastPlaybackStatus = (errStr === "not-allowed") ? "blocked" : "error";
                     }
-                    if (onDone) onDone(false);
-                };
-                speech.speak(utt);
-                if (typeof state.onStatusChange === "function") {
-                    try { state.onStatusChange(getVoiceDiagnostics(locale)); } catch (_e) {}
+                    notifyStatus(locale);
+                    if (onDone) onDone(ok, reason || "");
                 }
+                utt.onstart = function () {
+                    if (utt._voCancelled || settled) return;
+                    state.lastPlaybackStatus = "playing";
+                    notifyStatus(locale);
+                };
+                utt.onend = function () { finishSpeech(true, ""); };
+                utt.onerror = function (ev) {
+                    finishSpeech(false, (ev && ev.error) ? ev.error : "speech_playback_error");
+                };
+                function issueSpeak() {
+                    if (utt._voCancelled || settled) return;
+                    if (win && typeof win.setTimeout === "function") {
+                        state.watchdogTimer = win.setTimeout(function () {
+                            finishSpeech(false, "speech_timeout");
+                        }, 25000);
+                    }
+                    speech.speak(utt);
+                    notifyStatus(locale);
+                }
+                issueSpeak();
                 return true;
             } catch (err) {
+                clearTimers();
                 state.activeUtterance = null;
                 state.lastSpeechError = String(err && err.message ? err.message : err);
                 state.lastPlaybackStatus = "error";
-                if (onDone) onDone(false);
+                notifyStatus(locale);
+                if (onDone) onDone(false, state.lastSpeechError);
                 return false;
             }
         }
@@ -546,20 +645,63 @@
 
             if (state.config.muted || (!state.config.soundEnabled && !state.config.voiceEnabled)) {
                 state.queue = [];
+                state.retryItems = [];
                 state.isProcessing = false;
                 state.currentVoiceSeverity = null;
                 stopActiveSounds();
                 stopActiveHtmlAudio();
-                if (speech && typeof speech.cancel === "function") {
-                    try { speech.cancel(); } catch (_e) {}
-                }
+                cancelActiveSpeech(true);
             } else if (prevLocale !== state.config.locale) {
                 state.currentVoiceSeverity = null;
                 stopActiveHtmlAudio();
-                if (speech && typeof speech.cancel === "function") {
-                    try { speech.cancel(); } catch (_e) {}
+                cancelActiveSpeech(true);
+            }
+        }
+
+        function sortVoiceQueue() {
+            state.queue.sort(function (x, y) {
+                var kx = String(x.severity || "INFO").toUpperCase();
+                var ky = String(y.severity || "INFO").toUpperCase();
+                var rx = Object.prototype.hasOwnProperty.call(PRIORITY_RANK, kx) ? PRIORITY_RANK[kx] : 9;
+                var ry = Object.prototype.hasOwnProperty.call(PRIORITY_RANK, ky) ? PRIORITY_RANK[ky] : 9;
+                return rx - ry;
+            });
+            if (state.queue.length > MAX_QUEUE) {
+                state.queue = state.queue.slice(0, MAX_QUEUE);
+            }
+        }
+
+        function queueForRetry(item, reason) {
+            var retryable = (reason === "not-allowed" || reason === "loading_voices" || reason === "audio-busy" || reason === "speech_timeout" || reason === "audio_timeout");
+            var retries = Number(item._retryCount || 0);
+            if (!retryable || retries >= MAX_RETRIES) {
+                markDelivered(item.alert_id);
+                return;
+            }
+            item._retryCount = retries + 1;
+            var exists = state.retryItems.some(function (r) { return String(r.alert_id) === String(item.alert_id); });
+            if (!exists && state.retryItems.length < MAX_QUEUE) {
+                state.retryItems.push(item);
+            }
+        }
+
+        function retryPendingAlerts() {
+            if (!state.retryItems.length || state.config.muted || !state.config.voiceEnabled) return 0;
+            var moved = 0;
+            while (state.retryItems.length > 0) {
+                var it = state.retryItems.shift();
+                if (!it || !it.alert_id || isDelivered(it.alert_id)) continue;
+                var inQ = state.queue.some(function (q) { return String(q.alert_id) === String(it.alert_id); });
+                if (!inQ) {
+                    state.queue.push(it);
+                    moved++;
                 }
             }
+            if (moved > 0) {
+                sortVoiceQueue();
+                processNextVoice();
+            }
+            return moved;
         }
 
         function processNextVoice() {
@@ -574,7 +716,12 @@
             state.currentVoiceSeverity = String(item.severity || "INFO").toUpperCase();
 
             if (item.spoken_text) {
-                var spoke = speakText(item.spoken_text, item.locale || state.config.locale, state.config.volume, function () {
+                var spoke = speakText(item.spoken_text, item.locale || state.config.locale, state.config.volume, function (ok, reason) {
+                    if (ok) {
+                        markDelivered(item.alert_id);
+                    } else {
+                        queueForRetry(item, reason);
+                    }
                     state.isProcessing = false;
                     state.currentVoiceSeverity = null;
                     processNextVoice();
@@ -585,6 +732,7 @@
                     processNextVoice();
                 }
             } else {
+                markDelivered(item.alert_id);
                 state.isProcessing = false;
                 state.currentVoiceSeverity = null;
                 processNextVoice();
@@ -609,10 +757,13 @@
                 var inQueue = state.queue.some(function (q) { return String(q.alert_id) === aid; });
                 if (inQueue) continue;
 
-                markDelivered(aid);
+                // Remove from retryItems if re-enqueued explicitly
+                state.retryItems = state.retryItems.filter(function (r) { return String(r.alert_id) !== aid; });
                 newlyAdded.push(a);
                 if (state.config.voiceEnabled && a.spoken_text) {
                     state.queue.push(a);
+                } else {
+                    markDelivered(aid);
                 }
                 added++;
             }
@@ -630,29 +781,17 @@
                 }
             }
 
-            // 2. Priority voice queue: CRITICAL (0) > WARNING (1) > INFO (2) > SUCCESS (3)
+            // 2. Priority voice queue: EMERGENCY (0) > CRITICAL (1) > WARNING (2) > INFO (3) > SUCCESS (4)
             if (state.config.voiceEnabled && state.queue.length > 0) {
-                state.queue.sort(function (x, y) {
-                    var kx = String(x.severity || "INFO").toUpperCase();
-                    var ky = String(y.severity || "INFO").toUpperCase();
-                    var rx = Object.prototype.hasOwnProperty.call(PRIORITY_RANK, kx) ? PRIORITY_RANK[kx] : 9;
-                    var ry = Object.prototype.hasOwnProperty.call(PRIORITY_RANK, ky) ? PRIORITY_RANK[ky] : 9;
-                    return rx - ry;
-                });
+                sortVoiceQueue();
 
-                if (state.queue.length > MAX_QUEUE) {
-                    state.queue = state.queue.slice(0, MAX_QUEUE);
-                }
-
-                // Preempt lower-priority warning speech if a CRITICAL alert arrived
-                var hasCriticalVoice = newlyAdded.some(function (x) {
-                    return String(x.severity || "").toUpperCase() === "CRITICAL" && x.spoken_text;
+                // Preempt lower-priority speech if an EMERGENCY or CRITICAL alert arrived
+                var hasHighVoice = newlyAdded.some(function (x) {
+                    return isHighPrioritySeverity(x.severity) && x.spoken_text;
                 });
-                if (hasCriticalVoice && state.isProcessing && state.currentVoiceSeverity !== "CRITICAL") {
+                if (hasHighVoice && state.isProcessing && !isHighPrioritySeverity(state.currentVoiceSeverity)) {
                     stopActiveHtmlAudio();
-                    if (speech && typeof speech.cancel === "function") {
-                        try { speech.cancel(); } catch (_e) {}
-                    }
+                    cancelActiveSpeech(true);
                     state.isProcessing = false;
                     state.currentVoiceSeverity = null;
                 }
@@ -664,25 +803,22 @@
 
         function stopAllAudio() {
             state.queue = [];
+            state.retryItems = [];
             state.isProcessing = false;
             state.currentVoiceSeverity = null;
             state.pendingRetrySpeech = null;
-            state.activeUtterance = null;
             stopActiveSounds();
             stopActiveHtmlAudio();
-            if (speech && typeof speech.cancel === "function") {
-                try { speech.cancel(); } catch (_e) {}
-            }
+            cancelActiveSpeech(true);
             state.lastPlaybackStatus = "stopped";
-            if (typeof state.onStatusChange === "function") {
-                try { state.onStatusChange(getVoiceDiagnostics(state.config.locale)); } catch (_e) {}
-            }
+            notifyStatus(state.config.locale);
         }
 
         return {
             getState: function () { return state; },
             setConfig: setConfig,
             unlockAudio: unlockAudio,
+            primeSpeech: primeSpeech,
             refreshVoices: refreshVoices,
             selectVoiceForLocale: selectVoiceForLocale,
             getVoiceDiagnostics: getVoiceDiagnostics,
@@ -690,6 +826,7 @@
             playBuzzer: playBuzzer,
             speakText: speakText,
             enqueueAlerts: enqueueAlerts,
+            retryPendingAlerts: retryPendingAlerts,
             stopAllAudio: stopAllAudio,
             clearLedger: clearLedger,
             isDelivered: isDelivered,

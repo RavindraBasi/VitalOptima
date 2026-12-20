@@ -129,6 +129,7 @@ with st.sidebar:
             "Decision Log",
             "Inventory Forecasting",
             "Historical Data & Records",
+            "Live Alert Demonstration",
         ]
         nav_label_keys = {
             "Dashboard": "nav_dashboard",
@@ -140,6 +141,7 @@ with st.sidebar:
             "Decision Log": "nav_decision_log",
             "Inventory Forecasting": "nav_inventory",
             "Historical Data & Records": "nav_historical",
+            "Live Alert Demonstration": "nav_live_alert_demo",
             "Settings": "nav_settings",
         }
         nav_display_labels = {
@@ -159,6 +161,7 @@ with st.sidebar:
         "Decision Log": "nav_btn_decisions",
         "Inventory Forecasting": "nav_btn_inventory",
         "Historical Data & Records": "nav_btn_records",
+        "Live Alert Demonstration": "nav_btn_live_alert_demo",
         "Admission Workspace": "nav_btn_admission",
         ADMISSION_REGISTER_PAGE: "nav_btn_adm_register",
         ADMISSION_ROSTER_PAGE: "nav_btn_adm_roster",
@@ -263,6 +266,12 @@ elif active_view in ["Historical Data & Records", "PostgreSQL Explorer"]:
     else:
         from ui.views.postgres_explorer import show_historical_data_view
         show_historical_data_view()
+elif active_view == "Live Alert Demonstration":
+    if not has_permission(current_user, "audit.view"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.live_alert_demo import show_live_alert_demo
+        show_live_alert_demo()
 elif active_view in ["Settings", "Settings & Access Management"]:
     if not has_permission(current_user, "users.manage"):
         st.error(t("access_denied"))
@@ -464,4 +473,9 @@ if current_user and current_user.get("role") == "ADMIN":
 if current_user:
     from ui.onboarding import render_onboarding_if_needed
     render_onboarding_if_needed(current_user)
+    try:
+        from ui.alert_audio_panel import render_post_view_audio_bridge
+        render_post_view_audio_bridge()
+    except Exception:
+        pass
 

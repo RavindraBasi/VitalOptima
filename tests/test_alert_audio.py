@@ -848,3 +848,257 @@ def test_multilingual_alert_testing_six_combinations_and_isolation(tmp_path, mon
 
     # Operational alert_events table must remain completely untouched
     assert get_alert_events(include_dismissed=True, include_resolved=True, db_path=str(db_file)) == []
+
+
+def test_emergency_severity_and_include_read_replay():
+    assert severity_to_sound_mode("EMERGENCY") == "critical_buzzer"
+    assert severity_to_sound_mode("emergency") == "critical_buzzer"
+
+    alerts = [
+        {
+            "alert_id": "warn-1",
+            "severity": "WARNING",
+            "title_key": "alert_staffing_gap_title",
+            "params": {"department": "Ward"},
+            "is_read": 0,
+            "is_dismissed": 0,
+            "is_resolved": 0,
+        },
+        {
+            "alert_id": "crit-read-1",
+            "severity": "CRITICAL",
+            "title_key": "alert_staffing_gap_title",
+            "description_key": "alert_staffing_gap_desc",
+            "params": {"department": "ICU", "shortfall": 3, "available": 5, "required": 8},
+            "is_read": 1,
+            "is_dismissed": 0,
+            "is_resolved": 0,
+        },
+        {
+            "alert_id": "emerg-1",
+            "severity": "EMERGENCY",
+            "title_key": "alert_staffing_gap_title",
+            "description_key": "alert_staffing_gap_desc",
+            "params": {"department": "Emergency", "shortfall": 4, "available": 4, "required": 8},
+            "is_read": 0,
+            "is_dismissed": 0,
+            "is_resolved": 0,
+        },
+    ]
+
+    # Normal detection skips is_read=1 and prioritizes EMERGENCY before WARNING
+    dispatched, seen = detect_new_audio_alerts(
+        alerts,
+        seen_ids=set(),
+        initialize_baseline=False,
+        lang="en",
+        prefs={"sound_enabled": True, "voice_enabled": True, "muted": False},
+    )
+    assert [d["alert_id"] for d in dispatched] == ["emerg-1", "warn-1"]
+    assert dispatched[0]["sound_mode"] == "critical_buzzer"
+    assert "Emergency" in dispatched[0]["spoken_text"]
+    assert "emerg-1" not in dispatched[0]["spoken_text"]
+
+    # Manual replay with include_read=True includes active read CRITICAL alert
+    replayed, _ = detect_new_audio_alerts(
+        alerts,
+        seen_ids=set(),
+        initialize_baseline=False,
+        lang="en",
+        prefs={"sound_enabled": True, "voice_enabled": True, "muted": False},
+        include_read=True,
+    )
+    assert [d["alert_id"] for d in replayed] == ["emerg-1", "crit-read-1", "warn-1"]
+
+
+def test_js_controller_retry_onstart_and_emergency_preemption():
+    js_path = ROOT_DIR / "static" / "js" / "alert_audio_controller.js"
+    node_script = r"""
+    const assert = require("assert");
+    const ctrlMod = require(process.argv[1]);
+
+    function makeStorage() {
+        const map = {};
+        return {
+            getItem: (k) => (k in map ? map[k] : null),
+            setItem: (k, v) => { map[k] = String(v); },
+            removeItem: (k) => { delete map[k]; },
+        };
+    }
+
+    function makeUtteranceCtor() {
+        return function MockUtterance(text) {
+            this.text = text;
+            this.lang = "";
+            this.voice = null;
+            this.volume = 1;
+            this.rate = 1;
+            this.pitch = 1;
+            this.onstart = null;
+            this.onend = null;
+            this.onerror = null;
+        };
+    }
+
+    // 1. Autoplay block ('not-allowed') must NOT mark delivered; unlockAudio() retries and succeeds
+    {
+        const storage = makeStorage();
+        let allowPlayback = false;
+        const spokenLog = [];
+        const speech = {
+            speaking: false,
+            pending: false,
+            paused: false,
+            getVoices: () => [{ name: "English India", lang: "en-IN" }],
+            speak: (utt) => {
+                if (!allowPlayback) {
+                    if (utt.onerror) utt.onerror({ error: "not-allowed" });
+                    return;
+                }
+                speech.speaking = true;
+                spokenLog.push(utt.text);
+                if (utt.onstart) utt.onstart();
+                speech.speaking = false;
+                if (utt.onend) utt.onend();
+            },
+            cancel: () => { speech.speaking = false; },
+        };
+        function MockAudioCtx() {
+            this.state = "running";
+            this.currentTime = 0;
+            this.destination = {};
+            this.resume = () => {};
+            this.createOscillator = () => ({ type: "sine", frequency: { setValueAtTime: () => {} }, connect: () => {}, start: () => {}, stop: () => {} });
+            this.createGain = () => ({ gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} }, connect: () => {} });
+        }
+        const ctrl = ctrlMod.createController({
+            localStorage: storage,
+            speechSynthesis: speech,
+            SpeechSynthesisUtterance: makeUtteranceCtor(),
+            AudioContext: MockAudioCtx,
+        });
+        ctrl.enqueueAlerts([{
+            alert_id: "crit-blocked-1",
+            severity: "CRITICAL",
+            sound_mode: "critical_buzzer",
+            spoken_text: "Critical alert in ICU.",
+            locale: "en-IN",
+        }], { soundEnabled: true, voiceEnabled: true, muted: false, volume: 0.5, locale: "en-IN" });
+
+        assert.strictEqual(ctrl.isDelivered("crit-blocked-1"), false, "Blocked alert must NOT be marked delivered");
+        assert.strictEqual(ctrl.getState().lastPlaybackStatus, "blocked");
+        assert.strictEqual(ctrl.getState().retryItems.length, 1);
+
+        // User clicks Enable Audio -> unlockAudio() retries and completes
+        allowPlayback = true;
+        ctrl.unlockAudio();
+        assert.strictEqual(spokenLog.length, 1);
+        assert.strictEqual(ctrl.isDelivered("crit-blocked-1"), true);
+        assert.strictEqual(ctrl.getState().lastPlaybackStatus, "completed");
+        assert.strictEqual(ctrl.getState().retryItems.length, 0);
+    }
+
+    // 2. EMERGENCY preempts active WARNING without cancelled onerror corrupting status
+    {
+        const storage = makeStorage();
+        let activeUtt = null;
+        const spokenLog = [];
+        const speech = {
+            speaking: false,
+            pending: false,
+            paused: false,
+            getVoices: () => [{ name: "English India", lang: "en-IN" }],
+            speak: (utt) => {
+                activeUtt = utt;
+                speech.speaking = true;
+                spokenLog.push(utt.text);
+                if (utt.onstart) utt.onstart();
+            },
+            cancel: () => {
+                const prev = activeUtt;
+                speech.speaking = false;
+                if (prev && prev.onerror) {
+                    prev.onerror({ error: "interrupted" });
+                }
+            },
+        };
+        const ctrl = ctrlMod.createController({
+            localStorage: storage,
+            speechSynthesis: speech,
+            SpeechSynthesisUtterance: makeUtteranceCtor(),
+        });
+        ctrl.enqueueAlerts([{
+            alert_id: "warn-bg",
+            severity: "WARNING",
+            sound_mode: "warning_tone",
+            spoken_text: "Warning alert in Ward.",
+            locale: "en-IN",
+        }], { soundEnabled: false, voiceEnabled: true, muted: false, volume: 0.5, locale: "en-IN" });
+
+        assert.strictEqual(ctrl.getState().lastPlaybackStatus, "playing");
+
+        ctrl.enqueueAlerts([{
+            alert_id: "emerg-urgent",
+            severity: "EMERGENCY",
+            sound_mode: "critical_buzzer",
+            spoken_text: "Emergency alert in ED.",
+            locale: "en-IN",
+        }]);
+
+        assert.strictEqual(spokenLog[1], "Emergency alert in ED.");
+        assert.strictEqual(ctrl.getState().lastSpeechError, "", "Cancelled warning must not set lastSpeechError");
+        assert.strictEqual(ctrl.getState().lastPlaybackStatus, "playing");
+
+        activeUtt.onend();
+        assert.strictEqual(ctrl.getState().lastPlaybackStatus, "completed");
+        assert.strictEqual(ctrl.isDelivered("emerg-urgent"), true);
+    }
+    console.log("NODE_RETRY_PREEMPT_OK");
+    """
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(js_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "NODE_RETRY_PREEMPT_OK" in proc.stdout
+
+
+def test_dashboard_direct_click_replay_bridge_and_prime_speech():
+    panel_src = (ROOT_DIR / "ui" / "alert_audio_panel.py").read_text(encoding="utf-8")
+    comp_src = (ROOT_DIR / "ui" / "components.py").read_text(encoding="utf-8")
+    js_path = ROOT_DIR / "static" / "js" / "alert_audio_controller.js"
+
+    # Dashboard bridge must use AlertManager().get_active_alerts(), NOT summary alerts without alert_id
+    assert "AlertManager().get_active_alerts" in comp_src
+    assert "AlertManager().get_active_alerts" in panel_src
+    # Direct browser-gesture replay listener & snapshot must be wired for btn_replay_active_strip
+    assert "replaySnapshot" in panel_src
+    assert "st-key-btn_replay_active_strip" in panel_src
+    assert "__voDirectReplayTs" in panel_src
+    assert "primeSpeech" in panel_src
+
+    node_script = r"""
+    const assert = require("assert");
+    const ctrlMod = require(process.argv[1]);
+    let resumed = false;
+    const ctrl = ctrlMod.createController({
+        speechSynthesis: {
+            paused: true,
+            getVoices: () => [{ name: "Microsoft David", lang: "en-US" }],
+            resume: () => { resumed = true; },
+            speak: () => {},
+            cancel: () => {},
+        },
+        SpeechSynthesisUtterance: function (t) { this.text = t; },
+    });
+    assert.strictEqual(ctrl.primeSpeech(), true);
+    assert.strictEqual(resumed, true);
+    """
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(js_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.returncode == 0
