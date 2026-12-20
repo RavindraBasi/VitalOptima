@@ -250,7 +250,7 @@ def show_settings_view():
             with t_c1:
                 st.markdown(
                     '<div class="vo-set-pill-row" style="margin:0;">'
-                    '<span class="vo-set-pill blue">6-Step Interactive Tour</span>'
+                    '<span class="vo-set-pill blue">5-Step Interactive Tour</span>'
                     '<span class="vo-set-pill teal">Zero Data Changes</span>'
                     '</div>',
                     unsafe_allow_html=True,

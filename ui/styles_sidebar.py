@@ -51,6 +51,10 @@ _SIDEBAR_ICON_PATHS = {
         '<path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>'
         '<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'
     ),
+    "nav_btn_live_alert_demo": (
+        '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
+        '<path d="M13.73 21a2 2 0 0 1-3.46 0"/>'
+    ),
     "nav_btn_admission": (
         '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
         '<circle cx="8.5" cy="7" r="4"/>'

@@ -120,7 +120,7 @@ def render_fhir_settings_tab(user: dict) -> None:
             if st.button(t("fhir_sync_now_btn"), key="settings_fhir_sync_now", type="primary", width="stretch"):
                 st.session_state.pop("_fhir_conn_cache", None)
                 in_res = sync_incoming_encounters(actor_user=user)
-                out_res = process_fhir_sync_queue(ignore_backoff=True)
+                out_res = process_fhir_sync_queue(ignore_backoff=True, include_untracked_local=True)
                 st.info(
                     f"Inbound: {in_res.get('imported', 0)} admitted, {in_res.get('discharged', 0)} discharged | "
                     f"Outbound: {out_res.get('synced', 0)} synced, {out_res.get('retrying', 0)} retrying, {out_res.get('failed', 0)} failed"

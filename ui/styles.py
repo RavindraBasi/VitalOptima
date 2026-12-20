@@ -2184,6 +2184,678 @@ def get_custom_css(theme="Light Mode"):
         .vo-set-kpi-card, .vo-audit-card, div[class*="st-key-settings_language_radio"] div[role="radiogroup"] > label { transition: none !important; }
         .vo-set-kpi-card:hover, .vo-audit-card:hover, div[class*="st-key-settings_language_radio"] div[role="radiogroup"] > label:hover { transform: none !important; }
     }
+    /* ============================================================
+       PREMIUM 5-STEP GUIDED ONBOARDING TOUR (.vo-onb-*)
+       ============================================================ */
+    @keyframes voOnbBackdropIn {
+        from { opacity: 0; backdrop-filter: blur(0px); -webkit-backdrop-filter: blur(0px); }
+        to { opacity: 1; backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); }
+    }
+    @keyframes voOnbBackdropOut {
+        from { opacity: 1; backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); }
+        to { opacity: 0; backdrop-filter: blur(0px); -webkit-backdrop-filter: blur(0px); }
+    }
+    @keyframes voOnbPanelIn {
+        from { opacity: 0; transform: scale(0.95) translateY(8px); }
+        to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @keyframes voOnbDialogOut {
+        from { opacity: 1; transform: scale(1) translateY(0); }
+        to { opacity: 0; transform: scale(0.96) translateY(6px); }
+    }
+    @keyframes voOutLeft {
+        0% { opacity: 1; transform: translateX(0); }
+        100% { opacity: 0; transform: translateX(-45px); }
+    }
+    @keyframes voOutRight {
+        0% { opacity: 1; transform: translateX(0); }
+        100% { opacity: 0; transform: translateX(45px); }
+    }
+    @keyframes voInFromRight {
+        0% { opacity: 0; transform: translateX(45px); }
+        100% { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes voInFromLeft {
+        0% { opacity: 0; transform: translateX(-45px); }
+        100% { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes voOnbChildIn {
+        0% { opacity: 0; transform: translateY(7px); }
+        100% { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes voOnbConfettiBurst {
+        0% { opacity: 1; transform: translate(0, 0) scale(1) rotate(0deg); }
+        75% { opacity: 0.95; }
+        100% { opacity: 0; transform: translate(var(--vo-tx, 28px), var(--vo-ty, -24px)) scale(0.45) rotate(var(--vo-rot, 160deg)); }
+    }
+    @keyframes voOnbFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-4px); }
+    }
+    @keyframes voOnbPulseGlow {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(23, 105, 255, 0.28); }
+        50% { box-shadow: 0 0 0 7px rgba(23, 105, 255, 0); }
+    }
+    @keyframes voOnbDrawLine {
+        from { stroke-dashoffset: 320; }
+        to { stroke-dashoffset: 0; }
+    }
+    @keyframes voOnbDashFlow {
+        to { stroke-dashoffset: -28; }
+    }
+    @keyframes voOnbBarGrow {
+        from { transform: scaleX(0); }
+        to { transform: scaleX(1); }
+    }
+    @keyframes voOnbBellRing {
+        0%, 100% { transform: rotate(0deg); }
+        15% { transform: rotate(12deg); }
+        30% { transform: rotate(-10deg); }
+        45% { transform: rotate(7deg); }
+        60% { transform: rotate(-4deg); }
+        75% { transform: rotate(0deg); }
+    }
+    @keyframes voOnbWaveBar {
+        0%, 100% { transform: scaleY(0.45); opacity: 0.7; }
+        50% { transform: scaleY(1); opacity: 1; }
+    }
+    @keyframes voOnbPopCheck {
+        0% { transform: scale(0.6); opacity: 0; }
+        70% { transform: scale(1.14); opacity: 1; }
+        100% { transform: scale(1); opacity: 1; }
+    }
+    @keyframes voOnbSparkle {
+        0%, 100% { opacity: 0.25; transform: scale(0.85) translateY(0px); }
+        50% { opacity: 1; transform: scale(1.15) translateY(-4px); }
+    }
+
+    [data-testid="stDialog"]:has(.vo-onb-root) {
+        background: rgba(11, 25, 53, 0.56) !important;
+        backdrop-filter: blur(9px) !important;
+        -webkit-backdrop-filter: blur(9px) !important;
+        animation: voOnbBackdropIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    [data-testid="stDialog"].vo-onb-backdrop-closing,
+    [data-baseweb="modal"].vo-onb-backdrop-closing {
+        animation: voOnbBackdropOut 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+    }
+    [data-testid="stDialog"] > div:has(.vo-onb-root) {
+        max-width: 980px !important;
+        width: min(94vw, 980px) !important;
+        margin: auto !important;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stDialog"] [role="dialog"]:has(.vo-onb-root) {
+        max-width: 100% !important;
+        width: 100% !important;
+        background: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 247, 255, 0.94) 100%) !important;
+        backdrop-filter: blur(22px) saturate(160%) !important;
+        -webkit-backdrop-filter: blur(22px) saturate(160%) !important;
+        border: 1px solid rgba(255, 255, 255, 0.90) !important;
+        border-radius: 22px !important;
+        box-shadow: 0 28px 70px rgba(11, 25, 53, 0.34), 0 0 0 1px rgba(23, 105, 255, 0.16) !important;
+        padding: 0.4rem 0.6rem 0.65rem 0.6rem !important;
+        animation: voOnbPanelIn 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    [data-testid="stDialog"] [role="dialog"].vo-onb-closing {
+        animation: voOnbDialogOut 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+    }
+    [data-testid="stDialog"]:has(.vo-onb-root) [data-testid="stDialogHeader"],
+    [data-testid="stDialog"] [role="dialog"]:has(.vo-onb-root) > div:first-child button[aria-label="Close"] {
+        color: #475569 !important;
+    }
+
+    .vo-onb-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        margin-bottom: 0.65rem;
+    }
+    .vo-onb-brand {
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+    }
+    .vo-onb-brand-text {
+        font-size: 1.05rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: #10234B;
+        line-height: 1.15;
+    }
+    .vo-onb-brand-sub {
+        font-size: 0.73rem;
+        font-weight: 600;
+        color: #64748B;
+    }
+    .vo-onb-step-pill {
+        background: linear-gradient(135deg, #EFF6FF 0%, #ECFEFF 100%);
+        color: #1769FF;
+        border: 1px solid rgba(23, 105, 255, 0.24);
+        font-size: 0.76rem;
+        font-weight: 800;
+        padding: 0.28rem 0.8rem;
+        border-radius: 999px;
+        letter-spacing: 0.02em;
+    }
+
+    /* Animated 5-Step Progress Track & Labels */
+    .vo-onb-prog-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(16, 35, 75, 0.08);
+        overflow: hidden;
+        margin-bottom: 0.65rem;
+    }
+    .vo-onb-prog-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #1769FF 0%, #06B6D4 65%, #10B981 100%);
+        transition: width 440ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-stepper {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 0.4rem;
+        margin-bottom: 0.85rem;
+    }
+    .vo-onb-step-node {
+        display: flex;
+        align-items: center;
+        gap: 0.38rem;
+        padding: 0.36rem 0.5rem;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.65);
+        border: 1px solid rgba(16, 35, 75, 0.08);
+        font-size: 0.71rem;
+        color: #64748B;
+        font-weight: 600;
+        min-width: 0;
+        cursor: pointer;
+        user-select: none;
+        transition: all 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-step-node:hover:not(.is-active) {
+        background: rgba(239, 246, 255, 0.92);
+        border-color: rgba(23, 105, 255, 0.25);
+        color: #1E3A8A;
+    }
+    .vo-onb-step-node.is-active {
+        background: linear-gradient(135deg, #1769FF 0%, #2563EB 100%);
+        border-color: #1D4ED8;
+        color: #FFFFFF;
+        font-weight: 700;
+        box-shadow: 0 0 0 3px rgba(23, 105, 255, 0.18), 0 6px 16px rgba(23, 105, 255, 0.28);
+    }
+    .vo-onb-step-node.is-done {
+        background: rgba(16, 185, 129, 0.10);
+        border-color: rgba(16, 185, 129, 0.28);
+        color: #059669;
+    }
+    .vo-onb-step-badge {
+        width: 19px;
+        height: 19px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.66rem;
+        font-weight: 800;
+        flex-shrink: 0;
+        background: rgba(16, 35, 75, 0.08);
+        color: #475569;
+        transition: all 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-step-node.is-active .vo-onb-step-badge {
+        background: rgba(255, 255, 255, 0.24);
+        color: #FFFFFF;
+    }
+    .vo-onb-step-node.is-done .vo-onb-step-badge {
+        background: #10B981;
+        color: #FFFFFF;
+    }
+    .vo-onb-step-lbl {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .vo-onb-root {
+        position: relative;
+        isolation: isolate;
+    }
+    .vo-onb-ambient-bg {
+        position: absolute;
+        inset: -8px -12px;
+        border-radius: 18px;
+        pointer-events: none;
+        z-index: -1;
+        background:
+            radial-gradient(circle at 16% 24%, rgba(23, 105, 255, 0.10), transparent 52%),
+            radial-gradient(circle at 86% 74%, rgba(6, 182, 212, 0.10), transparent 50%);
+        transition: opacity 650ms cubic-bezier(0.22, 1, 0.36, 1),
+                    transform 650ms cubic-bezier(0.22, 1, 0.36, 1),
+                    filter 650ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-root[data-onb-step="2"] .vo-onb-ambient-bg {
+        transform: translate3d(10px, -4px, 0) scale(1.02);
+        filter: hue-rotate(12deg);
+    }
+    .vo-onb-root[data-onb-step="3"] .vo-onb-ambient-bg {
+        transform: translate3d(18px, 4px, 0) scale(1.03);
+        filter: hue-rotate(28deg);
+    }
+    .vo-onb-root[data-onb-step="4"] .vo-onb-ambient-bg {
+        transform: translate3d(-8px, 6px, 0) scale(1.02);
+        filter: hue-rotate(-14deg);
+    }
+    .vo-onb-root[data-onb-step="5"] .vo-onb-ambient-bg {
+        transform: translate3d(4px, -6px, 0) scale(1.04);
+        filter: hue-rotate(-34deg) saturate(1.15);
+    }
+
+    /* Side-by-Side Stage with Canva-Style Layered Presentation Transitions */
+    .vo-onb-viewport {
+        position: relative;
+        overflow: hidden;
+        transition: height 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-panel {
+        width: 100%;
+        will-change: transform, opacity;
+        transform-origin: center center;
+    }
+    .vo-onb-panel.is-hidden {
+        display: none;
+    }
+    .vo-onb-panel.is-current {
+        display: block;
+        position: relative;
+        z-index: 2;
+    }
+    .vo-onb-panel.is-exiting {
+        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 1;
+        pointer-events: none;
+    }
+    .vo-onb-panel.is-entering {
+        display: block;
+        position: relative;
+        z-index: 2;
+    }
+    .vo-onb-stage {
+        display: grid;
+        grid-template-columns: 1.0fr 1.15fr;
+        gap: 1.2rem;
+        align-items: stretch;
+        min-height: 304px;
+        margin: 0.25rem 0 0.85rem 0;
+    }
+
+    .vo-onb-copy-card {
+        background: rgba(255, 255, 255, 0.90);
+        border: 1px solid rgba(23, 105, 255, 0.14);
+        border-left: 5px solid #1769FF;
+        border-radius: 16px;
+        padding: 1.15rem 1.2rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        box-shadow: 0 6px 22px rgba(16, 35, 75, 0.05);
+    }
+    .vo-onb-icon-orb {
+        width: 46px;
+        height: 46px;
+        border-radius: 13px;
+        background: linear-gradient(135deg, #EFF6FF 0%, #ECFEFF 100%);
+        border: 1px solid rgba(23, 105, 255, 0.20);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.45rem;
+        margin-bottom: 0.65rem;
+        animation: voOnbFloat 3.6s ease-in-out infinite;
+    }
+    .vo-onb-title {
+        margin: 0 0 0.45rem 0;
+        color: #10234B;
+        font-weight: 800;
+        font-size: 1.22rem;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+    }
+    .vo-onb-modules {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.36rem;
+        margin: 0 0 0.7rem 0;
+    }
+    .vo-onb-mod-chip {
+        display: inline-flex;
+        align-items: center;
+        background: #EFF6FF;
+        color: #1769FF;
+        border: 1px solid rgba(23, 105, 255, 0.22);
+        font-size: 0.72rem;
+        font-weight: 700;
+        padding: 0.18rem 0.56rem;
+        border-radius: 7px;
+    }
+    .vo-onb-desc {
+        margin: 0;
+        color: #334155;
+        font-size: 0.89rem;
+        line-height: 1.62;
+    }
+
+    /* Visual Schematic Stage (Right Side) */
+    .vo-onb-visual-card {
+        position: relative;
+        background: linear-gradient(145deg, #0B1935 0%, #10234B 55%, #163063 100%);
+        border: 1px solid rgba(96, 165, 250, 0.24);
+        border-radius: 16px;
+        padding: 1rem 1.05rem;
+        color: #F8FAFC;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 0.7rem;
+        box-shadow: 0 12px 30px rgba(11, 25, 53, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+    }
+    .vo-onb-visual-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.38rem;
+        font-size: 0.67rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #7DD3FC;
+        background: rgba(6, 182, 212, 0.14);
+        border: 1px solid rgba(103, 232, 249, 0.28);
+        border-radius: 999px;
+        padding: 0.18rem 0.55rem;
+        align-self: flex-start;
+    }
+    .vo-onb-wire-grid {
+        display: grid;
+        grid-template-columns: 118px 1fr;
+        gap: 0.65rem;
+        align-items: stretch;
+    }
+    .vo-onb-wire-side {
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(147, 197, 253, 0.22);
+        border-radius: 10px;
+        padding: 0.5rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.32rem;
+    }
+    .vo-onb-wire-nav {
+        font-size: 0.64rem;
+        font-weight: 600;
+        color: #CBD5E1;
+        padding: 0.24rem 0.38rem;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.04);
+    }
+    .vo-onb-wire-nav.is-lit {
+        background: linear-gradient(90deg, #1769FF 0%, #0EA5E9 100%);
+        color: #FFFFFF;
+        font-weight: 700;
+        animation: voOnbPulseGlow 2.4s infinite;
+    }
+    .vo-onb-mini-panel {
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 10px;
+        padding: 0.55rem 0.65rem;
+    }
+    .vo-onb-bar-track {
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+        margin-top: 0.28rem;
+    }
+    .vo-onb-bar-fill {
+        height: 100%;
+        border-radius: 999px;
+        transform-origin: left center;
+        animation: voOnbBarGrow 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .vo-onb-flow-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.35rem;
+        flex-wrap: wrap;
+        font-size: 0.68rem;
+        font-weight: 700;
+        color: #E2E8F0;
+    }
+    .vo-onb-flow-pill {
+        background: rgba(23, 105, 255, 0.26);
+        border: 1px solid rgba(96, 165, 250, 0.38);
+        border-radius: 7px;
+        padding: 0.2rem 0.45rem;
+        color: #E0F2FE;
+    }
+    .vo-onb-draw-path {
+        stroke-dasharray: 320;
+        stroke-dashoffset: 320;
+        animation: voOnbDrawLine 1.1s ease-out forwards;
+    }
+    .vo-onb-dash-flow {
+        stroke-dasharray: 6 6;
+        animation: voOnbDashFlow 1.6s linear infinite;
+    }
+    .vo-onb-bell-anim {
+        display: inline-block;
+        transform-origin: top center;
+        animation: voOnbBellRing 2.4s ease-in-out infinite;
+    }
+    .vo-onb-wave {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 3px;
+        height: 16px;
+    }
+    .vo-onb-wave span {
+        width: 3px;
+        border-radius: 2px;
+        background: #38BDF8;
+        animation: voOnbWaveBar 950ms ease-in-out infinite;
+    }
+    .vo-onb-wave span:nth-child(2) { animation-delay: 140ms; height: 15px; }
+    .vo-onb-wave span:nth-child(3) { animation-delay: 280ms; height: 10px; }
+    .vo-onb-wave span:nth-child(4) { animation-delay: 420ms; height: 14px; }
+
+    /* Step 5 Completion Banner */
+    .vo-onb-done-banner {
+        position: relative;
+        margin-top: 0.85rem;
+        padding: 0.7rem 0.9rem;
+        border-radius: 12px;
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(6, 182, 212, 0.12) 100%);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        color: #065F46;
+        font-weight: 700;
+        font-size: 0.83rem;
+    }
+    .vo-onb-done-check {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: #10B981;
+        color: #FFFFFF;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        animation: voOnbPopCheck 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .vo-onb-sparkle {
+        position: absolute;
+        font-size: 0.75rem;
+        color: #10B981;
+        animation: voOnbSparkle 2s ease-in-out infinite;
+    }
+    .vo-onb-done-banner.is-celebrating {
+        box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.20);
+        border-color: #10B981;
+    }
+    .vo-onb-done-banner.is-celebrating .vo-onb-done-check {
+        transform: scale(1.12);
+        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vo-onb-confetti-layer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: visible;
+    }
+    .vo-onb-confetti-piece {
+        position: absolute;
+        left: 24px;
+        top: 50%;
+        width: 7px;
+        height: 7px;
+        border-radius: 2px;
+        animation: voOnbConfettiBurst 580ms cubic-bezier(0.22, 1, 0.36, 1) var(--vo-delay, 0ms) forwards;
+    }
+
+    /* Footer Controls Styling */
+    .vo-onb-js-prev {
+        width: 100%;
+        min-height: 38px;
+        border-radius: 10px;
+        border: 1px solid rgba(16, 35, 75, 0.14);
+        background: rgba(255, 255, 255, 0.92);
+        color: #10234B;
+        font-size: 0.875rem;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        user-select: none;
+        transition: all 180ms ease;
+        box-shadow: 0 1px 3px rgba(16, 35, 75, 0.05);
+    }
+    .vo-onb-js-prev:hover:not(:disabled) {
+        border-color: rgba(23, 105, 255, 0.42);
+        color: #1769FF;
+        background: #EFF6FF;
+    }
+    .vo-onb-js-prev:disabled,
+    .vo-onb-js-prev.is-disabled {
+        border-color: #E2E8F0;
+        background: #F1F5F9;
+        color: #94A3B8;
+        cursor: not-allowed;
+        box-shadow: none;
+    }
+    button.is-transition-locked {
+        pointer-events: none;
+    }
+    div[class*="st-key-_onb_btn_commit_finish"] {
+        position: fixed !important;
+        left: -9999px !important;
+        top: -9999px !important;
+        width: 1px !important;
+        height: 1px !important;
+        opacity: 0 !important;
+        overflow: hidden !important;
+        pointer-events: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+    .vo-onb-btn-disabled {
+        width: 100%;
+        min-height: 38px;
+        border-radius: 10px;
+        border: 1px solid #E2E8F0;
+        background: #F1F5F9;
+        color: #94A3B8;
+        font-size: 0.84rem;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: not-allowed;
+        user-select: none;
+    }
+    .vo-onb-center-prog {
+        text-align: center;
+        font-size: 0.73rem;
+        font-weight: 700;
+        color: #64748B;
+        margin-bottom: 0.2rem;
+    }
+
+    @media (max-width: 860px) {
+        .vo-onb-stage {
+            grid-template-columns: 1fr;
+            min-height: 0;
+        }
+        .vo-onb-stepper {
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+        }
+        .vo-onb-step-lbl {
+            display: none;
+        }
+        .vo-onb-step-node {
+            justify-content: center;
+            padding: 0.35rem;
+        }
+        .vo-onb-wire-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        [data-testid="stDialog"]:has(.vo-onb-root),
+        [data-testid="stDialog"].vo-onb-backdrop-closing,
+        [data-testid="stDialog"] [role="dialog"]:has(.vo-onb-root),
+        [data-testid="stDialog"] [role="dialog"].vo-onb-closing,
+        .vo-onb-ambient-bg,
+        .vo-onb-viewport,
+        .vo-onb-panel,
+        .vo-onb-panel *,
+        .vo-onb-step-node,
+        .vo-onb-step-badge,
+        .vo-onb-stage,
+        .vo-onb-icon-orb,
+        .vo-onb-wire-nav.is-lit,
+        .vo-onb-bar-fill,
+        .vo-onb-draw-path,
+        .vo-onb-dash-flow,
+        .vo-onb-bell-anim,
+        .vo-onb-wave span,
+        .vo-onb-done-check,
+        .vo-onb-sparkle,
+        .vo-onb-confetti-piece,
+        .vo-onb-prog-fill {
+            animation: none !important;
+            transition: none !important;
+            stroke-dashoffset: 0 !important;
+            transform: none !important;
+        }
+    }
     </style>
     """
     css = css.replace("VAR_SIDEBAR_AND_TOPNAV_CSS", get_sidebar_and_topnav_css())
