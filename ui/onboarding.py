@@ -17,7 +17,6 @@ import streamlit.components.v1 as components
 
 from localization import t
 from services.onboarding_service import (
-    TOTAL_ONBOARDING_STEPS,
     get_onboarding_steps_for_role,
     mark_onboarding_status,
     should_show_onboarding,

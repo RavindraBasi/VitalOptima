@@ -42,6 +42,8 @@ from services.auth_service import (  # noqa: E402
     AuthenticationRequiredError,
     ROLE_ADMIN,
     ROLE_ADMISSION_OFFICER,
+    ROLE_DOCTOR,
+    ROLE_NURSE,
     VALID_ROLES,
     authenticate_user,
     change_user_password,
@@ -406,7 +408,7 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
         """Session-state user impersonation is defeated and logout revokes server sessions."""
         import streamlit as st
 
-        self.assertEqual(VALID_ROLES, {ROLE_ADMIN, ROLE_ADMISSION_OFFICER})
+        self.assertEqual(VALID_ROLES, {ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_NURSE, ROLE_DOCTOR})
 
         # 1. Forged st.session_state claim without a valid server session_token is rejected
         forged_state = {
@@ -502,6 +504,96 @@ class TestR4AuthenticationAndRBAC(unittest.TestCase):
             get_active_admissions(limit=0, actor_user=self.officer_user)
         with self.assertRaises(ValueError):
             get_all_admission_history(limit=5000, actor_user=self.officer_user)
+
+    def test_14_nurse_doctor_admin_rbac_and_http_403_429_api(self):
+        """NURSE, DOCTOR, and ADMIN authenticate and enforce per-role HTTP 403 / 401 / 429."""
+        from fastapi.testclient import TestClient
+        from services.rbac_api import app as rbac_app
+        from services.auth_service import clear_rate_limit_events, check_and_consume_rate_limit
+
+        nurse_uname = f"r4_nurse_{secrets.token_hex(4)}"
+        doctor_uname = f"r4_doc_{secrets.token_hex(4)}"
+        create_new_user(
+            username=nurse_uname,
+            password="NursePass@2026!",
+            role=ROLE_NURSE,
+            full_name="Test Nurse",
+            department="ICU",
+            actor_user=self.admin_user,
+        )
+        create_new_user(
+            username=doctor_uname,
+            password="DoctorPass@2026!",
+            role=ROLE_DOCTOR,
+            full_name="Test Doctor",
+            department="Medicine",
+            actor_user=self.admin_user,
+        )
+        client = TestClient(rbac_app)
+        try:
+            # 1. Unauthenticated request returns HTTP 401
+            self.assertEqual(client.get("/api/beds").status_code, 401)
+
+            # 2. Login as NURSE, DOCTOR; reuse admin session token
+            nurse_login = client.post("/api/auth/login", json={"username": nurse_uname, "password": "NursePass@2026!"})
+            doc_login = client.post("/api/auth/login", json={"username": doctor_uname, "password": "DoctorPass@2026!"})
+            self.assertEqual(nurse_login.status_code, 200)
+            self.assertEqual(doc_login.status_code, 200)
+
+            nurse_hdr = {"Authorization": f"Bearer {nurse_login.json()['session_token']}"}
+            doc_hdr = {"Authorization": f"Bearer {doc_login.json()['session_token']}"}
+            admin_hdr = {"Authorization": f"Bearer {self.admin_user['session_token']}"}
+
+            # 3. NURSE: allowed on /api/beds (200), forbidden (403) on discharge, forecasts, audit-logs, user creation
+            self.assertEqual(client.get("/api/beds", headers=nurse_hdr).status_code, 200)
+            self.assertEqual(
+                client.post("/api/admissions/ADM-NONEXISTENT/discharge", json={"discharge_notes": "x"}, headers=nurse_hdr).status_code,
+                403,
+            )
+            self.assertEqual(client.get("/api/forecasts", headers=nurse_hdr).status_code, 403)
+            self.assertEqual(client.get("/api/audit-logs", headers=nurse_hdr).status_code, 403)
+            self.assertEqual(
+                client.post(
+                    "/api/admin/users",
+                    json={"username": "blocked_u", "password": "TestPass@2026!", "role": ROLE_NURSE, "full_name": "Blocked"},
+                    headers=nurse_hdr,
+                ).status_code,
+                403,
+            )
+
+            # 4. DOCTOR: allowed on /api/beds and /api/forecasts (200), forbidden (403) on audit-logs & admin user mgmt
+            self.assertEqual(client.get("/api/beds", headers=doc_hdr).status_code, 200)
+            self.assertEqual(client.get("/api/forecasts", headers=doc_hdr).status_code, 200)
+            self.assertEqual(client.get("/api/audit-logs", headers=doc_hdr).status_code, 403)
+            self.assertEqual(
+                client.post(
+                    "/api/admin/users",
+                    json={"username": "blocked_u2", "password": "TestPass@2026!", "role": ROLE_NURSE, "full_name": "Blocked"},
+                    headers=doc_hdr,
+                ).status_code,
+                403,
+            )
+
+            # 5. ADMIN: allowed on /api/audit-logs (200)
+            self.assertEqual(client.get("/api/audit-logs", headers=admin_hdr).status_code, 200)
+
+            # 6. Rate-limit exceeded returns HTTP 429 with Retry-After header
+            clear_rate_limit_events("admission_ops", nurse_uname)
+            for _ in range(30):
+                check_and_consume_rate_limit("admission_ops", nurse_uname, actor_role=ROLE_NURSE)
+            rl_resp = client.post(
+                "/api/admissions",
+                json={"patient_id": "PAT-RL", "patient_name": "RL Patient", "department": "Medicine"},
+                headers=nurse_hdr,
+            )
+            self.assertEqual(rl_resp.status_code, 429)
+            self.assertIn("Retry-After", rl_resp.headers)
+        finally:
+            clear_rate_limit_events("admission_ops", nurse_uname)
+            conn = get_sqlite_connection()
+            conn.execute("DELETE FROM users WHERE username IN (?, ?)", (nurse_uname, doctor_uname))
+            conn.commit()
+            conn.close()
 
 
 if __name__ == "__main__":

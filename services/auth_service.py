@@ -66,14 +66,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 class AuthenticationRequiredError(PermissionError):
     """Application-level authorization error raised when a caller is unauthenticated."""
+    status_code: int = 401
 
 
 class AccessDeniedError(PermissionError):
     """Application-level authorization error raised when an authenticated user lacks permission."""
+    status_code: int = 403
 
 
 class RateLimitExceededError(RuntimeError):
     """Application-level throttling error raised when configured operation rate limits are exceeded."""
+    status_code: int = 429
 
     def __init__(
         self,
@@ -138,8 +141,10 @@ def _dispatch_pg_sync(fn):
 # Centralized Role Definitions
 ROLE_ADMIN = "ADMIN"
 ROLE_ADMISSION_OFFICER = "ADMISSION_OFFICER"
+ROLE_NURSE = "NURSE"
+ROLE_DOCTOR = "DOCTOR"
 
-VALID_ROLES = {ROLE_ADMIN, ROLE_ADMISSION_OFFICER}
+VALID_ROLES = {ROLE_ADMIN, ROLE_ADMISSION_OFFICER, ROLE_NURSE, ROLE_DOCTOR}
 
 # Centralized Permissions Matrix
 # Least-privilege role boundaries
@@ -169,7 +174,27 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "admissions.update",
         "admissions.discharge",
         "beds.view",
-    }
+    },
+    ROLE_NURSE: {
+        "admissions.view",
+        "admissions.create",
+        "admissions.update",
+        "beds.view",
+        "analytics.view",
+        "inventory.view",
+    },
+    ROLE_DOCTOR: {
+        "admissions.view",
+        "admissions.create",
+        "admissions.update",
+        "admissions.discharge",
+        "beds.view",
+        "analytics.view",
+        "forecasting.view",
+        "optimization.view",
+        "simulator.view",
+        "inventory.view",
+    },
 }
 
 _RATE_LIMIT_LOCK = threading.RLock()
