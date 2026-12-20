@@ -15,6 +15,7 @@ from services.admission_service import (
     get_active_admissions,
     get_all_departments,
     get_available_beds_for_department,
+    get_designated_isolation_beds,
     get_live_bed_metrics,
     recommend_bed_assignment,
     transfer_patient,
@@ -226,13 +227,17 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
                 sel_type = st.selectbox(t("adm_class_lbl"), ["Emergency", "Elective", "Urgent", "Transfer"], key="admit_sel_type")
             with a_c3:
                 sel_isolation = st.selectbox(
-                    "Isolation Rule",
-                    ["Standard", "Contact Isolation", "Airborne / Negative Pressure"],
+                    t("isolation_rule"),
+                    ["isolation_standard", "isolation_contact", "isolation_airborne"],
+                    format_func=t,
                     key="admit_sel_isolation",
                 )
 
-            iso_required = sel_isolation != "Standard"
-            bed_rec = recommend_bed_assignment(sel_dept, sel_type, isolation_required=iso_required)
+            iso_required = sel_isolation != "isolation_standard"
+            isolation_type = "airborne" if sel_isolation == "isolation_airborne" else "contact"
+            bed_rec = recommend_bed_assignment(
+                sel_dept, sel_type, isolation_required=iso_required, isolation_type=isolation_type
+            )
             if bed_rec.get("recommended"):
                 rec_dept = bed_rec["department"]
                 rec_bed = bed_rec["bed_number"]
@@ -240,10 +245,13 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
                 st.info(f"🤖 **Recommended ({rec_tag}):** **{rec_bed}** in **{rec_dept}**")
                 effective_dept = rec_dept
             else:
-                st.warning(f"⚠️ **Capacity Notice:** {bed_rec.get('reason')}")
+                st.warning(t("isolation_no_bed") if iso_required else f"⚠️ **Capacity Notice:** {bed_rec.get('reason')}")
                 effective_dept = sel_dept
 
             available_beds = get_available_beds_for_department(effective_dept)
+            if iso_required:
+                designated = get_designated_isolation_beds(isolation_type)
+                available_beds = [bed for bed in available_beds if bed.upper() in designated]
             bed_options = ["None (Holding / Outpatient)"] + available_beds
             default_bed_idx = 1 if available_beds else 0
             if bed_rec.get("recommended") and bed_rec.get("bed_number") in available_beds:

@@ -1,5 +1,14 @@
 # VitalOptima
 
+### Isolation bed recommendations
+
+For the simulated admission workflow, configure comma-separated bed IDs in
+`ISOLATION_CAPABLE_BEDS` for contact isolation and `NEGATIVE_PRESSURE_BEDS`
+for airborne isolation. Only explicitly designated, available beds in compatible
+departments are recommended. Empty lists produce no isolation recommendation.
+Use synthetic bed IDs for demonstrations. These settings require local clinical
+verification and do not establish that a bed meets clinical requirements.
+
 ### AI-Assisted Hospital Operations Intelligence & Mathematical Resource Optimization
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB.svg?logo=python&logoColor=white)](https://python.org)

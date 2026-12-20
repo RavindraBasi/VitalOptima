@@ -2497,3 +2497,16 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "spoken_generic_warning": "अस्पताल चेतावनी। कृपया डैशबोर्ड की समीक्षा करें।",
     },
 }
+
+for _language, _labels in {
+    "en": ("Isolation rule", "Standard", "Contact isolation", "Airborne / negative pressure",
+           "No designated isolation bed is available in compatible units."),
+    "te": ("ఐసోలేషన్ నియమం", "సాధారణం", "కాంటాక్ట్ ఐసోలేషన్", "గాలి ద్వారా / నెగటివ్ ప్రెషర్",
+           "అనుకూల విభాగాల్లో ఐసోలేషన్ కోసం కేటాయించిన బెడ్ అందుబాటులో లేదు."),
+    "hi": ("आइसोलेशन नियम", "सामान्य", "संपर्क आइसोलेशन", "वायुजनित / नकारात्मक दबाव",
+           "अनुकूल विभागों में आइसोलेशन के लिए निर्धारित बेड उपलब्ध नहीं है।"),
+}.items():
+    TRANSLATIONS[_language].update(zip(
+        ("isolation_rule", "isolation_standard", "isolation_contact", "isolation_airborne",
+         "isolation_no_bed"), _labels
+    ))

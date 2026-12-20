@@ -4,6 +4,7 @@ Provides ACID-compliant patient registration, safe bed allocation with concurren
 idempotency checking, transactional resource recalculation, bed release upon discharge, and cross-user data synchronization telemetry.
 """
 import re
+import os
 import secrets
 import threading
 import sqlite3
@@ -1352,10 +1353,26 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
     }
 
 
+def get_designated_isolation_beds(isolation_type: str = "contact") -> Set[str]:
+    """Return bed IDs explicitly designated by the hospital for isolation."""
+    variable = {
+        "contact": "ISOLATION_CAPABLE_BEDS",
+        "airborne": "NEGATIVE_PRESSURE_BEDS",
+    }.get(isolation_type)
+    if variable is None:
+        return set()
+    return {
+        bed.strip().upper()
+        for bed in os.getenv(variable, "").split(",")
+        if bed.strip()
+    }
+
+
 def recommend_bed_assignment(
     department: str,
     admission_type: str = "Emergency",
     isolation_required: bool = False,
+    isolation_type: str = "contact",
 ) -> Dict[str, Any]:
     """
     Recommend an optimal bed assignment respecting department compatibility,
@@ -1377,17 +1394,20 @@ def recommend_bed_assignment(
     isolation_restricted_depts = {"ED Adult", "Day Surgery", "Main Theatre"}
     candidates = overflow_map.get(cleaned_dept, [cleaned_dept])
     if isolation_required:
-        # Airborne/contact isolation cannot be placed in open/shared bays
-        iso_candidates = [d for d in candidates if d not in isolation_restricted_depts]
-        if not iso_candidates:
-            iso_candidates = ["Medical ICU", "Surgical ICU", "Medicine"]
-        candidates = iso_candidates
+        candidates = [d for d in candidates if d not in isolation_restricted_depts]
+
+    # Isolation suitability must be explicitly designated by hospital staff.
+    # A bed identifier or its position in a ward cannot establish suitability.
+    isolation_beds = get_designated_isolation_beds(isolation_type) if isolation_required else set()
 
     for idx, cand_dept in enumerate(candidates):
         avail_beds = get_available_beds_for_department(cand_dept)
         if avail_beds:
-            # Prefer highest-numbered private/end-of-ward beds for isolation cases
-            chosen_bed = avail_beds[-1] if isolation_required else avail_beds[0]
+            if isolation_required:
+                avail_beds = [bed for bed in avail_beds if bed.upper() in isolation_beds]
+                if not avail_beds:
+                    continue
+            chosen_bed = avail_beds[0]
             return {
                 "recommended": True,
                 "department": cand_dept,
@@ -1409,7 +1429,11 @@ def recommend_bed_assignment(
         "is_overflow": False,
         "isolation_compliant": not isolation_required,
         "admission_type": admission_type,
-        "reason": f"No available beds in {cleaned_dept} or compatible overflow units.",
+        "reason": (
+            "No designated isolation bed is available in compatible units."
+            if isolation_required
+            else f"No available beds in {cleaned_dept} or compatible overflow units."
+        ),
     }
 
 
