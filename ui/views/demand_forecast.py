@@ -295,8 +295,9 @@ def _render_operational_forecast():
         x=future_str,
         y=upper_envelope,
         mode="lines",
+        name="Upper 90% Bound",
         line=dict(width=0),
-        hoverinfo="none",
+        hoverinfo="x+y",
         showlegend=False
     ))
 
@@ -308,7 +309,7 @@ def _render_operational_forecast():
         fill="tonexty",
         fillcolor="rgba(37, 99, 235, 0.18)",
         name=t("empirical_pi_90"),
-        hoverinfo="none"
+        hoverinfo="x+y"
     ))
 
     # 2. Observed History
@@ -408,3 +409,136 @@ def _render_operational_forecast():
     benchmarks = fc.get_benchmark_metrics()
     if not benchmarks.empty:
         st.dataframe(benchmarks, width="stretch", hide_index=True)
+
+    # Split Conformal Prediction Interval Outputs (90% Nominal)
+    _render_split_conformal_section(
+        fc=fc,
+        selected_dept=selected_dept,
+        capacity_unit=capacity_unit,
+        future_str=future_str,
+        future_vals=future_vals,
+        lower_envelope=lower_envelope,
+        upper_envelope=upper_envelope,
+    )
+
+
+def _render_split_conformal_section(
+    fc: DemandForecaster,
+    selected_dept: str,
+    capacity_unit: str,
+    future_str: list[str],
+    future_vals: list[float],
+    lower_envelope: list[float],
+    upper_envelope: list[float],
+) -> None:
+    """Display calibrated Split Conformal 90% prediction intervals alongside forecasts."""
+    conformal_by_model = fc.metrics.get("conformal_by_model", {})
+    rf_conf = conformal_by_model.get("random_forest", {})
+    ridge_conf = conformal_by_model.get("ridge", {})
+
+    rf_hw = rf_conf.get("conformal_interval_halfwidth", fc.metrics.get("conformal_interval_halfwidth", 0.0))
+    ridge_hw = ridge_conf.get("conformal_interval_halfwidth", 0.0)
+    rf_cov = rf_conf.get("overall_test_coverage_pct", fc.metrics.get("conformal_test_coverage_pct", 0.0))
+    ridge_cov = ridge_conf.get("overall_test_coverage_pct", 0.0)
+
+    peak_idx = int(np.argmax(future_vals)) if future_vals else 0
+    peak_pt = future_vals[peak_idx] if future_vals else 0
+    peak_lo = lower_envelope[peak_idx] if lower_envelope else 0
+    peak_hi = upper_envelope[peak_idx] if upper_envelope else 0
+    peak_ts = future_str[peak_idx] if future_str else "-"
+
+    st.markdown("""
+    <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 1.05rem; margin-top: 1rem; margin-bottom: 0.75rem; overflow-wrap: anywhere;">
+        <h4 style="color: #0F172A; font-weight: 800; font-size: 1.1rem; margin-bottom: 0.25rem;">
+            📐 Split Conformal Prediction Intervals (90% Nominal Target)
+        </h4>
+        <p style="color: #64748B; font-size: 0.85rem; margin: 0;">
+            Each point prediction ŷ is paired with a finite-sample calibrated interval [ŷ − q, ŷ + q] computed exclusively on the 53-day chronological calibration split (α = 0.10, order statistic k = 49 of 53).
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown(f"""
+        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem;">
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">{selected_dept} — Peak 90% Interval</div>
+            <div style="font-size: 1.45rem; font-weight: 800; color: #1E60F2; margin: 0.15rem 0;">
+                [{peak_lo}, {peak_hi}] {capacity_unit}
+            </div>
+            <div style="font-size: 0.72rem; color: #64748B;">Point Forecast: {peak_pt} at {peak_ts}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with c2:
+        st.markdown(f"""
+        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem;">
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Calibrated Split Conformal Half-Width (±q)</div>
+            <div style="font-size: 1.45rem; font-weight: 800; color: #0F172A; margin: 0.15rem 0;">
+                RF: ±{rf_hw} | Ridge: ±{ridge_hw}
+            </div>
+            <div style="font-size: 0.72rem; color: #64748B;">Daily ED arrivals (±q) | Full width: {round(float(rf_hw) * 2, 2)} / {round(float(ridge_hw) * 2, 2)}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with c3:
+        st.markdown(f"""
+        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 92px; padding: 0.75rem 1rem;">
+            <div style="font-size: 0.78rem; font-weight: 600; color: #64748B;">Untouched Test Coverage (55 Days)</div>
+            <div style="font-size: 1.45rem; font-weight: 800; color: #10B981; margin: 0.15rem 0;">
+                RF: {rf_cov}% | Ridge: {ridge_cov}%
+            </div>
+            <div style="font-size: 0.72rem; color: #64748B;">Normal: {rf_conf.get('normal_demand_coverage_pct', '-')}% / {ridge_conf.get('normal_demand_coverage_pct', '-')}% · Surge: {rf_conf.get('peak_surge_coverage_pct', '-')}% / {ridge_conf.get('peak_surge_coverage_pct', '-')}%</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
+
+    col_left, col_right = st.columns([1.25, 1.0], gap="medium")
+    with col_left:
+        st.markdown("##### 7-Day Daily Emergency Arrivals — Split Conformal 90% Intervals")
+        horizon_df = fc.forecast_multi_day_horizon(7)
+        if not horizon_df.empty:
+            cal_q = float(getattr(fc, "_conformal_q", rf_hw or 0.0))
+            interval_view = pd.DataFrame({
+                "Day": horizon_df["horizon_day"].apply(lambda d: f"t+{d}"),
+                "Date": horizon_df["date"],
+                "Point Forecast": horizon_df["predicted_arrivals"],
+                "90% Lower": horizon_df["lower_90_arrivals"],
+                "90% Upper": horizon_df["upper_90_arrivals"],
+                "Half-Width (±)": [round(cal_q * float(np.sqrt(d)), 1) for d in horizon_df["horizon_day"]],
+                "90% Prediction Interval": [
+                    f"[{lo:.1f}, {hi:.1f}]"
+                    for lo, hi in zip(horizon_df["lower_90_arrivals"], horizon_df["upper_90_arrivals"], strict=True)
+                ],
+            })
+            st.dataframe(interval_view, width="stretch", hide_index=True)
+
+    with col_right:
+        st.markdown("##### Model-Wise Split Conformal Calibration Summary")
+        if conformal_by_model:
+            conf_rows = []
+            for label, key in [("Random Forest", "random_forest"), ("Ridge Regression", "ridge")]:
+                entry = conformal_by_model.get(key)
+                if entry:
+                    hw_val = float(entry.get("conformal_interval_halfwidth", 0.0))
+                    conf_rows.append({
+                        "Model": label,
+                        "Cal n (k)": f"{entry.get('calibration_size', '-')} (k={entry.get('order_statistic_index_1based', '-')})",
+                        "Half-Width (±q)": round(hw_val, 2),
+                        "Full Width": round(hw_val * 2.0, 2),
+                        "Nominal %": entry.get("nominal_coverage_pct", 90.0),
+                        "Test Cov %": entry.get("overall_test_coverage_pct", "-"),
+                        "Normal %": entry.get("normal_demand_coverage_pct", "-"),
+                        "Surge %": entry.get("peak_surge_coverage_pct", "-"),
+                    })
+            if conf_rows:
+                st.dataframe(pd.DataFrame(conf_rows), width="stretch", hide_index=True)
+
+    with st.expander(f"📋 Hourly Forecast & 90% Interval Schedule — {selected_dept}", expanded=False):
+        sched_df = pd.DataFrame({
+            "Timestamp": future_str,
+            f"Point Forecast ({capacity_unit})": future_vals,
+            "90% Lower Bound": lower_envelope,
+            "90% Upper Bound": upper_envelope,
+            "90% Prediction Interval": [f"[{lo}, {hi}]" for lo, hi in zip(lower_envelope, upper_envelope, strict=True)],
+        })
+        st.dataframe(sched_df, width="stretch", hide_index=True)
