@@ -1,492 +1,315 @@
-# VitalOptima
+# VitalOptima – Hospital Command Center
 
-### Isolation bed recommendations
+**VitalOptima** is an AI-assisted hospital operations intelligence and resource optimization platform. It helps hospital administrators, bed managers, admission officers, doctors, and nurses track real-time bed occupancy, manage patient admissions and discharges, coordinate mass-casualty surge capacity, forecast incoming demand, optimize bed and nurse schedules, and exchange admission data using **HL7 FHIR R4**.
 
-For the simulated admission workflow, configure comma-separated bed IDs in
-`ISOLATION_CAPABLE_BEDS` for contact isolation and `NEGATIVE_PRESSURE_BEDS`
-for airborne isolation. Only explicitly designated, available beds in compatible
-departments are recommended. Empty lists produce no isolation recommendation.
-Use synthetic bed IDs for demonstrations. These settings require local clinical
-verification and do not establish that a bed meets clinical requirements.
-
-### AI-Assisted Hospital Operations Intelligence & Mathematical Resource Optimization
-
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB.svg?logo=python&logoColor=white)](https://python.org)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.35+-FF4B4B.svg?logo=streamlit&logoColor=white)](https://streamlit.io)
-[![Scikit-Learn](https://img.shields.io/badge/Scikit--Learn-1.3+-F7931E.svg?logo=scikit-learn&logoColor=white)](https://scikit-learn.org)
-[![Google OR-Tools](https://img.shields.io/badge/Google-OR--Tools%20SCIP%2FCBC-EA4335.svg?logo=google&logoColor=white)](https://developers.google.com/optimization)
-[![Database](https://img.shields.io/badge/Database-SQLite%20WAL%20%7C%20PostgreSQL-003B57.svg?logo=sqlite&logoColor=white)](#database-reliability--concurrency)
-[![Automated Tests](https://img.shields.io/badge/Automated%20Tests-420%2B%20Passing-success.svg)](#automated-testing--verification)
-[![Conformal Prediction](https://img.shields.io/badge/Uncertainty-Split%20Conformal%20(90%25)-blueviolet.svg)](#1-time-series-ml--split-conformal-intervals)
-[![Security Audited](https://img.shields.io/badge/Security-PBKDF2%20600k%20%7C%20Audit%20Chain-darkgreen.svg)](#cybersecurity--ai-governance)
-[![Docker](https://img.shields.io/badge/Docker-Non--Root%20Multi--Stage-2496ED.svg?logo=docker&logoColor=white)](#quick-start--docker-deployment)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-VitalOptima is an enterprise-grade hospital operations intelligence and decision-support platform engineered for clinical capacity planning, emergency surge management, and mathematical resource allocation. It integrates leakage-free time-series machine learning, distribution-free split conformal uncertainty intervals, Google OR-Tools Mixed-Integer Linear Programming (MILP), two-stage stochastic programming under demand uncertainty, multi-process ACID concurrency controls, and a cryptographically anchored SHA-256 audit ledger.
+> [!IMPORTANT]
+> **Clinical Decision Support Boundary:** VitalOptima is an administrative and operational decision-support system. It does **not** perform autonomous medical diagnosis or treatment. Operational recommendations and discharge predictions require review by authorized hospital staff before clinical action is taken.
 
 ---
 
 ## Table of Contents
-- [Clinical Decision Support Boundary](#clinical-decision-support-boundary)
-- [Executive Engineering Highlights](#executive-engineering-highlights)
-- [Verified Research & Engineering Benchmark Matrix](#verified-research--engineering-benchmark-matrix)
-- [System Architecture](#system-architecture)
-- [Core Algorithmic Engines](#core-algorithmic-engines)
-  - [1. Time-Series ML & Split Conformal Intervals](#1-time-series-ml--split-conformal-intervals)
-  - [2. Mathematical Optimization (MILP Rigor)](#2-mathematical-optimization-milp-rigor)
-  - [3. Two-Stage Stochastic Optimization](#3-two-stage-stochastic-resource-allocation)
-- [Publication Research Figures](#publication-research-figures)
-- [Database Reliability & Multi-Process Concurrency](#database-reliability--multi-process-concurrency)
-- [Cybersecurity, RBAC & Audit Ledger](#cybersecurity-rbac--audit-ledger)
-- [Operational Failure Resilience](#operational-failure-resilience)
-- [Automated Testing & Verification](#automated-testing--verification)
-- [NFR Performance Benchmarks](#nfr-performance-benchmarks)
-- [Quick Start & Docker Deployment](#quick-start--docker-deployment)
-- [Environment Variables Reference](#environment-variables-reference)
-- [11-Step Clinical Operator Workflow](#11-step-clinical-operator-workflow)
-- [Technical Documentation Suite](#technical-documentation-suite)
-- [License & Open Science](#license--open-science)
+
+1. [Why VitalOptima?](#1-why-vitaloptima)
+2. [Key Features](#2-key-features)
+3. [How the System Works](#3-how-the-system-works)
+4. [HL7 FHIR Integration](#4-hl7-fhir-integration)
+5. [Technology Stack](#5-technology-stack)
+6. [Project Architecture](#6-project-architecture)
+7. [Database and Data Flow](#7-database-and-data-flow)
+8. [Installation and Setup](#8-installation-and-setup)
+9. [How to Use VitalOptima](#9-how-to-use-vitaloptima)
+10. [Testing and Performance Verification](#10-testing-and-performance-verification)
+11. [Repository Structure](#11-repository-structure)
+12. [Future Scope](#12-future-scope)
+13. [Contributing and License](#13-contributing-and-license)
 
 ---
 
-## Clinical Decision Support Boundary
+## 1. Why VitalOptima?
 
-> [!IMPORTANT]
-> **VitalOptima is strictly an administrative operations decision-support platform.**  
-> It assists hospital administrators, nurse supervisors, and bed managers with bed availability tracking, shift staffing allocation, and capacity logistics. It does **NOT** perform autonomous medical diagnosis, clinical triage, or patient prescription. All algorithmic recommendations require review and confirmation by an authorized human clinical supervisor before real patient admissions, discharges, or ward transfers are enacted.
+Hospitals routinely face rapidly changing patient arrivals, uneven ward occupancy, nursing shortages, and unexpected emergencies. When bed availability is tracked manually or across disconnected spreadsheets, teams face:
 
----
+- **Delayed bed assignments** and Emergency Department (ED) overcrowding.
+- **Double-booking risks** when multiple staff assign the same bed simultaneously.
+- **Slow surge response** during mass-casualty or seasonal spikes.
+- **Disconnected external systems** when hospital admission feeds are not synchronized in a healthcare standard.
 
-## Executive Engineering Highlights
-
-VitalOptima has undergone independent, multi-disciplinary engineering audits across software architecture, operations research, machine learning, application security, database reliability, and quality assurance:
-
-1. **Zero-Leakage Time-Series ML:** Autoregressive feature construction strictly uses lagged observations ($t-1, t-7, t-14$); independent 10-fold rolling-origin cross-validation confirms Ridge regression achieves a **32.31% MAE reduction** over persistence ($11.92 \pm 5.28$ vs $17.61 \pm 6.94$, Wilcoxon signed-rank $p = 0.00195$, Durbin-Watson $1.734$).
-2. **Distribution-Free Split Conformal Prediction:** Finite-sample calibrated prediction intervals achieve calibrated coverage ($88.9\%$ on nominal demand days) without parametric Gaussian assumptions.
-3. **Combinatorially Proven MILP Optimization:** Google OR-Tools SCIP/CBC solvers enforce hard physical bed limits, clinical specialty compatibility matrices, and licensed nurse-to-patient acuity ratios. Formulations match exhaustive 1,260-state brute-force global minimums ($820.0$ objective score).
-4. **Forecast-Uncertainty-Aware Stochastic Programming:** Bridges conformal intervals into a Two-Stage Stochastic MILP. Evaluated across 10 random seeds and 150 Monte Carlo trials, achieving a **21.89% ± 4.15% reduction in total operational penalty costs** and a **14.08% ± 5.09% reduction in surge unmet demand**.
-5. **Multi-Process Concurrency & ACID Integrity:** Storage-level partial unique index (`idx_active_bed_occupancy`) verified across independent operating system processes (`multiprocessing.Process`), eliminating double-booking race conditions.
-6. **Cryptographic Audit Ledger & External Anchors:** Append-only SHA-256 Merkle-linked audit hash chain across 1,315+ events; signed external checkpoint anchors detect trailing row truncation attacks.
-7. **NIST SP 800-63B Compliant Authentication:** PBKDF2-HMAC-SHA256 password hashing (600,000 iterations, $448.38\text{ ms}$ work factor) with 5-strike login brute-force lockout (15-minute cooldown).
-8. **Operational Failure Resilience:** Automated failure injection suite verifies graceful degradation under zero ICU beds, 100% nurse absenteeism, external LLM API outages (100% deterministic offline fallback), and solver timeouts.
-9. **Production Observability & Containerization:** Multi-stage non-root container (`vitaloptima:vitaloptima`, UID 10001); standalone CLI storage readiness probe (`scripts/db_readiness.py`) and deep healthcheck probe (`scripts/healthcheck.py`).
+VitalOptima brings live bed tracking, mathematical optimization, demand forecasting, surge playbooks, and HL7 FHIR interoperability into one unified command center.
 
 ---
 
-## Verified Research & Engineering Benchmark Matrix
+## 2. Key Features
 
-| Capability | Module Location | Empirical Benchmark / Verification Evidence | Automated Test Verification |
-| :--- | :--- | :--- | :--- |
-| **Temporal Leakage Prevention** | `models/forecaster.py` | Lags use `shift(1)`; future data perturbation does not alter historical features. | `tests/test_forecast_integrity.py` |
-| **Statistical Model Superiority** | `evaluation/forecasting/` | Ridge MAE $11.92 \pm 5.28$ vs Persistence $17.61 \pm 6.94$ (Wilcoxon $p = 0.00195$, DW $1.734$). | `evaluation/independent_forecast_validation.py` |
-| **Conformal Prediction Calibration** | `models/forecaster.py` | Split conformal intervals guarantee finite-sample coverage ($88.9\%$ nominal coverage). | `tests/test_forecast_integrity.py` |
-| **Global MILP Optimality** | `models/optimizer.py` | Google OR-Tools SCIP solver matches 1,260-state exhaustive brute-force proof ($820.0$). | `tests/test_optimizer_rigor.py` |
-| **Honest Heuristic Labeling** | `models/optimizer.py` | Greedy fallback algorithm is explicitly labeled as a heuristic; produces suboptimal score ($95.0$ vs $85.0$). | `tests/test_optimizer_rigor.py` |
-| **Stochastic Surge Protection** | `models/scenario_optimizer.py` | Two-stage stochastic MILP reduces penalty costs by **21.89% ± 4.15%** and surge unmet demand by **14.08% ± 5.09%** across 10 seeds. | `tests/test_scenario_optimizer.py` |
-| **Disaster Regime Solvability** | `models/scenario_optimizer.py` | Solves 5 disaster regimes (Baseline, +50% surge, 6 lost ICU beds, 27% nurse absenteeism, compound crisis) with global optimality. | `evaluation/stochastic_sensitivity_analysis.py` |
-| **Multi-Process Concurrency** | `db/database.py` | Partial unique index `idx_active_bed_occupancy` tested across separate OS processes (`multiprocessing.Process`). | `tests/test_multiprocess_concurrency.py` |
-| **Corrupted Backup Rejection** | `db/database.py` | Zero-byte, truncated, and corrupted backup files are rejected during restore; live database remains uncorrupted. | `tests/test_database_reliability.py` |
-| **PBKDF2 Password Hashing** | `services/auth_service.py` | PBKDF2-HMAC-SHA256 with 600,000 iterations ($448.38\text{ ms}$ hash latency); rehash-on-login for legacy credentials. | `evaluation/security_benchmarks.py` |
-| **Brute-Force Lockout** | `services/auth_service.py` | 5 consecutive failed login attempts trigger an immediate 15-minute lockout (attempt 6 returns `DENIED`). | `tests/test_cybersecurity_and_governance.py` |
-| **Audit Truncation Detection** | `services/auth_service.py` | External signed anchor checkpoint verification detects tail row deletion attacks. | `evaluation/security_benchmarks.py` |
-| **Operational Failure Robustness** | `models/optimizer.py` | Zero ICU beds (0 misallocations, 100% unmet transparency); zero nurses (0 over-allocations); solver timeout fallback. | `tests/test_operational_failures.py` |
-| **Cross-User Sync Latency** | `services/admission_service.py` | Admission-to-dashboard census cache propagation completes in **1,932.61 ms** ($< 15.0\text{ s}$ target). | `tests/test_rbac_and_admissions.py` |
+- **Hospital Operations Dashboard:** Real-time KPIs for general beds, ICU beds, operating suites, and clinical staffing, paired with arrival forecast charts, optimization comparisons, and active alerts.
+- **Patient Admission & Discharge Management:** Transactional inpatient admission, ward transfer, and discharge workflows with duplicate-request idempotency and bed-level collision protection.
+- **Individual Bed Board & Status Tracking:** Visual grid showing every hospital bed (`Available`, `Occupied`, `Maintenance`, `EVS Cleaning`, `Unavailable` / surge-held), patient details, 6-hour freeing indicators, and FHIR sync badges.
+- **Department Capacity Management:** Tracks total, occupied, available, and unavailable bed counts across hospital departments (`Medicine`, `Surgery`, `Medical ICU`, `Surgical ICU`, `CICU`, `Pediatrics`, `Obstetrics`, `Orthopedics`, `ED Adult`, `ED Pediatric`, `ED Resuscitation`, `Observation`, `Step-Down`, `Intermediate Care`, `Telemetry`, `Day Surgery`).
+- **Surge Mode & Surge Book:** Activates emergency surge protocols (e.g., Mass Casualty, Outbreak), dynamically reserves/reallocates departmental capacity, records a structured Surge Book playbook, and restores baseline capacity when deactivated.
+- **Six-Hour Discharge Predictions:** Estimates how many and which occupied beds are likely to become free in the next 6 hours based on recent census discharge history and admission context—strictly labeled as **forecast-only**.
+- **Forecasting & Resource Optimization:**
+  - **Demand Forecasting:** Ridge Regression and Random Forest time-series models with ~90% split conformal prediction intervals.
+  - **Bed & Resource Optimizer:** Google OR-Tools MILP (`SCIP` / `CBC`) and two-stage stochastic optimization respecting clinical compatibility and nurse-to-patient ratios.
+  - **7-Day Nurse Rostering:** Google OR-Tools CP-SAT shift scheduler enforcing staffing ratios, rest rules, and leave constraints, plus a staff what-if simulator.
+- **AI-Powered Dashboard Summaries:** Natural-language operational Q&A and executive insights (`services/dashboard_summarizer.py`) with deterministic offline fallback (`DeterministicProvider`) when no external LLM API key is configured.
+- **HL7 FHIR R4 Integration:** Bidirectional `Patient`, `Location`, and `Encounter` synchronization with a HAPI FHIR R4 server, automatic retries, and dashboard data-source badges.
+- **Authentication, RBAC & Audit Trail:** PBKDF2-HMAC-SHA256 password hashing, brute-force lockout, rate limiting, role-based access (`ADMIN`, `ADMISSION_OFFICER`, `NURSE`, `DOCTOR`), FastAPI REST RBAC endpoints (`401`/`403`/`429`), and a SHA-256 hash-chained audit log.
+- **Multilingual & Accessible UI:** Full English, Telugu, and Hindi translations (`localization/translations.py`), audio/voice alert cues, mobile-friendly 360px layout, and a replayable 5-step onboarding tour.
 
 ---
 
-## System Architecture
+## 3. How the System Works
+
+### Patient Admission & Bed Allocation
+1. Staff selects a patient, department, and compatible bed (with optional optimizer/isolation recommendations via `ISOLATION_CAPABLE_BEDS` and `NEGATIVE_PRESSURE_BEDS`).
+2. `services/admission_service.py` validates inputs, checks surge-adjusted capacity and bed availability, inserts the `Admitted` row in `patient_admissions`, updates `department_resources`, and queues an outbound FHIR `CREATE` event.
+3. `services/bed_board_service.py` reads the authoritative `patient_admissions` and `department_resources` tables so the Bed Board immediately reflects the bed as **Occupied**.
+
+### Patient Discharge
+1. Authorized staff triggers discharge on an active admission.
+2. `discharge_patient()` marks the admission `Discharged`, decrements `occupied_capacity` and increments `available_capacity` in `department_resources`, and queues an outbound FHIR `UPDATE` (`finished`) event.
+3. The Bed Board immediately releases the bed back to **Available**.
+
+### Surge Mode, Reallocation & Restoration
+1. An administrator activates Surge Mode in `services/surge_service.py` (`ui/surge_book.py`) by selecting a surge type, severity percentage, and affected departments.
+2. `surge_current_state` stores active capacity reductions and playbook actions, and `surge_events` logs the event.
+3. `get_available_beds_for_department()` and `get_bed_board_data()` enforce surge-adjusted capacity—holding reserved beds out of routine admissions and marking them on the Bed Board.
+4. Deactivating Surge Mode clears the active surge hold and restores normal bed availability.
+
+### Six-Hour Discharge Predictions (Forecast-Only)
+- `get_six_hour_discharge_predictions()` inspects recent `hospital_census_daily` discharge averages and active admissions to highlight beds expected to free within `<= 6h`.
+- **Important:** Predicted discharges are **planning indicators only**. They never decrement occupancy, never mark a bed as `Available`, and never trigger a real discharge.
+
+### Inbound & Outbound HL7 FHIR Synchronization
+- **Inbound:** VitalOptima polls HAPI FHIR for `Encounter` resources (`in-progress`, `arrived`, `triaged`, `onleave`, or `finished`), resolves `Patient` and `Location` references to local IDs and existing hospital beds, checks bed safety (available, compatible department, not occupied/maintenance/EVS), and creates or discharges admissions via `admission_service.py` (never writing directly to capacity tables).
+- **Outbound:** Local admissions and discharges are queued in `fhir_sync_queue`. When processed, VitalOptima creates/updates the corresponding `Patient`, `Location`, and `Encounter` resources in HAPI FHIR, stores mappings in `fhir_resource_mappings`, and updates the admission's status to `SYNCED`.
+
+---
+
+## 4. HL7 FHIR Integration
+
+VitalOptima uses **HL7 FHIR R4** (`fhir.resources` + `services/fhir_client.py` + `services/fhir_sync_service.py`) to exchange admission data with an external **HAPI FHIR** server while keeping VitalOptima's local database as the operational source of truth for hospital bed inventory.
+
+- **Mapped Resources:**
+  - `Patient` ↔ local `patient_id` & demographics
+  - `Location` ↔ existing VitalOptima `bed_number` & `department` (no separate FHIR bed inventory is created)
+  - `Encounter` ↔ `patient_admissions.admission_id` (validates inpatient class `IMP` and active/finished status; rejects outpatient `AMB` or invalid bed states)
+- **Sync Visibility & Data Source Badges:** Each occupied bed on the Bed Board displays its origin and sync state:
+  - `LOCAL · SYNCED` / `LOCAL · SYNC PENDING` / `LOCAL · SYNC FAILED` (created in VitalOptima)
+  - `FHIR · SYNCED` (imported from HAPI FHIR)
+- **Retries & Loop Prevention:** Recoverable network/5xx errors retry with exponential backoff up to **3 automatic retries** (`PENDING` → `RETRYING` → `FAILED`), with manual retry in Settings. Inbound events carry `origin="FHIR"` so they are never re-queued outbound in a loop.
+- **Demo Scripts:** Use `scripts/seed_fhir_demo.py` and `scripts/mc3_fhir_demo.py` against a running HAPI FHIR server (`http://localhost:8080/fhir`).
+
+---
+
+## 5. Technology Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend UI** | Streamlit (`>=1.35.0`), Plotly (`>=5.18.0`), Pillow |
+| **REST API (RBAC)** | FastAPI, Pydantic |
+| **Optimization** | Google OR-Tools (`>=9.8.0` — SCIP/CBC MILP & CP-SAT), SciPy |
+| **Machine Learning** | scikit-learn (`>=1.3.0`), Pandas (`>=2.0.0`), NumPy (`>=1.24.0`) |
+| **Healthcare Standard** | HL7 FHIR R4 (`fhir.resources>=7.1.0`), `httpx>=0.27.0`, HAPI FHIR |
+| **Databases** | SQLite (local operational DB), PostgreSQL (`psycopg2-binary`, `sqlalchemy>=2.0.0`) |
+| **Voice / Audio** | `piper-tts` / Web Speech / optional `faster-whisper` |
+| **Testing & Quality** | `pytest>=8.0.0`, `pytest-cov>=4.1.0`, `ruff>=0.3.0`, `bandit`, `mypy` |
+| **Containerization** | Docker & Docker Compose |
+
+---
+
+## 6. Project Architecture
 
 ```mermaid
-flowchart TD
-    subgraph UI_Layer [User Interface Layer - Streamlit 1.35+]
-        Dashboard[Real-Time Census Dashboard]
-        ForecastUI[Time-Series Forecast & Conformal Intervals]
-        OptimizerUI[Resource Allocation & Action Cards]
-        SimulatorUI[Crisis Simulator & Conformal Stochastic MILP]
-        AdmissionsUI[Atomic Bed Booking & Patient Flow]
-        AuditUI[Cryptographic Audit Trail]
+flowchart LR
+    UI["Streamlit UI (app.py, ui/views/*)"] --> Services
+    API["FastAPI RBAC API (services/rbac_api.py)"] --> Services
+
+    subgraph Services ["Application Services (services/)"]
+        Adm["admission_service.py & bed_board_service.py"]
+        Surge["surge_service.py & resource_service.py"]
+        Auth["auth_service.py, auth_session.py & auth_audit.py"]
+        AI["dashboard_summarizer.py & alert_manager.py"]
+        FhirSync["fhir_sync_service.py & fhir_client.py"]
     end
 
-    subgraph Core_Engines [Mathematical & Analytical Engines]
-        Forecaster[Demand Forecaster: Ridge Regression & Random Forest]
-        Conformal[Split Conformal Prediction Interval Engine]
-        MILPOptimizer[Google OR-Tools SCIP / CBC MILP Solver]
-        StochasticOpt[Two-Stage Stochastic Scenario Optimizer]
-        Validator[Independent Mathematical Invariant Validator]
+    subgraph Analytics ["Analytics & Optimization (models/)"]
+        Forecast["forecaster.py (Ridge / RF + Conformal)"]
+        Opt["optimizer.py & scenario_optimizer.py (OR-Tools MILP)"]
+        Roster["nurse_roster.py (OR-Tools CP-SAT)"]
     end
 
-    subgraph Security_Governance [Security & AI Governance]
-        AuthService[PBKDF2-SHA256 600k Auth & 5-Strike Throttling]
-        RBACEngine[16-Permission Least Privilege Role Matrix]
-        AuditChain[SHA-256 Tamper-Evident Hash Chain & Anchors]
-        ToolRegistry[Safe Allowlisted Read-Only Agent Tools]
-    end
-
-    subgraph Storage_Persistence [Storage & Observability Layer]
-        SQLiteStorage[(SQLite WAL Mode + Partial Unique Index)]
-        PostgresSync[(PostgreSQL Secondary Analytics Sync)]
-        OutboxJournal[Reliable Outbox Journal Table]
-        BackupEngine[Online Zero-Downtime Backup CLI]
-        ReadinessProbe[Storage Readiness Probe CLI]
-    end
-
-    UI_Layer --> Core_Engines
-    UI_Layer --> Security_Governance
-    Core_Engines --> Validator
-    Core_Engines --> Storage_Persistence
-    Security_Governance --> Storage_Persistence
+    Services --> Analytics
+    Services --> DB["Operational DB: SQLite (db/vitaloptima.db) + PostgreSQL Sync (db/postgres.py)"]
+    FhirSync <--> HAPI["External HAPI FHIR R4 Server (http://localhost:8080/fhir)"]
 ```
 
----
-
-## Core Algorithmic Engines
-
-### 1. Time-Series ML & Split Conformal Intervals
-
-- **Target Variables:** Models 5 clinical operational streams (`emergency_arrivals`, `admissions`, `icu_admissions`, `bed_occupancy`, `supply_consumption`). The 24h curve is documented as derived circadian weights from daily volumes.
-- **Autoregressive Feature Engineering:** Constructs strictly chronological features: $y_{t-1}, y_{t-7}, y_{t-14}$, rolling 7-day means and standard deviations, day-of-week, and seasonal indicators. All lag operations use `shift(1)` to eliminate lookahead bias.
-- **Seasonal Naive vs. Persistence Discrepancy Resolution:**
-  - In stationary summer/autumn periods, lag-7 autocorrelation is strong ($r_7 = +0.51$), enabling Seasonal Naive to outperform Persistence ($10.29$ vs $16.71$ MAE in Fold 1).
-  - During the late-year winter surge (November–December test split), arrival variance increased by 53% and lag-7 autocorrelation turned negative ($r_7 = -0.08$). Seasonal Naive lagged demand by a full week (MAE $27.13$), whereas Persistence ($t-1$) adapted within 24 hours (MAE $21.38$, $r_1 = +0.48$).
-- **Distribution-Free Split Conformal Prediction:**
-  - Computes nonconformity scores $s_i = |y_i - \hat{y}_i|$ on an untouched calibration split.
-  - Derives conservative finite-sample calibrated margin $\hat{q} = \text{Quantile}\left(s_i, \frac{\lceil(n+1)(1-\alpha)\rceil}{n}\right)$.
-  - Provides distribution-free coverage guarantee: $P(Y_{t+h} \in [\hat{y}_{t+h} - \hat{q}, \hat{y}_{t+h} + \hat{q}]) \ge 1 - \alpha$.
-
-### 2. Mathematical Optimization (MILP Rigor)
-
-- **Mathematical Formulation:**
-  $$\min \sum_{p \in P} W_p \cdot u_p + \sum_{p \in P} \sum_{d \in D} T_{p,d} \cdot x_{p,d} + \sum_{d \in D} S_d \cdot s_d$$
-  Subject to:
-  $$\sum_{d \in \text{Allowed}(p)} x_{p,d} + u_p = \text{Demand}_p \quad \forall p \in P \quad \text{(Demand Conservation)}$$
-  $$\sum_{p \in P} x_{p,d} \le \text{Capacity}_d - \text{Damaged}_d \quad \forall d \in D \quad \text{(Physical Bed Limits)}$$
-  $$\text{Ratio}_d \cdot \sum_{p \in P} x_{p,d} \le \text{Nurses}_d + s_d \quad \forall d \in D \quad \text{(Licensed Staffing Ratios)}$$
-  $$s_d \le \text{MaxSupplemental}_d \quad \forall d \in D \quad \text{(Float Pool Limits)}$$
-  $$x_{p,d} \in \mathbb{Z}_{\ge 0}, \quad u_p \in \mathbb{Z}_{\ge 0}, \quad s_d \in \mathbb{Z}_{\ge 0}$$
-- **Combinatorial Proof:** Exhaustive 1,260-state brute-force exploration in `tests/test_optimizer_rigor.py` confirms that the SCIP solver discovers the exact global minimum ($820.0$).
-- **Independent Validator:** `validate_allocation()` audits bed capacity, compatibility, integer integrality, and demand conservation independently of the solver's internal objective score.
-
-### 3. Two-Stage Stochastic Resource Allocation
-
-- **Formulation:**
-  - **Stage 1 (Pre-Surge Commitment):** Commits base regular nursing shifts $b_d$ before realization of demand uncertainty.
-  - **Stage 2 (Realized Operational Recourse):** Upon realization of scenario $\omega \in \Omega$, executes patient allocations $x_{p,d}^\omega$, records unmet demand $u_p^\omega$, and mobilizes overtime/float staffing $s_d^\omega$.
-  $$\min \sum_{d \in D} C_d^{\text{base}} \cdot b_d + \sum_{\omega \in \Omega} \pi_\omega \left( \sum_{p \in P} W_p \cdot u_p^\omega + \sum_{p \in P}\sum_{d \in D} T_{p,d} \cdot x_{p,d}^\omega + \sum_{d \in D} C_d^{\text{supp}} \cdot s_d^\omega \right)$$
-- **Conformal Scenario Bridge:** Scenarios are generated directly from the conformal halfwidth $\hat{q}$:
-  - Scenario 1 (Expected, $\pi = 0.60$): $\text{Demand}_p$
-  - Scenario 2 (High, $\pi = 0.30$): $\text{Demand}_p + 1\hat{q}_p$
-  - Scenario 3 (Severe Surge, $\pi = 0.10$): $\text{Demand}_p + 2\hat{q}_p$
-- **Multi-Seed Stability:** Evaluated across 10 random seeds ($42, 101, \dots, 909$) and 150 Monte Carlo trials:
-  - **Mean Cost Reduction:** **21.89% ± 4.15%** (range: $15.56\%$ to $27.78\%$).
-  - **Mean Surge Unmet Demand Reduction:** **14.08% ± 5.09%** (range: $9.06\%$ to $21.68\%$).
-- **Disaster Stress Testing:** Successfully tested under 5 extreme regimes: Baseline Operations, +50% Emergency Surge, 6 Damaged ICU Beds, 27% Nurse Absenteeism, and Compound Disaster. All 5 solved with proven global optimality and 100% invariant verification.
+- **`app.py` & `ui/`:** Streamlit entrypoint, navigation router, custom styling, Bed Board, Surge Book, onboarding, and domain views.
+- **`services/`:** Core business logic—admissions, bed board, surge management, RBAC/audit, FHIR sync queue, alerts, and AI summaries.
+- **`models/`:** Forecasting, MILP bed optimization, stochastic scenario optimization, and 7-day nurse rostering.
+- **`db/`:** SQLite schema initialization/migrations (`db/database.py`), PostgreSQL mirror (`db/postgres.py`), and NL2SQL helpers (`db/nlp_query.py`).
+- **`scripts/`:** Readiness checks, backups, FHIR demo seeders, and NFR benchmark/test runners.
 
 ---
 
-## Publication Research Figures
+## 7. Database and Data Flow
 
-The research release includes 9 publication-grade figures exported to `docs/figures/` at 300 DPI:
+VitalOptima uses **SQLite (`db/vitaloptima.db`)** for fast transactional operations with optional **PostgreSQL** synchronization (`DATABASE_URL`, `db/postgres.py`, and `sync_outbox`).
 
-| Figure | Image File | Description |
-|:---:|:---|:---|
-| **Fig 1** | [`docs/figures/fig1_forecast_vs_actual.png`](docs/figures/fig1_forecast_vs_actual.png) | 55-day out-of-sample emergency arrival trajectory: Actuals vs Ridge vs Random Forest. |
-| **Fig 2** | [`docs/figures/fig2_conformal_intervals.png`](docs/figures/fig2_conformal_intervals.png) | Distribution-free split conformal 90% prediction intervals covering real arrivals. |
-| **Fig 3** | [`docs/figures/fig3_model_error_comparison.png`](docs/figures/fig3_model_error_comparison.png) | Rolling-origin MAE and RMSE across Persistence, Seasonal Naive, RF, and Ridge. |
-| **Fig 4** | [`docs/figures/fig4_residual_distribution.png`](docs/figures/fig4_residual_distribution.png) | Residual error distribution and normality diagnostic (Durbin-Watson = 1.734). |
-| **Fig 5** | [`docs/figures/fig5_deterministic_vs_stochastic.png`](docs/figures/fig5_deterministic_vs_stochastic.png) | Boxplots of penalty cost and surge unmet demand: Deterministic vs Stochastic MILP. |
-| **Fig 6** | [`docs/figures/fig6_resource_utilization.png`](docs/figures/fig6_resource_utilization.png) | Unit-level operational census vs licensed staffed capacity across all 13 hospital units. |
-| **Fig 7** | [`docs/figures/fig7_surge_unmet_demand.png`](docs/figures/fig7_surge_unmet_demand.png) | Surge unmet demand reduction percentage across 10 random evaluation seeds. |
-| **Fig 8** | [`docs/figures/fig8_optimization_cost_comparison.png`](docs/figures/fig8_optimization_cost_comparison.png) | Sensitivity curve of expected cost across conformal halfwidth margins ($\hat{q}$). |
-| **Fig 9** | [`docs/figures/fig9_scenario_sensitivity.png`](docs/figures/fig9_scenario_sensitivity.png) | Distribution of policy cost reduction across seeds ($21.89\% \pm 4.15\%$). |
-
-To regenerate all figures:
-```bash
-python evaluation/generate_research_figures.py
-```
+| Table | Responsibility | Authoritative For |
+| :--- | :--- | :--- |
+| `patient_admissions` | Active and historical admissions, bed assignments, FHIR sync fields (`data_source`, `fhir_encounter_id`, `fhir_sync_status`) | **Occupied bed status & active patient occupancy** |
+| `department_resources` | Total, occupied, available, and unavailable bed counts per department | **Aggregate department capacity** |
+| `bed_status` | Individual bed overrides (`Available`, `Maintenance`, `EVS Cleaning`, `Unavailable`) | **Individual non-occupied bed states** |
+| `surge_current_state` & `surge_events` | Active surge mode state, capacity reductions, playbook, and surge history | **Surge capacity holds & restoration** |
+| `fhir_sync_queue` & `fhir_resource_mappings` | Outbound/inbound FHIR operations, retry counts, and external-to-local ID maps | **FHIR sync state & loop/duplicate prevention** |
+| `users`, `user_sessions`, `rate_limit_events`, `audit_logs` | Authentication, RBAC roles, throttling, and hash-chained audit trail | **Security, access control & audit integrity** |
 
 ---
 
-## Database Reliability & Multi-Process Concurrency
+## 8. Installation and Setup
 
-### 1. Storage-Level Invariant Enforcement
-Double-occupancy of hospital beds is prevented at the database engine level via a partial unique index in SQLite WAL mode:
-```sql
-CREATE UNIQUE INDEX IF NOT EXISTS idx_active_bed_occupancy 
-ON patients(bed_number) 
-WHERE status = 'Admitted' AND bed_number IS NOT NULL;
-```
+### Prerequisites
+- **Python 3.11+**
+- **Git**
+- Optional: **Docker / Docker Compose** (only needed if running the containerized app or local HAPI FHIR server)
 
-### 2. Multi-Process Concurrency Verification
-Verified in `tests/test_multiprocess_concurrency.py` using distinct operating system processes (`multiprocessing.Process`):
-- 4 concurrent OS processes competing to admit patients into the same bed result in **exactly 1 winner** and **3 clean `sqlite3.IntegrityError` rejections**.
-- Inter-process discharge immediately clears the partial index, permitting subsequent reassignment.
+### Option A: Local Setup (Python)
 
-### 3. Transactional Outbox Journal
-Mutations are recorded in an append-only `sync_outbox` table with idempotency keys. Replay, monitoring, and synchronization are supported via the CLI:
-```bash
-python scripts/sync_outbox.py --status
-python scripts/sync_outbox.py --replay
-```
+1. **Clone the repository and enter the folder:**
+   ```bash
+   git clone https://github.com/VenkataMadhuSudan/HWA26-RB2W.git
+   cd HWA26-RB2W
+   ```
+2. **Create and activate a virtual environment:**
+   ```powershell
+   # Windows PowerShell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   ```
+   ```bash
+   # Linux / macOS
+   python3 -m venv venv
+   source venv/bin/activate
+   ```
+3. **Install dependencies:**
+   ```bash
+   pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+4. **Configure environment variables:**
+   Copy `.env.example` to `.env` and adjust values as needed:
+   - Local demo mode: `APP_ENV=development`, `SEED_DEMO_USERS=true`
+   - Production mode: `APP_ENV=production`, `SEED_DEMO_USERS=false`, `SESSION_SIGNING_KEY=<64-char-hex-secret>`
+   - Optional integrations: `DATABASE_URL` (PostgreSQL), `FHIR_BASE_URL=http://localhost:8080/fhir`, `GEMINI_API_KEY`, `ISOLATION_CAPABLE_BEDS`, `NEGATIVE_PRESSURE_BEDS`
+5. **Initialize the database & start VitalOptima:**
+   ```bash
+   python -c "from db.database import init_db; init_db()"
+   streamlit run app.py
+   ```
+   Open `http://localhost:8501` in your browser.
+6. **Optional — Start the FastAPI RBAC REST API:**
+   ```bash
+   python -m uvicorn services.rbac_api:app --host 127.0.0.1 --port 8000
+   ```
 
-### 4. Zero-Downtime Backup & Corruption Rejection
-- Backups use SQLite's Online Backup API for non-blocking live snapshots verified via `PRAGMA integrity_check` and SHA-256 checksums.
-- `tests/test_database_reliability.py` confirms that zero-byte, truncated, or tampered backups are rejected during restore without modifying the active database.
+### Option B: Docker Compose (App + HAPI FHIR R4)
 
----
-
-## Cybersecurity, RBAC & Audit Ledger
-
-### 1. Password Security & Rate Limiting
-- **Key Stretching:** PBKDF2-HMAC-SHA256 with 600,000 rounds (OWASP guideline compliant). Hashing latency benchmarked at $448.38\text{ ms}$; constant-time verification ($435.14\text{ ms}$).
-- **Rehash-on-Login:** Legacy accounts hashed at 100,000 rounds are upgraded to 600,000 rounds upon successful login.
-- **5-Strike Lockout:** Monitored via sliding window; 5 consecutive failed attempts trigger an immediate 15-minute account lockout (`status = 'DENIED'`).
-
-### 2. Role-Based Access Control (RBAC) Matrix
-Privileges are enforced via defense-in-depth permission checks (`has_permission(role, permission)`):
-
-| Permission | `ADMIN` | `ADMISSION_OFFICER` | Unauthorized / `GUEST` |
-|:---|:---:|:---:|:---:|
-| `settings.view` | **ALLOWED** | **DENIED** | **DENIED** |
-| `users.manage` | **ALLOWED** | **DENIED** | **DENIED** |
-| `audit.view` | **ALLOWED** | **DENIED** | **DENIED** |
-| `admissions.create` | **ALLOWED** | **ALLOWED** | **DENIED** |
-| `admissions.discharge` | **ALLOWED** | **ALLOWED** | **DENIED** |
-| `beds.view` | **ALLOWED** | **ALLOWED** | **DENIED** |
-
-### 3. Merkle-Linked Cryptographic Audit Chain
-Each audit event computes an append-only SHA-256 hash:
-$$\text{record\_hash}_i = \text{SHA256}(\text{prev\_hash}_i \parallel \text{timestamp}_i \parallel \text{actor} \parallel \text{role} \parallel \text{action} \parallel \text{target} \parallel \text{status} \parallel \text{details})$$
-- Validated across 1,315+ events (`verify_audit_log_chain()`).
-- External signed anchor checkpoints (`export_audit_chain_checkpoint()`) immediately detect trailing row truncation attacks.
-
-### 4. AI Tool Isolation & Injection Prevention
-- LLM agents are strictly limited to an allowlist of 7 read-only analytical functions.
-- Parameter signature reflection (`inspect.signature`) strips arbitrary injected kwargs (e.g. `DROP TABLE`, `rm -rf`) prior to execution.
-- Direct invocation of unauthorized tools outside the allowlist is blocked with explicit denial errors.
-
----
-
-## Operational Failure Resilience
-
-VitalOptima includes an automated operational failure test suite (`tests/test_operational_failures.py`) verifying system resilience under 5 critical crisis regimes:
-
-| Failure Vector | Simulated Crisis Condition | Defense Mechanism | Verified Outcome |
-|:---|:---|:---|:---:|
-| **Zero Available ICU Beds** | 12 ICU Critical patients arrive; 0 ICU beds available | Compatibility matrix prohibits ward overflow | 0 ICU misallocated; 12 recorded as unmet demand |
-| **Total Nurse Absenteeism** | 30 patients arrive; 0 nurses in Internal Medicine | Staffing ratio constraints enforce $0.20 \times \text{patients} \le 0$ | 0 patients admitted; empty beds left unallocated |
-| **External LLM Outage** | Third-party LLM returns 500 error / invalid API key | Decoupled architecture routes to `DeterministicProvider` | 100% offline structured analytics; zero exceptions |
-| **Bed Collision Contention** | Concurrent race condition targeting same active bed | Partial unique index `idx_active_bed_occupancy` | `IntegrityError` rejection; reassignment on discharge |
-| **Solver Timeout / Infeasibility**| Solver exceeds time limit or library unavailable | Python Priority Heuristic fallback with honest labeling | Demand conserved ($28=28$); optimality declared `False` |
-
----
-
-## Automated Testing & Verification
-
-VitalOptima maintains a comprehensive automated test suite (`420+` pytest unit, integration, security, UI, and end-to-end tests) covering >70% of the backend/logic modules (`services/`, `models/`, `db/`, `src/`, `localization/`):
+`docker-compose.yml` starts both `vitaloptima-decision-engine` (`http://localhost:8501`) and `vitaloptima-hapi-fhir` (`http://localhost:8080/fhir`):
 
 ```bash
-# Run the full test suite with one command
-python -m pytest
-
-# Run the full test suite with backend coverage report (NFR >= 60% target)
-python -m pytest --cov=services --cov=models --cov=db --cov=src --cov=localization --cov-report=term-missing
-
-# Run the end-to-end Phase-2 main user flow integration test
-python -m pytest tests/test_nfr_e2e_user_flow.py -v
-
-# Run HL7 FHIR R4 integration test suite
-python -m pytest tests/test_fhir_integration.py -v
-
-# Static lint & security checks
-ruff check .
-bandit -r models services db src -c pyproject.toml -ll
+docker compose up -d --build
 ```
 
----
-
-## NFR Performance Benchmarks
-
-Verify that 200-bed optimization (MILP, Two-Stage Stochastic MILP, Time-Indexed MILP, and 7-day CP-SAT Nurse Roster) completes under **10 seconds** and dashboard refresh completes under **3 seconds**:
-
+To run only HAPI FHIR locally alongside a bare-metal `streamlit run app.py`:
 ```bash
-python scripts/benchmark_nfr.py
-# Or JSON output:
-python scripts/benchmark_nfr.py --json
+docker compose up -d hapi-fhir
 ```
 
 ---
 
-## Performance & NFR Verification
+## 9. How to Use VitalOptima
 
-VitalOptima provides automated Non-Functional Requirement (NFR) verification scripts for performance benchmarking and production-code test coverage:
+1. **Sign In:** Log in via the login screen (e.g., `ADMIN`, `ADMISSION_OFFICER`, `NURSE`, or `DOCTOR` accounts provisioned by Admin).
+2. **Command Center Dashboard:** Review live bed/staff KPIs, arrival forecasts, active alerts, Before-vs-After optimization metrics, and the embedded **Live Bed Management** board.
+3. **Admission Workspace (Admission Officer / Clinical Staff):** Admit patients to compatible available beds, review 6-hour discharge predictions, transfer or discharge patients, and trigger **Sync FHIR**.
+4. **Resource Management & Surge Book:** Update ward capacities and activate/deactivate **Surge Mode** to reallocate beds and review the operational playbook.
+5. **Demand Forecasting & Nurse Rostering:** Inspect forecast validation metrics, ~90% conformal intervals, and generate a 7-day constraint-checked nurse roster or test staff what-if scenarios.
+6. **Optimization & What-If Simulator:** Run MILP bed allocation or stress-test hospital capacity under surge scenarios.
+7. **AI Insights & Historical Records:** Ask operational questions in natural language or query historical records safely.
+8. **Settings:** Manage users/roles, review the SHA-256 audit log, switch languages (English / Telugu / Hindi), replay onboarding, or inspect and retry the **HL7 FHIR Exchange & Sync Queue**.
 
-### 1. Backend Performance Benchmark (`scripts/nfr_benchmark.py`)
-- **200-Bed Optimization (`< 10s`)**: Executes `models.optimizer.ResourceOptimizer.optimize_bed_allocation` across a 200-bed, 5-department hospital configuration (`ICU`, `Surgery`, `Internal Medicine`, `Pediatrics`, `Emergency`) using `time.perf_counter()`. Requires `OPTIMAL` or `FEASIBLE` solver status, independent allocation verification (`is_verified=True`), and execution strictly under **10 seconds**.
-- **Dashboard Data Refresh (`< 3s`)**: Measures the pure backend dashboard data-layer pipeline (`get_bed_board_data`, `get_all_departments`, `get_six_hour_discharge_predictions`, `get_live_bed_metrics`, `get_live_staffing_metrics`, `get_dashboard_optimization_snapshot`, `get_recent_forecasts_snapshot`, and `AlertManager.get_active_alerts`) after clearing Streamlit caches so fresh database/service execution is timed (not browser rendering). Requires execution strictly under **3 seconds** without modifying production patient records.
+---
 
-### 2. Code Coverage Verification (`pytest-cov`, `>= 60%`)
-- Coverage is measured across the production backend packages (`services`, `models`, `db`, `src`) using `pytest-cov` while excluding test files and benchmark scripts, with `--cov-report=term-missing` and `--cov-fail-under=60`.
+## 10. Testing and Performance Verification
 
-### 3. Running NFR Checks
+### Automated Test Suites & Coverage (`pytest`)
+Run the full automated suite with coverage verification (`>= 60%` across `services`, `models`, `db`, `src`):
 
 ```powershell
-# Run performance benchmark independently
-python scripts/nfr_benchmark.py
-
-# Run full pytest suite with >= 60% coverage enforcement
 $env:APP_ENV="testing"; python -m pytest tests/ --cov=services --cov=models --cov=db --cov=src --cov-report=term-missing --cov-fail-under=60
-
-# Run both checks sequentially via the single PowerShell NFR runner
-.\scripts\run_nfr_checks.ps1
 ```
 
-### 4. Interpreting `PASS` vs `FAIL`
-- **PASS**: Exit code `0` — 200-bed optimization solved (`OPTIMAL`/`FEASIBLE`) in `< 10s`, backend dashboard data refresh completed in `< 3s`, all pytest tests passed, and combined coverage across `services`, `models`, `db`, and `src` is `>= 60%`.
-- **FAIL**: Non-zero exit code — at least one performance threshold was exceeded, a solver/data-loader check failed, one or more tests failed, or measured coverage fell below `60%`.
+Targeted domain suites:
+```powershell
+$env:APP_ENV="testing"; python -m pytest tests/test_r1_surge_and_bed_validation.py tests/test_r2_validation_and_rostering.py tests/test_fhir_integration.py tests/test_r4_auth_rbac.py tests/test_localization.py -v
+```
 
----
+### Performance Benchmark & Single NFR Runner
+- **Performance Benchmark (`scripts/nfr_benchmark.py`):** Verifies 200-bed MILP optimization completes in `< 10s` and fresh (cache-cleared) backend dashboard data refresh completes in `< 3s`.
+  ```bash
+  python scripts/nfr_benchmark.py
+  ```
+- **Unified Windows PowerShell Runner (`scripts/run_nfr_checks.ps1`):** Runs `scripts/nfr_benchmark.py` followed by `pytest --cov`.
+  ```powershell
+  .\scripts\run_nfr_checks.ps1
+  ```
+- **Lint Check:**
+  ```bash
+  ruff check .
+  ```
 
-## Quick Start & Docker Deployment
-
-### One-Command Local Setup & Launch
-
+### Live HAPI FHIR Demonstration
+With HAPI FHIR running at `http://localhost:8080/fhir`:
 ```bash
-# Setup venv (if needed), install deps, initialize DB, verify readiness, and launch on :8501
-./start.sh
-
-# Run setup verification + NFR performance benchmark without starting the server
-./start.sh --check
-
-# Run full pytest suite with backend coverage
-./start.sh --test
-```
-
-### One-Command Docker Compose (App + HAPI FHIR R4)
-
-```bash
-# Launch VitalOptima + HAPI FHIR R4 server with one command (defaults to evaluation/demo mode)
-docker compose up -d --build
-
-# For strict production mode, copy .env.example to .env, set APP_ENV=production,
-# SEED_DEMO_USERS=false, and a strong 64-hex SESSION_SIGNING_KEY, then run:
-docker compose up -d --build
-
-# Run standalone database readiness probe inside container
-docker exec vitaloptima-decision-engine python scripts/db_readiness.py --json
-
-# Run deep healthcheck probe
-docker exec vitaloptima-decision-engine python scripts/healthcheck.py
-
-# Access application dashboard
-# Open http://localhost:8501 in your browser
-```
-
-### Bare-Metal Setup
-
-```bash
-# 1. Clone repository
-git clone https://github.com/VenkataMadhuSudan/HWA26-RB2W.git
-cd HWA26-RB2W
-
-# 2. Initialize virtual environment (Python 3.11+ required)
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-
-# 3. Install dependencies
-pip install --upgrade pip
-pip install -r requirements.txt
-
-# 4. Configure environment (optional for local dev; required for production)
-cp .env.example .env
-
-# 5. Initialize database schema & seed baseline resources
-python -c "from db.database import init_db; init_db()"
-
-# 6. Verify database storage readiness
-python scripts/db_readiness.py
-
-# 7. Launch Streamlit operations dashboard
-streamlit run app.py
+python scripts/seed_fhir_demo.py
+python scripts/mc3_fhir_demo.py
 ```
 
 ---
 
-## Environment Variables Reference
+## 11. Repository Structure
 
-| Variable | Default / Example | Required In | Description |
-| :--- | :--- | :--- | :--- |
-| `APP_ENV` | `development` (`production` / `staging`) | All | Controls strict security mode & demo-user seeding. |
-| `SEED_DEMO_USERS` | `true` in dev, `false` in prod | All | Enables/disables seeded demo accounts and quick-demo UI. Must be `false` in production. |
-| `SESSION_SIGNING_KEY` | 64-char hex (`secrets.token_hex(32)`) | Production / Staging | HMAC signing secret for server-side session integrity. |
-| `APP_PORT` | `8501` | Optional | Streamlit server port used by `start.sh`. |
-| `HOSPITAL_NAME` | `"City General Hospital"` | Optional | Hospital display name in top status bar. |
-| `DB_PRIMARY_ENGINE` | `auto` (`sqlite` / `postgres`) | Optional | Selects SQLite WAL or PostgreSQL as primary database engine. |
-| `DATABASE_URL` | `postgresql://...` | Optional (Cloud PG) | Neon/PostgreSQL connection string; falls back to SQLite when unset. |
-| `SQLITE_BUSY_TIMEOUT_MS` | `15000` | Optional | SQLite lock wait timeout in milliseconds. |
-| `FHIR_BASE_URL` | `http://localhost:8080/fhir` | Optional (R3) | HAPI FHIR R4 server base URL (`http://hapi-fhir:8080/fhir` in Docker). |
-| `FHIR_VERSION` | `R4` | Optional (R3) | FHIR specification version. |
-| `FHIR_TIMEOUT_SECONDS` | `10.0` | Optional (R3) | HTTP request timeout for FHIR client calls. |
-| `FHIR_MAX_RETRIES` | `3` | Optional (R3) | Automatic retry limit for recoverable FHIR sync failures. |
-| `FHIR_AUTH_TOKEN` | _(empty)_ | Optional (R3) | Bearer token when connecting to an authenticated FHIR server. |
-| `GEMINI_API_KEY` / `XAI_API_KEY` | _(empty)_ | Optional | Cloud LLM keys for What-If & AI Insights (deterministic fallback works offline with no key). |
-| `RATE_LIMIT_LOGIN_ATTEMPTS` | `5` | Optional (R4) | Failed login attempts before 15-minute account lockout. |
-| `RATE_LIMIT_LOGIN_IP_ATTEMPTS` | `15` | Optional (R4) | Failed login attempts per IP before throttling. |
-| `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `900` | Optional (R4) | Sliding window duration (seconds) for login throttling. |
-| `RATE_LIMIT_ADMISSION_MAX_REQUESTS` | `30` | Optional (R4) | Max admission mutations per user per window. |
-| `RATE_LIMIT_ADMISSION_WINDOW_SECONDS` | `60` | Optional (R4) | Sliding window duration (seconds) for admission rate limiting. |
-| `RATE_LIMIT_USER_MGMT_MAX_REQUESTS` | `20` | Optional (R4) | Max admin user-management mutations per window. |
-| `RATE_LIMIT_USER_MGMT_WINDOW_SECONDS` | `60` | Optional (R4) | Sliding window duration (seconds) for user-management rate limiting. |
+```text
+VitalOptima/
+├── app.py                     # Main Streamlit application & role-based router
+├── config.py                  # Paths, timezone, FHIR, rate-limit & env config
+├── docker-compose.yml         # VitalOptima + HAPI FHIR R4 container setup
+├── Dockerfile                 # Multi-stage non-root container build
+├── requirements.txt           # Python runtime & dev dependencies
+├── pyproject.toml             # Project metadata, ruff, bandit & pytest settings
+├── .env.example               # Environment configuration template
+├── db/                        # SQLite schema/migrations, PostgreSQL sync & NL2SQL
+├── models/                    # Forecaster, MILP, stochastic optimizer & nurse roster
+├── services/                  # Admissions, bed board, surge, RBAC/API, FHIR, alerts, AI
+├── ui/                        # Streamlit styles, bed board, surge book & view panels
+├── localization/              # English, Telugu & Hindi translation dictionaries
+├── data/                      # Baseline hospital datasets & preprocessing scripts
+├── scripts/                   # DB readiness, backups, FHIR demos & NFR benchmarks
+├── tests/                     # Unit, integration, security, UI & E2E test suites
+└── docs/                      # Architecture, audit & methodology documentation
+```
 
 ---
 
-## 11-Step Clinical Operator Workflow
+## 12. Future Scope
 
-1. **Authentication:** Log in via rate-limited, PBKDF2-authenticated login screen (`ADMIN` or `ADMISSION_OFFICER`).
-2. **Census Monitoring:** Review real-time bed occupancy across Internal Medicine, Surgery, ICU, Pediatrics, and Emergency units.
-3. **Demand Forecasting:** Review 24-hour diurnal arrival forecasts with calibrated 90% conformal prediction intervals.
-4. **Bottleneck Identification:** Flag saturated departments, nurse staffing deficits, and offline/damaged beds.
-5. **MILP Bed Allocation:** Solve Mixed-Integer Linear Program for incoming patients; verify 0 clinical compatibility violations.
-6. **Time-Indexed Planning:** Evaluate multi-period shift allocation across Morning, Evening, and Night horizons.
-7. **Crisis Simulation:** Model a mass-casualty surge (+50% arrivals, 6 offline ICU beds) in the What-If Simulator.
-8. **Conformal Stochastic MILP:** Execute two-stage stochastic optimization across Expected, High, and Surge scenarios.
-9. **Staffing Mobilization:** Authorize regular nurse allocations and emergency float-pool overtime.
-10. **Atomic Admission:** Admit patients with database-level partial unique index protection against duplicate bed assignments.
-11. **Cryptographic Audit Checkpoint:** Export signed SHA-256 audit chain anchor to detect trailing row deletion attacks.
+- Real-time HL7 FHIR Subscription/webhook push notifications instead of polling-based inbound discovery.
+- Automated Playwright browser E2E CI gate and Lighthouse accessibility checks across all views.
+- Expanded external multi-hospital dataset benchmarks and automated PostgreSQL schema migration tooling.
 
 ---
 
-## Technical Documentation Suite
+## 13. Contributing and License
 
-Exhaustive technical documentation, mathematical models, and verification logs are maintained in `docs/`:
-
-| Document | Purpose & Scope |
-|:---|:---|
-| [`docs/ENGINEERING_AUDIT.md`](docs/ENGINEERING_AUDIT.md) | Exhaustive baseline audit classifying 13 defects across severity levels. |
-| [`docs/FINAL_VALIDATION_AUDIT.md`](docs/FINAL_VALIDATION_AUDIT.md) | Independent audit matrix tracking findings VAL-01 to VAL-11 with 100% resolution. |
-| [`docs/RESEARCH_RELEASE.md`](docs/RESEARCH_RELEASE.md) | Formal research release manifest, 9 publication figures, and data manifests. |
-| [`docs/EXTERNAL_VALIDATION_PLAN.md`](docs/EXTERNAL_VALIDATION_PLAN.md) | Multi-center transfer protocol: MIMIC-IV-ED, NHS England A&E, and CDC NSSP. |
-| [`docs/STOCHASTIC_OPTIMIZATION_VALIDATION.md`](docs/STOCHASTIC_OPTIMIZATION_VALIDATION.md) | Multi-seed stability analysis (10 seeds, 150 trials) and disaster stress testing. |
-| [`docs/INDEPENDENT_SECURITY_AUDIT.md`](docs/INDEPENDENT_SECURITY_AUDIT.md) | PBKDF2 benchmarks, 5-strike lockout, RBAC boundaries, and audit anchor truncation. |
-| [`docs/OPERATIONAL_FAILURE_TESTS.md`](docs/OPERATIONAL_FAILURE_TESTS.md) | Failure injection results across zero-bed, zero-nurse, and API outage regimes. |
-| [`docs/DEPLOYMENT_VERIFICATION.md`](docs/DEPLOYMENT_VERIFICATION.md) | Docker containerization, non-root security policy, and readiness CLI specifications. |
-| [`docs/FORECASTING_METHODOLOGY.md`](docs/FORECASTING_METHODOLOGY.md) | Time-series mathematical taxonomy, zero-leakage pipeline, and conformal calibration. |
-| [`docs/FORECAST_BENCHMARK.md`](docs/FORECAST_BENCHMARK.md) | Multi-fold rolling-origin benchmark: Ridge vs. Random Forest vs. Persistence. |
-| [`docs/OPTIMIZATION_MATHEMATICAL_MODEL.md`](docs/OPTIMIZATION_MATHEMATICAL_MODEL.md) | Formal MILP model: decision variables, hard constraints, and penalty matrices. |
-| [`docs/OPTIMIZATION_BENCHMARK.md`](docs/OPTIMIZATION_BENCHMARK.md) | Combinatorial brute-force proof ($820.0$) and greedy fallback comparison ($85.0$ vs $95.0$). |
-| [`docs/RESEARCH_EVALUATION.md`](docs/RESEARCH_EVALUATION.md) | Empirical evaluation of Two-Stage Stochastic MILP under demand uncertainty. |
-| [`docs/DATABASE_RELIABILITY.md`](docs/DATABASE_RELIABILITY.md) | Partial unique indexing, multi-process concurrency, and outbox journal architecture. |
-| [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) | PBKDF2 hashing, 5-strike throttling, 16-permission RBAC, and audit anchor checkpoints. |
-| [`docs/AI_GOVERNANCE.md`](docs/AI_GOVERNANCE.md) | Read-only tool governance, argument schema validation, and deterministic offline fallback. |
-| [`docs/TESTING_STRATEGY.md`](docs/TESTING_STRATEGY.md) | Multi-tier test pyramid, CI/CD quality gates, and flakiness prevention policies. |
-| [`docs/DEPLOYMENT_GUIDE.md`](docs/DEPLOYMENT_GUIDE.md) | Production Docker, compose manifests, backup/restore CLI, and operator workflow. |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Enterprise system topology, component interactions, and data flow diagrams. |
-| [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) | Transparent scope disclosures, synthetic profiles, and single-database boundaries. |
-| [`docs/FINAL_ENGINEERING_REPORT.md`](docs/FINAL_ENGINEERING_REPORT.md) | Final release sign-off and defect resolution matrix. |
-
----
-
-## License & Open Science
-
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
-
-All research experiments, datasets, figures, and benchmark reproduction scripts are released openly for academic review, healthcare operations research, and reproducible open science.
+- **Contributing:** Create a feature branch, keep changes scoped, ensure `ruff check .` and relevant `pytest` suites pass, and open a pull request into `main`.
+- **License:** No `LICENSE` file is currently present in this repository. Add a `LICENSE` file at the repository root before public distribution if an open-source license (such as MIT) is intended.
