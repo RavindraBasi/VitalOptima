@@ -86,37 +86,6 @@ def show_simulator():
         has_key = is_grok or is_gemini_or_openai
         active_gemini_key = raw_key_clean if has_key else None
 
-        if is_grok:
-            engine_status_badge = "🟢 xAI Grok-2 Active (Cloud LLM)"
-        elif has_key:
-            engine_status_badge = "🟢 Google Gemini AI Active"
-        else:
-            engine_status_badge = "⚪ Local Deterministic Engine (Zero-Key Mode)"
-
-        with st.expander(f"✨ AI Engine Settings: {engine_status_badge}", expanded=False):
-            st.markdown("""
-            <div style="font-size: 0.84rem; color: #475569; margin-bottom: 0.5rem; line-height: 1.4;">
-                Connect an <b>xAI Grok (XAI_API_KEY)</b> or <b>Google Gemini API Key</b> to enable dynamic generative AI reasoning and custom table generation for any arbitrary disaster scenario.
-                <br>If no key is entered, VitalOptima runs using its built-in deterministic clinical physics model (100% offline).
-            </div>
-            """, unsafe_allow_html=True)
-            k_col1, k_col2 = st.columns([3, 1])
-            with k_col1:
-                entered_key = st.text_input(
-                    "Enter xAI Grok or Gemini API Key:",
-                    value="",
-                    type="password",
-                    placeholder="xai-... or AIzaSy...",
-                    label_visibility="collapsed",
-                    key="sim_gemini_key_input"
-                )
-            with k_col2:
-                if st.button(t("pe_save_key"), width="stretch", key="save_gemini_key_btn"):
-                    st.session_state["gemini_api_key"] = entered_key.strip()
-                    st.success(t("pe_key_saved"))
-                    st.rerun()
-            st.markdown("<div style='font-size: 0.78rem; color: #64748B; margin-top: 0.25rem;'>Add <code>XAI_API_KEY</code> to <code>.env</code> to activate xAI Grok. Zero-key mode runs our local hospital model.</div>", unsafe_allow_html=True)
-
         # Quick Example Inquiries Chips
         st.markdown(f"<p style='font-size: 0.82rem; font-weight: 700; color: #475569; margin-bottom: 0.4rem;'>{t('sim_quick_chips')}</p>", unsafe_allow_html=True)
 

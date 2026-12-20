@@ -24,6 +24,7 @@ from ui.navigation import (
     ADMISSION_REGISTER_PAGE,
     ADMISSION_ROSTER_PAGE,
     ADMISSION_SECTION_BY_PAGE,
+    ADMISSION_SETTINGS_PAGE,
     LEGACY_ADMISSION_WORKSPACE_PAGE,
 )
 from services.auth_service import get_current_user, has_permission
@@ -105,16 +106,16 @@ with st.sidebar:
     # Define Navigation Options based on Centralized RBAC
     if current_user["role"] == "ADMISSION_OFFICER":
         from services.admission_service import get_active_admissions
-        active_admission_count = len(get_active_admissions())
+        active_admission_count = len(get_active_admissions(actor_user=current_user))
         nav_options = [
             ADMISSION_REGISTER_PAGE,
             ADMISSION_ROSTER_PAGE,
             ADMISSION_MATRIX_PAGE,
         ]
         nav_display_labels = {
-            ADMISSION_REGISTER_PAGE: t("adm_tab_register"),
-            ADMISSION_ROSTER_PAGE: t("adm_tab_roster", count=active_admission_count),
-            ADMISSION_MATRIX_PAGE: t("adm_tab_matrix"),
+            ADMISSION_REGISTER_PAGE: t("adm_nav_register"),
+            ADMISSION_ROSTER_PAGE: t("adm_nav_roster", count=active_admission_count),
+            ADMISSION_MATRIX_PAGE: t("adm_nav_matrix"),
         }
     else:
         # ADMIN has full executive, analytics, forecasting, optimization, and auditing access
@@ -128,6 +129,7 @@ with st.sidebar:
             "Decision Log",
             "Inventory Forecasting",
             "Historical Data & Records",
+            "Live Alert Demonstration",
         ]
         nav_label_keys = {
             "Dashboard": "nav_dashboard",
@@ -139,6 +141,7 @@ with st.sidebar:
             "Decision Log": "nav_decision_log",
             "Inventory Forecasting": "nav_inventory",
             "Historical Data & Records": "nav_historical",
+            "Live Alert Demonstration": "nav_live_alert_demo",
             "Settings": "nav_settings",
         }
         nav_display_labels = {
@@ -158,7 +161,11 @@ with st.sidebar:
         "Decision Log": "nav_btn_decisions",
         "Inventory Forecasting": "nav_btn_inventory",
         "Historical Data & Records": "nav_btn_records",
+        "Live Alert Demonstration": "nav_btn_live_alert_demo",
         "Admission Workspace": "nav_btn_admission",
+        ADMISSION_REGISTER_PAGE: "nav_btn_adm_register",
+        ADMISSION_ROSTER_PAGE: "nav_btn_adm_roster",
+        ADMISSION_MATRIX_PAGE: "nav_btn_adm_matrix",
     }
 
     with st.container(key="sidebar_nav_menu"):
@@ -185,6 +192,17 @@ with st.sidebar:
         ):
             if not is_settings_active:
                 st.session_state["current_page"] = "Settings"
+                st.rerun()
+    elif current_user.get("role") == "ADMISSION_OFFICER":
+        is_settings_active = (st.session_state.get("current_page") == ADMISSION_SETTINGS_PAGE)
+        if st.button(
+            "⚙️",
+            key="btn_sidebar_settings",
+            help=t("nav_settings"),
+            type="primary" if is_settings_active else "secondary",
+        ):
+            if not is_settings_active:
+                st.session_state["current_page"] = ADMISSION_SETTINGS_PAGE
                 st.rerun()
 
 # --- Main View Router with Defense-in-Depth Permission Verification ---
@@ -248,6 +266,12 @@ elif active_view in ["Historical Data & Records", "PostgreSQL Explorer"]:
     else:
         from ui.views.postgres_explorer import show_historical_data_view
         show_historical_data_view()
+elif active_view == "Live Alert Demonstration":
+    if not has_permission(current_user, "audit.view"):
+        st.error(t("access_denied"))
+    else:
+        from ui.views.live_alert_demo import show_live_alert_demo
+        show_live_alert_demo()
 elif active_view in ["Settings", "Settings & Access Management"]:
     if not has_permission(current_user, "users.manage"):
         st.error(t("access_denied"))
@@ -449,4 +473,9 @@ if current_user and current_user.get("role") == "ADMIN":
 if current_user:
     from ui.onboarding import render_onboarding_if_needed
     render_onboarding_if_needed(current_user)
+    try:
+        from ui.alert_audio_panel import render_post_view_audio_bridge
+        render_post_view_audio_bridge()
+    except Exception:
+        pass
 

@@ -86,9 +86,8 @@ def show_ai_insights():
     </div>
     """)
 
-    # Status Bar & Grok Config Popover
-    col_stat1, col_stat2 = st.columns([3, 1])
-    with col_stat1:
+    # Status Bar
+    if True:
         if has_grok:
             st.html(f"""
             <div style="background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 8px; padding: 0.55rem 0.9rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.85rem;">
@@ -122,25 +121,6 @@ def show_ai_insights():
                 </span>
             </div>
             """)
-
-    with col_stat2:
-        with st.popover(t("ai_engine_settings_btn")):
-            st.markdown(t("ai_engine_config_title"))
-            key_input = st.text_input(
-                t("ai_api_key_label"),
-                value=st.session_state["runtime_xai_key"],
-                type="password",
-            )
-            model_input = st.selectbox(
-                t("ai_model_id_label"),
-                options=["gemini-2.5-flash", "gemini-2.0-flash", "grok-2-latest", "grok-beta"],
-                index=0
-            )
-            if st.button(t("ai_apply_settings_btn"), type="primary", width="stretch"):
-                st.session_state["runtime_xai_key"] = key_input.strip()
-                st.session_state["selected_xai_model"] = model_input
-                st.success(t("ai_settings_saved"))
-                st.rerun()
 
     # Section Tabs (Concise, Visual, Action-Driven)
     tab_b, tab_c, tab_d, tab_e = st.tabs([

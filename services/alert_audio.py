@@ -20,10 +20,20 @@ from services.alert_classifier import (
 )
 from services.alert_manager import localize_alert
 
+SEVERITY_EMERGENCY = "EMERGENCY"
+
 SPEECH_LOCALE_MAP: Dict[str, str] = {
     "en": "en-IN",
     "te": "te-IN",
     "hi": "hi-IN",
+}
+
+AUDIO_PRIORITY_RANK: Dict[str, int] = {
+    SEVERITY_EMERGENCY: -1,
+    SEVERITY_CRITICAL: 0,
+    SEVERITY_WARNING: 1,
+    SEVERITY_INFO: 2,
+    SEVERITY_SUCCESS: 3,
 }
 
 PREF_SOUND_ENABLED = "audio_sound_enabled"
@@ -84,9 +94,9 @@ def set_temporary_mute(muted: bool, db_path=None) -> Dict[str, Any]:
 
 
 def severity_to_sound_mode(severity: str) -> str:
-    """Maps Stage 1 severity to Web Audio tone mode."""
+    """Maps Stage 1 severity (including EMERGENCY) to Web Audio tone mode."""
     sev = str(severity or "").upper()
-    if sev == SEVERITY_CRITICAL:
+    if sev in (SEVERITY_CRITICAL, SEVERITY_EMERGENCY):
         return "critical_buzzer"
     if sev == SEVERITY_WARNING:
         return "warning_tone"
@@ -114,9 +124,19 @@ def build_spoken_announcement(alert: Dict[str, Any], lang: Optional[str] = None)
             return t("spoken_generic_critical", lang=code)
         return t("spoken_generic_warning", lang=code)
 
-    loc_title, _, _, _ = localize_alert(alert, lang=code)
-    if sev == SEVERITY_CRITICAL:
-        return f"{t('spoken_critical_prefix', lang=code)} {loc_title}. {t('spoken_check_dashboard', lang=code)}"
+    loc_title, loc_desc, _, _ = localize_alert(alert, lang=code)
+    if sev in (SEVERITY_CRITICAL, SEVERITY_EMERGENCY):
+        prefix_key = "spoken_emergency_prefix" if (sev == SEVERITY_EMERGENCY and "spoken_emergency_prefix" in TRANSLATIONS.get(code, {})) else "spoken_critical_prefix"
+        desc_key = str(alert.get("description_key", ""))
+        include_desc = (
+            bool(desc_key)
+            and desc_key in TRANSLATIONS.get(code, {})
+            and bool(loc_desc)
+            and loc_desc.strip() != loc_title.strip()
+            and len(loc_desc.strip()) <= 140
+        )
+        body = f"{loc_title}. {loc_desc.strip().rstrip('.')}." if include_desc else f"{loc_title}."
+        return f"{t(prefix_key, lang=code)} {body} {t('spoken_check_dashboard', lang=code)}"
     if sev == SEVERITY_WARNING:
         return f"{t('spoken_warning_prefix', lang=code)} {loc_title}. {t('spoken_review_alert', lang=code)}"
     if sev == SEVERITY_SUCCESS:
@@ -130,9 +150,10 @@ def detect_new_audio_alerts(
     initialize_baseline: bool = False,
     lang: Optional[str] = None,
     prefs: Optional[Dict[str, Any]] = None,
+    include_read: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Set[str]]:
     """
-    Detects newly generated CRITICAL/WARNING alerts eligible for one-time audio playback.
+    Detects newly generated EMERGENCY/CRITICAL/WARNING alerts eligible for audio playback.
     - When `initialize_baseline=True`, snapshots existing active alerts without queuing them.
     - When muted or both sound & voice are disabled, marks alerts seen without queuing backlog.
     """
@@ -159,11 +180,13 @@ def detect_new_audio_alerts(
 
         if audio_off:
             continue
-        if a.get("is_read") or a.get("is_dismissed") or a.get("is_resolved"):
+        if a.get("is_dismissed") or a.get("is_resolved"):
+            continue
+        if not include_read and a.get("is_read"):
             continue
 
         sev = str(a.get("severity", SEVERITY_INFO)).upper()
-        if sev not in (SEVERITY_CRITICAL, SEVERITY_WARNING):
+        if sev not in (SEVERITY_EMERGENCY, SEVERITY_CRITICAL, SEVERITY_WARNING):
             continue
 
         alert_lang = a.get("test_lang") if a.get("test_lang") in SPEECH_LOCALE_MAP else code
@@ -181,7 +204,7 @@ def detect_new_audio_alerts(
             "spoken_text": spoken_text,
             "audio_data_uri": audio_data_uri,
             "locale": alert_locale,
-            "priority_rank": SEVERITY_RANK.get(sev, 9),
+            "priority_rank": AUDIO_PRIORITY_RANK.get(sev, SEVERITY_RANK.get(sev, 9)),
             "is_test": bool(a.get("is_test", False)),
         })
 

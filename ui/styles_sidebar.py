@@ -57,6 +57,22 @@ _SIDEBAR_ICON_PATHS = {
         '<line x1="20" y1="8" x2="20" y2="14"/>'
         '<line x1="17" y1="11" x2="23" y2="11"/>'
     ),
+    "nav_btn_adm_register": (
+        '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="8.5" cy="7" r="4"/>'
+        '<line x1="20" y1="8" x2="20" y2="14"/>'
+        '<line x1="17" y1="11" x2="23" y2="11"/>'
+    ),
+    "nav_btn_adm_roster": (
+        '<rect x="5" y="3" width="14" height="18" rx="2"/>'
+        '<line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="9" y1="12" x2="15" y2="12"/>'
+        '<line x1="9" y1="16" x2="13" y2="16"/>'
+    ),
+    "nav_btn_adm_matrix": (
+        '<path d="M3 7v11"/><path d="M21 18v-5a2 2 0 0 0-2-2H3"/>'
+        '<path d="M3 14h18"/><circle cx="7.5" cy="10.5" r="2"/>'
+    ),
 }
 
 
@@ -275,27 +291,33 @@ def get_sidebar_and_topnav_css() -> str:
 
     div[class*="st-key-btn_top_nav_notifications"] button::before {
         content: "";
-        width: 18px;
-        height: 18px;
-        display: inline-block;
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: 26px;
+        height: 26px;
+        display: block;
         background-repeat: no-repeat;
         background-position: center;
         background-size: contain;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%230F172A' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9'/%3E%3Cpath d='M13.73 21a2 2 0 0 1-3.46 0'/%3E%3C/svg%3E");
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='none' stroke='%230F172A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9'/%3E%3Cpath d='M13.73 21a2 2 0 0 1-3.46 0'/%3E%3C/svg%3E");
     }
 
     div[class*="st-key-btn_top_nav_notifications"] button::after {
         content: "";
         position: absolute;
-        top: 6px;
-        right: 7px;
+        top: 5px;
+        right: 5px;
         width: 8px;
         height: 8px;
         border-radius: 50%;
         background: #EF4444;
         border: 1.5px solid #FFFFFF;
+        z-index: 2;
     }
 
+    div[class*="st-key-btn_top_nav_notifications"] button > div,
     div[class*="st-key-btn_top_nav_notifications"] button p {
         position: absolute !important;
         width: 1px !important;
@@ -306,6 +328,8 @@ def get_sidebar_and_topnav_css() -> str:
         clip: rect(0, 0, 0, 0) !important;
         white-space: nowrap !important;
         border: 0 !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
     }
 
     [data-testid="stSidebar"] div[class*="st-key-btn_sidebar_settings"] button {

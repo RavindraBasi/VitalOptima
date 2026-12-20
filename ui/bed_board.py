@@ -174,12 +174,15 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
             str(bed.get("department", "Unknown"))
         )
 
-        patient_name = html.escape(
-            str(
-                bed.get("patient_name")
-                or "No active patient"
-            )
-        )
+        raw_patient_name = bed.get("patient_name")
+        if raw_patient_name:
+            display_patient = str(raw_patient_name)
+        elif status_value == "Occupied":
+            display_patient = "Inpatient Occupied"
+        else:
+            display_patient = "No active patient"
+
+        patient_name = html.escape(display_patient)
 
         status = html.escape(str(status_value))
         data_source = str(bed.get("data_source") or "LOCAL").upper()
@@ -201,7 +204,7 @@ def _render_bed_grid(beds, columns_per_row=6, freeing_bed_ids=None):
             f"Bed: {bed_number}\n"
             f"Department: {department}\n"
             f"Status: {status_value}\n"
-            f"Patient: {bed.get('patient_name') or 'No active patient'}\n"
+            f"Patient: {display_patient}\n"
             f"Patient ID: {bed.get('patient_id') or 'N/A'}{source_line}",
             quote=True
         )
