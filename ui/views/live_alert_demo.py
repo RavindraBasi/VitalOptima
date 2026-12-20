@@ -16,7 +16,7 @@ import streamlit as st
 from config import HOSPITAL_NAME, get_system_timestamp
 from localization import t
 from services.alert_audio import get_audio_preferences
-from services.alert_classifier import SEVERITY_CRITICAL, SEVERITY_WARNING
+from services.alert_classifier import SEVERITY_WARNING
 from services.alert_manager import localize_alert
 from ui.alert_center import SEVERITY_STYLE
 from services.live_alert_demo_service import (

@@ -14,7 +14,6 @@ from config import get_ist_now
 from services.alert_classifier import (
     DEFAULT_ALERT_THRESHOLDS,
     SEVERITY_CRITICAL,
-    SEVERITY_INFO,
     SEVERITY_WARNING,
     classify_capacity_risk,
     classify_forecast_event,
