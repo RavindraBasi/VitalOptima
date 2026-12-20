@@ -116,33 +116,75 @@ def get_shift_demand_shares() -> Dict[str, float]:
 
 
 def load_7day_forecast_demand(
-    forecast_csv: Optional[Path] = None,
+    forecast_csv: Optional[Union[Path, str]] = None,
+    strict: bool = True,
 ) -> Dict[str, Any]:
     """
     Consumes the 7-day forecasted patient demand from ml_outputs/forecast_next_days.csv
     (produced by VitalOptima's forecasting pipeline) and returns dates, daily ED arrivals,
     daily inpatient admissions, and ICU admissions.
+    Handles external file paths outside PROJECT_ROOT and rejects incomplete forecast CSVs
+    rather than silently substituting baseline averages.
     """
-    path = forecast_csv or (PROJECT_ROOT / "ml_outputs" / "forecast_next_days.csv")
-    if path.exists():
-        df = pd.read_csv(path).head(7)
-        if not df.empty and "forecast_emergency_arrivals" in df.columns:
-            return {
-                "source": str(path.relative_to(PROJECT_ROOT)),
-                "start_date": str(df["date"].iloc[0]) if "date" in df.columns else None,
-                "dates": df["date"].astype(str).tolist() if "date" in df.columns else [],
-                "daily_ed_arrivals": [float(x) for x in df["forecast_emergency_arrivals"]],
-                "daily_admissions": [float(x) for x in df.get("forecast_admissions", pd.Series([48.0] * len(df)))],
-                "daily_icu_admissions": [float(x) for x in df.get("forecast_icu_admissions", pd.Series([4.5] * len(df)))],
-                "shift_shares": get_shift_demand_shares(),
-            }
+    explicit_path = forecast_csv is not None
+    raw_path = Path(forecast_csv) if explicit_path else (PROJECT_ROOT / "ml_outputs" / "forecast_next_days.csv")
+    path = raw_path.resolve()
+    try:
+        source_label = str(path.relative_to(PROJECT_ROOT.resolve()))
+    except ValueError:
+        source_label = str(path)
+
+    if not path.exists():
+        if explicit_path:
+            raise FileNotFoundError(f"Forecast CSV not found: {path}")
+        return {
+            "source": "default_baseline",
+            "is_fallback": True,
+            "fallback_reason": f"Forecast file not found at {source_label}",
+            "start_date": None,
+            "dates": [],
+            "daily_ed_arrivals": [178.0] * 7,
+            "daily_admissions": [48.0] * 7,
+            "daily_icu_admissions": [4.5] * 7,
+            "shift_shares": get_shift_demand_shares(),
+        }
+
+    df = pd.read_csv(path).head(7)
+    required_cols = ("forecast_emergency_arrivals", "forecast_admissions", "forecast_icu_admissions")
+    missing_cols = [col for col in required_cols if col not in df.columns]
+    null_cols = [col for col in required_cols if col in df.columns and df[col].isna().any()]
+    if df.empty or missing_cols or null_cols:
+        detail = []
+        if df.empty:
+            detail.append("file has 0 data rows")
+        if missing_cols:
+            detail.append(f"missing required column(s): {', '.join(missing_cols)}")
+        if null_cols:
+            detail.append(f"null values in column(s): {', '.join(null_cols)}")
+        err_msg = f"Incomplete forecast CSV '{source_label}': {'; '.join(detail)}."
+        if strict:
+            raise ValueError(err_msg)
+        return {
+            "source": "default_baseline",
+            "is_fallback": True,
+            "fallback_reason": err_msg,
+            "missing_columns": missing_cols,
+            "start_date": None,
+            "dates": [],
+            "daily_ed_arrivals": [178.0] * 7,
+            "daily_admissions": [48.0] * 7,
+            "daily_icu_admissions": [4.5] * 7,
+            "shift_shares": get_shift_demand_shares(),
+        }
+
     return {
-        "source": "default_baseline",
-        "start_date": None,
-        "dates": [],
-        "daily_ed_arrivals": [178.0] * 7,
-        "daily_admissions": [48.0] * 7,
-        "daily_icu_admissions": [4.5] * 7,
+        "source": source_label,
+        "is_fallback": False,
+        "start_date": str(df["date"].iloc[0]) if "date" in df.columns else None,
+        "dates": df["date"].astype(str).tolist() if "date" in df.columns else [],
+        "daily_ed_arrivals": [float(x) for x in df["forecast_emergency_arrivals"]],
+        "daily_admissions": [float(x) for x in df["forecast_admissions"]],
+        "daily_icu_admissions": [float(x) for x in df["forecast_icu_admissions"]],
         "shift_shares": get_shift_demand_shares(),
     }
 
@@ -1012,6 +1054,7 @@ class NurseRosterOptimizer:
             raise RuntimeError("OR-Tools CP-SAT is required for nurse roster optimization.")
 
         t0 = time.perf_counter()
+        solve_deadline = t0 + max(0.15, float(self.time_limit_seconds))
         active_pol = (
             WorkforcePolicy.from_dict(policy)
             if isinstance(policy, dict)
@@ -1052,17 +1095,22 @@ class NurseRosterOptimizer:
         departments = list(DEPT_NURSE_RATIOS.keys())
 
         if not has_float:
-            # Exact department decomposition: solve each department independently
+            # Exact department decomposition: solve each department within the shared deadline
             assignments: List[Dict[str, Any]] = []
             roster_grid: Dict[str, Dict[str, str]] = {n.nurse_id: {dl: "OFF" for dl in day_labels} for n in nurses}
             nurse_shift_counts: Dict[str, int] = {n.nurse_id: 0 for n in nurses}
             nurse_night_counts: Dict[str, int] = {n.nurse_id: 0 for n in nurses}
             assigned_per_slot: Dict[Tuple[int, str, str], int] = {}
             sub_statuses: List[str] = []
+            phase_statuses_by_dept: Dict[str, Dict[str, str]] = {}
             all_optimal = True
             total_obj = 0.0
 
-            for dept in departments:
+            for dept_idx, dept in enumerate(departments):
+                depts_remaining = max(1, len(departments) - dept_idx)
+                rem_total = max(0.05, solve_deadline - time.perf_counter())
+                dept_deadline = time.perf_counter() + (rem_total / depts_remaining)
+
                 dept_nurses = [n for n in nurses if n.home_department == dept]
                 dept_reqs = {k: v for k, v in requirements.items() if k[2] == dept}
                 sub = self._solve_subproblem(
@@ -1075,9 +1123,11 @@ class NurseRosterOptimizer:
                     max_shifts_per_week=eff_max_shifts_global,
                     max_consecutive_nights=eff_max_nights,
                     policy=active_pol,
+                    deadline=dept_deadline,
                 )
                 sub_statuses.append(sub["status"])
-                all_optimal = all_optimal and sub["is_optimal"]
+                phase_statuses_by_dept[dept] = dict(sub.get("phase_statuses", {}))
+                all_optimal = all_optimal and bool(sub["is_optimal"])
                 total_obj += sub["objective_value"]
                 if sub["status"] not in ("OPTIMAL", "FEASIBLE"):
                     return self._build_infeasible_result(
@@ -1098,6 +1148,21 @@ class NurseRosterOptimizer:
 
             status_name = "OPTIMAL" if all_optimal else "FEASIBLE"
             is_optimal = all_optimal
+            phase_statuses_summary: Dict[str, Any] = {
+                "decomposed_by_department": phase_statuses_by_dept,
+                "shortfall": "OPTIMAL" if all(
+                    ps.get("shortfall") in ("OPTIMAL", "FIXED_ZERO", "NOT_APPLICABLE")
+                    for ps in phase_statuses_by_dept.values()
+                ) else "FEASIBLE",
+                "workforce_activation": "OPTIMAL" if all(
+                    ps.get("workforce_activation") == "OPTIMAL"
+                    for ps in phase_statuses_by_dept.values()
+                ) else "FEASIBLE",
+                "fairness": "OPTIMAL" if all(
+                    ps.get("fairness") == "OPTIMAL"
+                    for ps in phase_statuses_by_dept.values()
+                ) else "FEASIBLE",
+            }
         else:
             sub = self._solve_subproblem(
                 nurses=nurses,
@@ -1109,6 +1174,7 @@ class NurseRosterOptimizer:
                 max_shifts_per_week=eff_max_shifts_global,
                 max_consecutive_nights=eff_max_nights,
                 policy=active_pol,
+                deadline=solve_deadline,
             )
             if sub["status"] not in ("OPTIMAL", "FEASIBLE"):
                 return self._build_infeasible_result(
@@ -1128,6 +1194,7 @@ class NurseRosterOptimizer:
             status_name = sub["status"]
             is_optimal = sub["is_optimal"]
             total_obj = sub["objective_value"]
+            phase_statuses_summary = dict(sub.get("phase_statuses", {}))
 
         solve_ms = round((time.perf_counter() - t0) * 1000, 1)
 
@@ -1272,6 +1339,7 @@ class NurseRosterOptimizer:
         return {
             "status": status_name,
             "is_optimal": is_optimal,
+            "phase_statuses": phase_statuses_summary,
             "objective_value": round(float(total_obj), 1),
             "solver": "Google OR-Tools CP-SAT",
             "solve_time_ms": solve_ms,
@@ -1345,8 +1413,12 @@ class NurseRosterOptimizer:
         max_shifts_per_week: int,
         max_consecutive_nights: int,
         policy: Optional[WorkforcePolicy] = None,
+        deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Three-phase lexicographic CP-SAT solve enforcing WorkforcePolicy."""
+        """Three-phase lexicographic CP-SAT solve enforcing WorkforcePolicy within one shared deadline."""
+        sub_start = time.perf_counter()
+        sub_deadline = deadline if deadline is not None else (sub_start + max(0.15, float(self.time_limit_seconds)))
+        total_sub_budget = max(0.15, sub_deadline - sub_start)
         pol = policy or WorkforcePolicy()
         shift_dur = max(1, pol.shift_duration_hours)
         forbidden = compute_forbidden_transitions(pol.min_rest_hours, shift_dur)
@@ -1534,26 +1606,40 @@ class NurseRosterOptimizer:
             model.Add(max_n == 0)
             model.Add(min_n == 0)
 
-        # Phase 1: Minimize total shortfall (solves to proven optimal almost instantly!)
+        # Phase 1: Minimize total shortfall (solves to proven optimal almost instantly)
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = self.num_workers
         solver.parameters.random_seed = 42
 
+        phase_statuses: Dict[str, str] = {}
+        fallback_solver: Optional[Any] = None
+        fallback_obj_val = 0.0
+
         total_sf_expr = sum(shortfall_vars) if shortfall_vars else 0
         if not require_full_coverage and shortfall_vars:
             model.Minimize(total_sf_expr)
-            solver.parameters.max_time_in_seconds = max(2.0, self.time_limit_seconds * 0.6)
+            rem_1 = max(0.02, sub_deadline - time.perf_counter())
+            solver.parameters.max_time_in_seconds = min(rem_1, max(0.02, total_sub_budget * 0.45))
             status_1 = solver.Solve(model)
+            phase_statuses["shortfall"] = solver.StatusName(status_1)
             if status_1 not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                return {"status": solver.StatusName(status_1), "is_optimal": False, "objective_value": float("inf")}
+                return {
+                    "status": solver.StatusName(status_1),
+                    "is_optimal": False,
+                    "phase_statuses": phase_statuses,
+                    "objective_value": float("inf"),
+                }
             opt_shortfall = int(round(solver.ObjectiveValue()))
             is_sf_optimal = status_1 == cp_model.OPTIMAL
+            fallback_solver = solver
+            fallback_obj_val = float(10000 * opt_shortfall)
 
-            # Lock shortfall at proven optimum for Phase 2 fairness polish
+            # Lock shortfall at solved bound for Phase 1b and Phase 2
             model.Add(total_sf_expr == opt_shortfall)
         else:
             opt_shortfall = 0
             is_sf_optimal = True
+            phase_statuses["shortfall"] = "FIXED_ZERO" if require_full_coverage else "NOT_APPLICABLE"
 
         # Lower bound on active nurses when full coverage is achieved
         total_req_here = sum(requirements[(d, s, dp)]["required_nurses"] for d in range(num_days) for s in SHIFT_NAMES for dp in departments)
@@ -1561,16 +1647,26 @@ class NurseRosterOptimizer:
             lb_active = min(len(is_active_vars), int(math.ceil(total_req_here / max_shifts_per_week)))
             model.Add(sum(is_active_vars) >= lb_active)
 
-        # Phase 1b: Minimize active workforce only (pure prefix-packing -> solves in milliseconds)
-        model.Minimize(sum(activation_penalties))
+        # Phase 1b: Minimize active workforce only (pure prefix-packing -> solves quickly)
         solver1b = cp_model.CpSolver()
         solver1b.parameters.num_search_workers = self.num_workers
         solver1b.parameters.random_seed = 42
-        solver1b.parameters.max_time_in_seconds = max(1.5, self.time_limit_seconds * 0.4)
-        status_1b = solver1b.Solve(model)
-        if status_1b in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            opt_act_cost = int(round(solver1b.ObjectiveValue()))
-            model.Add(sum(activation_penalties) <= opt_act_cost)
+        rem_1b = sub_deadline - time.perf_counter()
+        is_act_optimal = False
+        status_1b = cp_model.UNKNOWN
+        if rem_1b > 0.015 or fallback_solver is None:
+            model.Minimize(sum(activation_penalties))
+            solver1b.parameters.max_time_in_seconds = max(0.02, rem_1b * 0.55)
+            status_1b = solver1b.Solve(model)
+            phase_statuses["workforce_activation"] = solver1b.StatusName(status_1b)
+            if status_1b in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                opt_act_cost = int(round(solver1b.ObjectiveValue()))
+                model.Add(sum(activation_penalties) <= opt_act_cost)
+                is_act_optimal = status_1b == cp_model.OPTIMAL
+                fallback_solver = solver1b
+                fallback_obj_val = float(10000 * opt_shortfall + opt_act_cost)
+        else:
+            phase_statuses["workforce_activation"] = "SKIPPED_TIMEOUT"
 
         # Comparable-group active workload spread (Department + Employment Type + Contracted Hours)
         group_spread_vars: List[Any] = []
@@ -1608,23 +1704,35 @@ class NurseRosterOptimizer:
         solver2 = cp_model.CpSolver()
         solver2.parameters.num_search_workers = self.num_workers
         solver2.parameters.random_seed = 42
-        solver2.parameters.max_time_in_seconds = max(0.8, min(1.5, self.time_limit_seconds * 0.3))
-        status_2 = solver2.Solve(model)
+        rem_2 = sub_deadline - time.perf_counter()
+        if rem_2 > 0.015 or fallback_solver is None:
+            fairness_cap = max(0.25, min(1.5, total_sub_budget * 0.35))
+            solver2.parameters.max_time_in_seconds = max(0.02, min(rem_2, fairness_cap))
+            status_2 = solver2.Solve(model)
+            phase_statuses["fairness"] = solver2.StatusName(status_2)
+        else:
+            status_2 = cp_model.UNKNOWN
+            phase_statuses["fairness"] = "SKIPPED_TIMEOUT"
 
+        is_fair_optimal = status_2 == cp_model.OPTIMAL
         if status_2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             active_solver = solver2
-            status_name = "OPTIMAL" if (is_sf_optimal and status_2 == cp_model.OPTIMAL) else (
-                "OPTIMAL" if (is_sf_optimal and opt_shortfall >= 0 and not require_full_coverage) else solver2.StatusName(status_2)
-            )
-            is_optimal = is_sf_optimal
+            all_phases_optimal = bool(is_sf_optimal and is_act_optimal and is_fair_optimal)
+            status_name = "OPTIMAL" if all_phases_optimal else "FEASIBLE"
+            is_optimal = all_phases_optimal
             obj_val = float(10000 * opt_shortfall + solver2.ObjectiveValue())
-        elif not require_full_coverage and shortfall_vars:
-            active_solver = solver
-            status_name = "OPTIMAL" if is_sf_optimal else "FEASIBLE"
-            is_optimal = is_sf_optimal
-            obj_val = float(10000 * opt_shortfall)
+        elif fallback_solver is not None:
+            active_solver = fallback_solver
+            status_name = "FEASIBLE"
+            is_optimal = False
+            obj_val = fallback_obj_val
         else:
-            return {"status": solver2.StatusName(status_2), "is_optimal": False, "objective_value": float("inf")}
+            return {
+                "status": solver2.StatusName(status_2),
+                "is_optimal": False,
+                "phase_statuses": phase_statuses,
+                "objective_value": float("inf"),
+            }
 
         assignments: List[Dict[str, Any]] = []
         roster_grid: Dict[str, Dict[str, str]] = {n.nurse_id: {dl: "OFF" for dl in day_labels} for n in nurses}
@@ -1657,6 +1765,7 @@ class NurseRosterOptimizer:
         return {
             "status": status_name,
             "is_optimal": is_optimal,
+            "phase_statuses": phase_statuses,
             "objective_value": obj_val,
             "assignments": assignments,
             "roster_grid": roster_grid,

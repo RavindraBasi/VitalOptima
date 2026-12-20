@@ -8,11 +8,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+_FHIR_WORKER_LOCK = threading.Lock()
+_FHIR_WORKER_THREAD: Optional[threading.Thread] = None
+_FHIR_WORKER_STOP = threading.Event()
+_FHIR_WORKER_LAST_RUN: Optional[str] = None
+_FHIR_WORKER_LAST_RESULT: Optional[Dict[str, Any]] = None
+_STALE_PROCESSING_SECONDS = 300
 
 from config import FHIR_MAX_RETRIES, FHIR_VERSION
 from db.database import get_sqlite_connection
@@ -964,27 +973,32 @@ def enqueue_missing_outbound_admissions() -> int:
     return enqueued
 
 
-def process_fhir_sync_queue(
-    client: Optional[FhirClient] = None,
+def _claim_due_queue_items(
+    now_dt: datetime,
+    now_ts: str,
     ignore_backoff: bool = False,
-    include_untracked_local: bool = False,
-) -> Dict[str, Any]:
-    """
-    Process PENDING and due RETRYING FHIR sync operations with exponential backoff
-    up to 3 retries after the initial attempt (4 total attempts).
-    """
-    if include_untracked_local:
-        enqueue_missing_outbound_admissions()
-    fhir_client = client or FhirClient()
-    now_dt = _utc_now()
-    now_ts = _utc_str(now_dt)
-
+    limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """Atomically claim due PENDING/RETRYING queue items with PROCESSING status."""
+    stale_cutoff = _utc_str(now_dt - timedelta(seconds=_STALE_PROCESSING_SECONDS))
     conn = get_sqlite_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         cur = conn.cursor()
+        # Recover orphaned PROCESSING rows from crashed workers
+        cur.execute(
+            """
+            UPDATE fhir_sync_queue
+            SET status = 'RETRYING'
+            WHERE status = 'PROCESSING'
+              AND (last_attempt_at IS NULL OR last_attempt_at <= ?)
+            """,
+            (stale_cutoff,),
+        )
         if ignore_backoff:
             cur.execute(
-                "SELECT * FROM fhir_sync_queue WHERE status IN ('PENDING', 'RETRYING') ORDER BY id ASC LIMIT 100"
+                "SELECT * FROM fhir_sync_queue WHERE status IN ('PENDING', 'RETRYING') ORDER BY id ASC LIMIT ?",
+                (int(limit),),
             )
         else:
             cur.execute(
@@ -992,13 +1006,53 @@ def process_fhir_sync_queue(
                 SELECT * FROM fhir_sync_queue
                 WHERE status = 'PENDING'
                    OR (status = 'RETRYING' AND (next_retry_at IS NULL OR next_retry_at <= ?))
-                ORDER BY id ASC LIMIT 100
+                ORDER BY id ASC LIMIT ?
                 """,
-                (now_ts,),
+                (now_ts, int(limit)),
             )
-        items = [dict(r) for r in cur.fetchall()]
+        candidates = [dict(r) for r in cur.fetchall()]
+        claimed: List[Dict[str, Any]] = []
+        for row in candidates:
+            cur.execute(
+                """
+                UPDATE fhir_sync_queue
+                SET status = 'PROCESSING',
+                    last_attempt_at = ?
+                WHERE queue_id = ?
+                  AND status IN ('PENDING', 'RETRYING')
+                """,
+                (now_ts, row["queue_id"]),
+            )
+            if cur.rowcount == 1:
+                claimed.append(row)
+        conn.commit()
+        return claimed
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         conn.close()
+
+
+def process_fhir_sync_queue(
+    client: Optional[FhirClient] = None,
+    ignore_backoff: bool = False,
+    include_untracked_local: bool = False,
+) -> Dict[str, Any]:
+    """
+    Atomically claim and process PENDING and due RETRYING FHIR sync operations
+    with exponential backoff up to 3 retries after the initial attempt (4 total attempts).
+    """
+    if include_untracked_local:
+        enqueue_missing_outbound_admissions()
+    fhir_client = client or FhirClient()
+    now_dt = _utc_now()
+    now_ts = _utc_str(now_dt)
+
+    items = _claim_due_queue_items(now_dt, now_ts, ignore_backoff=ignore_backoff, limit=100)
 
     synced = 0
     retrying = 0
@@ -1096,7 +1150,89 @@ def process_fhir_sync_queue(
             if item.get("local_record_id") and item["local_record_id"] != "INBOUND_POLL":
                 _update_admission_fhir_fields(item["local_record_id"], item.get("fhir_resource_id"), "FAILED")
 
+        except Exception as exc:
+            err_msg = str(exc)
+            new_status = "RETRYING" if attempt <= max_retries else "FAILED"
+            next_retry_ts = _utc_str(now_dt + timedelta(seconds=5 * (3 ** (attempt - 1)))) if new_status == "RETRYING" else None
+            if new_status == "RETRYING":
+                retrying += 1
+            else:
+                failed += 1
+            conn_u = get_sqlite_connection()
+            try:
+                conn_u.execute(
+                    """
+                    UPDATE fhir_sync_queue
+                    SET status = ?,
+                        attempt_count = ?,
+                        last_attempt_at = ?,
+                        next_retry_at = ?,
+                        last_error = ?
+                    WHERE queue_id = ?
+                    """,
+                    (new_status, attempt, now_ts, next_retry_ts, err_msg[:1000], q_id),
+                )
+                conn_u.commit()
+            finally:
+                conn_u.close()
+
     return {"processed": len(items), "synced": synced, "retrying": retrying, "failed": failed}
+
+
+def _fhir_worker_loop(poll_interval_seconds: float) -> None:
+    global _FHIR_WORKER_LAST_RUN, _FHIR_WORKER_LAST_RESULT
+    while not _FHIR_WORKER_STOP.wait(timeout=max(1.0, poll_interval_seconds)):
+        try:
+            res = process_fhir_sync_queue(ignore_backoff=False, include_untracked_local=False)
+            _FHIR_WORKER_LAST_RUN = _utc_str()
+            _FHIR_WORKER_LAST_RESULT = res
+        except Exception as exc:
+            logger.debug("FHIR background retry worker tick skipped: %s", exc)
+
+
+def start_fhir_sync_worker(poll_interval_seconds: Optional[float] = None) -> bool:
+    """Start a singleton daemon worker that continuously retries due FHIR queue items."""
+    global _FHIR_WORKER_THREAD
+    if os.getenv("APP_ENV", "").strip().lower() == "testing":
+        return False
+    interval = float(
+        poll_interval_seconds
+        if poll_interval_seconds is not None
+        else os.getenv("FHIR_WORKER_POLL_SECONDS", "5.0")
+    )
+    with _FHIR_WORKER_LOCK:
+        if _FHIR_WORKER_THREAD is not None and _FHIR_WORKER_THREAD.is_alive():
+            return False
+        _FHIR_WORKER_STOP.clear()
+        _FHIR_WORKER_THREAD = threading.Thread(
+            target=_fhir_worker_loop,
+            args=(interval,),
+            name="vitaloptima-fhir-worker",
+            daemon=True,
+        )
+        _FHIR_WORKER_THREAD.start()
+        return True
+
+
+def stop_fhir_sync_worker(timeout_seconds: float = 2.0) -> None:
+    """Signal the background FHIR retry worker to stop."""
+    global _FHIR_WORKER_THREAD
+    with _FHIR_WORKER_LOCK:
+        _FHIR_WORKER_STOP.set()
+        if _FHIR_WORKER_THREAD is not None and _FHIR_WORKER_THREAD.is_alive():
+            _FHIR_WORKER_THREAD.join(timeout=timeout_seconds)
+        _FHIR_WORKER_THREAD = None
+
+
+def get_fhir_worker_status() -> Dict[str, Any]:
+    """Return status metadata for the continuous FHIR retry worker."""
+    with _FHIR_WORKER_LOCK:
+        alive = bool(_FHIR_WORKER_THREAD is not None and _FHIR_WORKER_THREAD.is_alive())
+        return {
+            "running": alive,
+            "last_run_at": _FHIR_WORKER_LAST_RUN,
+            "last_result": _FHIR_WORKER_LAST_RESULT,
+        }
 
 
 def manual_retry_fhir_event(

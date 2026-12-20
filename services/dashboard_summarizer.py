@@ -13,11 +13,14 @@ from typing import Dict, Any, Optional, Tuple
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
+from config import get_logger
+
 # IST timezone helper
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 
 # Project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_SUMMARIZER_LOGGER = get_logger(__name__)
 
 # Authorized roles for hospital administration
 AUTHORIZED_ROLES = {
@@ -72,10 +75,20 @@ class DashboardSummarizerService:
         if getattr(self, "_initialized", False):
             return
         self._cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-        self._cache_ttl = 300  # 5 minutes
+        self._cache_ttl = 300  # 5 minutes (busted immediately on DB sync_version advance)
         self._cache_lock = threading.Lock()
-        self._request_lock = threading.Lock()
+        self._key_locks_guard = threading.Lock()
+        self._key_locks: Dict[str, threading.Lock] = {}
+        self._conformal_cache: Optional[Tuple[int, int, str]] = None
         self._initialized = True
+
+    def _get_key_lock(self, cache_key: str) -> threading.Lock:
+        with self._key_locks_guard:
+            lock = self._key_locks.get(cache_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._key_locks[cache_key] = lock
+            return lock
 
     # -------------------------------------------------------------------------
     # 1. AUTHENTICATION & AUTHORIZATION
@@ -119,12 +132,18 @@ class DashboardSummarizerService:
         shift = get_current_shift()
         timestamp_str = get_system_timestamp()
 
+        telemetry_errors = []
+        sync_version = 1
+
         # 1. Beds & Capacity (Live DB primary via admission_service, config fallback)
         live_beds = {}
         try:
             from services.admission_service import get_live_bed_metrics
             live_beds = get_live_bed_metrics()
-        except Exception:
+            sync_version = int(live_beds.get("sync_version", 1) or 1)
+        except Exception as exc:
+            _SUMMARIZER_LOGGER.warning("Failed to gather live bed metrics: %s", exc)
+            telemetry_errors.append(f"live_beds: {type(exc).__name__}")
             live_beds = {}
 
         gen_total = int(live_beds.get("general_total", GENERAL_BEDS_TOTAL))
@@ -153,49 +172,84 @@ class DashboardSummarizerService:
         or_unavail = max(0, or_total - or_in_use - or_slots) if live_beds.get("or_total") else int(OR_UNAVAILABLE)
         or_rate = _safe_div(or_in_use, or_total, default=66.7)
 
-        # 4. Forecaster 24h Telemetry (Fast telemetry loading from persistent forecast dataset)
-        peak_demand = 94
-        peak_hour_str = "15:00 IST"
-        avg_hourly_demand = 49.2
-        total_projected_24h = 1180
-        ci_lower = 85
-        ci_upper = 103
+        # 4. Forecaster 24h Telemetry (explicit unavailable state on failure; calibrated conformal PI)
+        peak_demand = 0
+        peak_hour_str = "Unavailable"
+        avg_hourly_demand = 0.0
+        total_projected_24h = 0
+        ci_lower: Optional[int] = None
+        ci_upper: Optional[int] = None
+        ci_method = "unavailable"
+        is_calibrated_ci = False
+        forecast_status = "unavailable"
 
         try:
+            from src.ai_analytics import load_csv_cached
             fc_path = PROJECT_ROOT / "data" / "demand_forecast.csv"
             if fc_path.exists():
-                import pandas as pd
-                df_fc = pd.read_csv(fc_path)
+                df_fc = load_csv_cached(fc_path)
                 col_name = "Predicted_Demand" if "Predicted_Demand" in df_fc.columns else ("predicted_demand" if "predicted_demand" in df_fc.columns else None)
-                if col_name:
+                if col_name and not df_fc.empty:
                     peak_demand = int(df_fc[col_name].max())
                     peak_idx = int(df_fc[col_name].idxmax())
                     hour_val = df_fc.iloc[peak_idx].get("Hour", "15:00")
                     peak_hour_str = f"{hour_val} IST" if "IST" not in str(hour_val) else str(hour_val)
                     avg_hourly_demand = round(float(df_fc[col_name].mean()), 1)
                     total_projected_24h = int(df_fc[col_name].sum())
-                    ci_lower = int(peak_demand * 0.9)
-                    ci_upper = int(peak_demand * 1.1)
+                    forecast_status = "available"
+                    if "Lower_Bound_90" in df_fc.columns and "Upper_Bound_90" in df_fc.columns:
+                        ci_lower = int(df_fc.iloc[peak_idx]["Lower_Bound_90"])
+                        ci_upper = int(df_fc.iloc[peak_idx]["Upper_Bound_90"])
+                        ci_method = "split_conformal_90"
+                        is_calibrated_ci = True
+                    else:
+                        if self._conformal_cache is None:
+                            try:
+                                from models.forecaster import DemandForecaster
+                                forecaster = DemandForecaster(export_artifacts=False)
+                                df_cal, _ = forecaster.get_24h_forecast(surge_multiplier=1.0)
+                                if not df_cal.empty and "Lower_Bound_90" in df_cal.columns:
+                                    cal_peak = int(df_cal["Predicted_Demand"].idxmax())
+                                    self._conformal_cache = (
+                                        int(df_cal.loc[cal_peak, "Lower_Bound_90"]),
+                                        int(df_cal.loc[cal_peak, "Upper_Bound_90"]),
+                                        "split_conformal_90",
+                                    )
+                            except Exception as exc_ci:
+                                _SUMMARIZER_LOGGER.warning("Calibrated conformal interval lookup failed: %s", exc_ci)
+                                telemetry_errors.append(f"conformal_ci: {type(exc_ci).__name__}")
+                        if self._conformal_cache is not None:
+                            ci_lower, ci_upper, ci_method = self._conformal_cache
+                            is_calibrated_ci = True
             else:
                 from models.forecaster import DemandForecaster
-                forecaster = DemandForecaster()
-                _, f_metrics = forecaster.get_24h_forecast(surge_multiplier=1.0)
-                if f_metrics and "peak_value" in f_metrics:
+                forecaster = DemandForecaster(export_artifacts=False)
+                df_cal, f_metrics = forecaster.get_24h_forecast(surge_multiplier=1.0)
+                if f_metrics and "peak_value" in f_metrics and not df_cal.empty:
                     peak_demand = int(f_metrics["peak_value"])
                     peak_hour_str = f"{f_metrics.get('peak_hour', 15)}:00 IST"
-                    avg_hourly_demand = round(float(f_metrics.get("average_demand", 49.2)), 1)
-                    ci_lower = int(f_metrics.get("ci_lower", peak_demand * 0.9))
-                    ci_upper = int(f_metrics.get("ci_upper", peak_demand * 1.1))
-        except Exception:
-            pass
+                    avg_hourly_demand = round(float(f_metrics.get("average_demand", 0.0)), 1)
+                    total_projected_24h = int(df_cal["Predicted_Demand"].sum())
+                    forecast_status = "available"
+                    if "Lower_Bound_90" in df_cal.columns and "Upper_Bound_90" in df_cal.columns:
+                        cal_peak = int(df_cal["Predicted_Demand"].idxmax())
+                        ci_lower = int(df_cal.loc[cal_peak, "Lower_Bound_90"])
+                        ci_upper = int(df_cal.loc[cal_peak, "Upper_Bound_90"])
+                        ci_method = "split_conformal_90"
+                        is_calibrated_ci = True
+        except Exception as exc:
+            _SUMMARIZER_LOGGER.warning("Failed to gather demand forecast telemetry: %s", exc)
+            telemetry_errors.append(f"demand_forecast: {type(exc).__name__}")
 
         # 5. Inventory Telemetry
         inventory_critical_items = []
+        inventory_status = "available"
         try:
             import pandas as pd
+            from src.ai_analytics import load_csv_cached
             inv_path = PROJECT_ROOT / "data" / "inventory_supplies.csv"
             if inv_path.exists():
-                raw_inv = pd.read_csv(inv_path)
+                raw_inv = load_csv_cached(inv_path)
             else:
                 from db.postgres import load_inventory_supplies_dataset
                 raw_inv = load_inventory_supplies_dataset()
@@ -225,16 +279,12 @@ class DashboardSummarizerService:
                             "lead_days": int(r.get("supplier_lead_time_days", 5)),
                             "status": "Low Stock"
                         })
-        except Exception:
-            # Fallback known static alert if dataset not loaded
-            inventory_critical_items.append({
-                "item": "N95 Respirators (MSK-N95)",
-                "sku": "MSK-N95",
-                "closing_stock": 0,
-                "threshold": 30,
-                "lead_days": 7,
-                "status": "Stockout"
-            })
+            else:
+                inventory_status = "unavailable"
+        except Exception as exc:
+            inventory_status = "unavailable"
+            _SUMMARIZER_LOGGER.warning("Failed to gather inventory telemetry: %s", exc)
+            telemetry_errors.append(f"inventory: {type(exc).__name__}")
 
         # 6. Active Constraints & Incident Alerts
         alerts = [
@@ -323,24 +373,33 @@ class DashboardSummarizerService:
                 "source": "operating_rooms / surgical suites"
             },
             "demand_forecast": {
+                "status": forecast_status,
                 "peak_arrivals": peak_demand,
                 "peak_hour": peak_hour_str,
                 "avg_hourly_arrivals": avg_hourly_demand,
                 "total_projected_24h": total_projected_24h,
                 "ci_lower": ci_lower,
                 "ci_upper": ci_upper,
+                "ci_method": ci_method,
+                "is_calibrated_ci": is_calibrated_ci,
                 "model": "Random Forest Regressor (Trained on 365-day historical census)",
-                "source": "demand_forecast / ML pipeline"
+                "source": "demand_forecast / ML pipeline" if forecast_status == "available" else "unavailable",
             },
             "inventory": {
+                "status": inventory_status,
                 "critical_items": inventory_critical_items,
-                "source": "inventory_supplies / 30-day consumable telemetry"
+                "source": "inventory_supplies / 30-day consumable telemetry" if inventory_status == "available" else "unavailable",
             },
             "alerts": alerts,
             "optimization": optimization,
+            "sync_version": sync_version,
+            "telemetry_errors": telemetry_errors,
             "data_freshness": {
                 "census_records": "365 days verified",
-                "inventory_records": "30 days active",
+                "inventory_records": "30 days active" if inventory_status == "available" else "unavailable",
+                "forecast_status": forecast_status,
+                "sync_version": sync_version,
+                "telemetry_errors": telemetry_errors,
                 "retrieved_at": timestamp_str
             }
         }
@@ -488,6 +547,22 @@ class DashboardSummarizerService:
                     f"{gb['utilization_pct']}%, and clinical shift staffing remains solid at {stf['availability_pct']}%."
                 )
 
+        ci_label_en = (
+            f"90% Split Conformal PI: [{fc['ci_lower']} – {fc['ci_upper']}]"
+            if fc.get("ci_lower") is not None and fc.get("ci_upper") is not None
+            else "Interval: Calibrated interval unavailable"
+        )
+        ci_label_te = (
+            f"90% Conformal PI: [{fc['ci_lower']} – {fc['ci_upper']}]"
+            if fc.get("ci_lower") is not None and fc.get("ci_upper") is not None
+            else "అవధి: కాలిబ్రేటెడ్ ఇంటర్వెల్ అందుబాటులో లేదు"
+        )
+        ci_label_hi = (
+            f"90% Conformal PI: [{fc['ci_lower']} – {fc['ci_upper']}]"
+            if fc.get("ci_lower") is not None and fc.get("ci_upper") is not None
+            else "अंतराल: कैलिब्रेटेड अंतराल उपलब्ध नहीं"
+        )
+
         # B. Key Insights (3 to 5 bullet points)
         if lang_code == "te":
             key_insights = [
@@ -529,11 +604,11 @@ class DashboardSummarizerService:
                 },
                 {
                     "title": "గరిష్ట అత్యవసర రాకల అంచనా",
-                    "metric": f"గరిష్ట అంచనా: {fc['peak_arrivals']} రోగులు/గం",
+                    "metric": f"గరిష్ట అంచనా: {fc['peak_arrivals']} రోగులు/గం" if fc.get("status", "available") == "available" else "అంచనా డేటా అందుబాటులో లేదు",
                     "value": f"{fc['peak_hour']}",
-                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "trend": ci_label_te,
                     "severity": "medium",
-                    "explanation": f"{fc['peak_hour']} సమయానికి గంటకు ~{fc['peak_arrivals']} మంది రోగుల రాక అంచనా వేయబడింది.",
+                    "explanation": f"{fc['peak_hour']} సమయానికి గంటకు ~{fc['peak_arrivals']} మంది రోగుల రాక అంచనా వేయబడింది." if fc.get("status", "available") == "available" else "అంచనా టెలిమెట్రీ లోడ్ కాలేదు.",
                     "source": fc["source"],
                 },
             ]
@@ -577,11 +652,11 @@ class DashboardSummarizerService:
                 },
                 {
                     "title": "चरम आपातकालीन आगमन पूर्वानुमान",
-                    "metric": f"अनुमानित चरम: {fc['peak_arrivals']} मरीज/घं",
+                    "metric": f"अनुमानित चरम: {fc['peak_arrivals']} मरीज/घं" if fc.get("status", "available") == "available" else "पूर्वानुमान डेटा अनुपलब्ध",
                     "value": f"{fc['peak_hour']}",
-                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "trend": ci_label_hi,
                     "severity": "medium",
-                    "explanation": f"{fc['peak_hour']} के आसपास लगभग {fc['peak_arrivals']} मरीज/घंटा आने का अनुमान है।",
+                    "explanation": f"{fc['peak_hour']} के आसपास लगभग {fc['peak_arrivals']} मरीज/घंटा आने का अनुमान है।" if fc.get("status", "available") == "available" else "पूर्वानुमान टेलीमेट्री लोड नहीं हो सकी।",
                     "source": fc["source"],
                 },
             ]
@@ -625,11 +700,11 @@ class DashboardSummarizerService:
                 },
                 {
                     "title": "Peak Emergency Volume Forecast",
-                    "metric": f"Projected Peak: {fc['peak_arrivals']} Patients/Hour",
+                    "metric": f"Projected Peak: {fc['peak_arrivals']} Patients/Hour" if fc.get("status", "available") == "available" else "Forecast Telemetry Unavailable",
                     "value": f"{fc['peak_hour']}",
-                    "trend": f"95% CI: [{fc['ci_lower']} – {fc['ci_upper']}]",
+                    "trend": ci_label_en,
                     "severity": "medium",
-                    "explanation": f"Demand forecasting models indicate patient influx will peak around {fc['peak_hour']} with an expected volume of ~{fc['peak_arrivals']} patients/hour.",
+                    "explanation": f"Demand forecasting models indicate patient influx will peak around {fc['peak_hour']} with an expected volume of ~{fc['peak_arrivals']} patients/hour." if fc.get("status", "available") == "available" else "Demand forecast telemetry failed to load; review operational logs before planning.",
                     "source": fc["source"]
                 }
             ]
@@ -692,11 +767,23 @@ class DashboardSummarizerService:
 
         # E. Trends and Forecasts
         trends_and_forecasts = {
-            "demandTrend": f"Patient arrivals are trending upward towards a peak of ~{fc['peak_arrivals']} patients at {fc['peak_hour']}, after which volume moderates.",
-            "peakWindow": f"{fc['peak_hour']} (Forecast: {fc['peak_arrivals']} arrivals; 95% Confidence: {fc['ci_lower']}–{fc['ci_upper']})",
+            "demandTrend": (
+                f"Patient arrivals are trending upward towards a peak of ~{fc['peak_arrivals']} patients at {fc['peak_hour']}, after which volume moderates."
+                if fc.get("status", "available") == "available"
+                else "Demand forecast telemetry is currently unavailable."
+            ),
+            "peakWindow": (
+                f"{fc['peak_hour']} (Forecast: {fc['peak_arrivals']} arrivals; {ci_label_en})"
+                if fc.get("status", "available") == "available"
+                else "Unavailable"
+            ),
             "capacityVsDemand": f"General inpatient beds ({gb['available']} vacant) can absorb projected admissions, but ICU buffer ({icu['available']} vacant) is narrow.",
             "forecastModel": fc["model"],
-            "confidenceInterval": "95% statistical confidence based on 365-day emergency arrival time-series."
+            "confidenceInterval": (
+                "90% distribution-free Split Conformal Prediction Interval calibrated on untouched historical residuals."
+                if fc.get("is_calibrated_ci")
+                else "Calibrated prediction interval unavailable for current snapshot."
+            ),
         }
 
         # F. Positive Observations
@@ -708,11 +795,15 @@ class DashboardSummarizerService:
         ]
 
         # G. Data Quality and Freshness
+        stale_notices = list(metrics.get("telemetry_errors") or [])
+        if fc.get("status", "available") != "available":
+            stale_notices.append("Demand forecast telemetry unavailable")
         data_freshness = {
             "systemTime": metrics["timestamp"],
             "censusTelemetry": "365 days of continuous verified electronic census records.",
             "inventoryTelemetry": "30 days of active consumable burn-rate records.",
-            "staleNotices": []
+            "syncVersion": metrics.get("sync_version", 1),
+            "staleNotices": stale_notices,
         }
 
         return {
@@ -978,7 +1069,13 @@ Return a JSON object conforming exactly to this schema:
                 "generatedAt": datetime.now(IST_TZ).isoformat()
             }
 
-        cache_key = f"{auth_context.get('role', 'admin')}_{lang_code}"
+        try:
+            from services.admission_service import get_sync_status
+            sync_ver = int(get_sync_status("global").get("version", 1) or 1)
+        except Exception:
+            sync_ver = 1
+        role_key = (auth_context or {}).get("role", "admin")
+        cache_key = f"{role_key}_{lang_code}_llm{int(bool(use_llm))}_v{sync_ver}"
 
         # Step 2: Cache check
         if not force_refresh:
@@ -988,9 +1085,9 @@ Return a JSON object conforming exactly to this schema:
                     if (time.time() - cached_time) < self._cache_ttl:
                         return cached_val
 
-        # Step 3: Prevent concurrent identical generation runs
-        with self._request_lock:
-            # Re-check cache inside lock
+        # Step 3: Per-key lock prevents duplicate generation without serializing unrelated requests
+        with self._get_key_lock(cache_key):
+            # Re-check cache inside key lock
             if not force_refresh:
                 with self._cache_lock:
                     if cache_key in self._cache:

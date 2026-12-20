@@ -163,21 +163,47 @@ def compute_interval_metrics(
     lower: np.ndarray,
     upper: np.ndarray,
     alpha: float = ALPHA,
+    surge_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
     y_true = np.asarray(y_true, dtype=float)
     lower = np.asarray(lower, dtype=float)
     upper = np.asarray(upper, dtype=float)
 
     covered = (y_true >= lower) & (y_true <= upper)
-    coverage_pct = float(100.0 * np.mean(covered))
+    coverage_pct = float(100.0 * np.mean(covered)) if len(y_true) > 0 else 0.0
     nominal_pct = round(100.0 * (1.0 - alpha), 1)
     width = upper - lower
-    mean_width = float(np.mean(width))
+    mean_width = float(np.mean(width)) if len(y_true) > 0 else 0.0
 
     # Winkler / Interval Score (proper scoring rule: lower is better)
     penalty_low = (2.0 / alpha) * np.maximum(0.0, lower - y_true)
     penalty_high = (2.0 / alpha) * np.maximum(0.0, y_true - upper)
-    interval_score = float(np.mean(width + penalty_low + penalty_high))
+    interval_score = float(np.mean(width + penalty_low + penalty_high)) if len(y_true) > 0 else 0.0
+
+    # Demand regime breakdown (nominal vs surge) so peak undercoverage is never hidden by averages
+    if len(y_true) > 0:
+        cand_thresh = float(surge_threshold) if surge_threshold is not None else float(np.quantile(y_true, 0.75))
+        if np.sum(y_true >= cand_thresh) < min(3, len(y_true)):
+            cand_thresh = float(np.quantile(y_true, 0.75))
+        surge_mask = y_true >= cand_thresh
+        nominal_mask = ~surge_mask
+    else:
+        cand_thresh = 0.0
+        surge_mask = np.zeros(0, dtype=bool)
+        nominal_mask = np.zeros(0, dtype=bool)
+
+    def _bucket(mask: np.ndarray) -> Dict[str, Any]:
+        tot_b = int(np.sum(mask))
+        hits_b = int(np.sum(covered[mask])) if tot_b > 0 else 0
+        cov_b = round(float(100.0 * hits_b / tot_b), 1) if tot_b > 0 else None
+        return {"coverage_pct": cov_b, "hits": hits_b, "total": tot_b}
+
+    # Horizon breakdown (first 7 days, chronological early half vs late half)
+    mid = max(1, len(y_true) // 2)
+    h7 = min(7, len(y_true))
+    first_7_cov = round(float(100.0 * np.mean(covered[:h7])), 1) if h7 > 0 else None
+    early_cov = round(float(100.0 * np.mean(covered[:mid])), 1) if len(y_true) > 0 else None
+    late_cov = round(float(100.0 * np.mean(covered[mid:])), 1) if len(y_true) > mid else early_cov
 
     return {
         "nominal_coverage_pct": nominal_pct,
@@ -188,6 +214,27 @@ def compute_interval_metrics(
         "hits": int(np.sum(covered)),
         "total": int(len(y_true)),
         "near_90_pass": bool(85.0 <= coverage_pct <= 95.0),
+        "regime_coverage": {
+            "nominal": _bucket(nominal_mask),
+            "surge_top25": {**_bucket(surge_mask), "threshold": round(cand_thresh, 2)},
+        },
+        "horizon_coverage": {
+            "first_7_days": {
+                "coverage_pct": first_7_cov,
+                "hits": int(np.sum(covered[:h7])),
+                "total": int(h7),
+            },
+            "early_half": {
+                "coverage_pct": early_cov,
+                "hits": int(np.sum(covered[:mid])),
+                "total": int(min(mid, len(y_true))),
+            },
+            "late_half": {
+                "coverage_pct": late_cov,
+                "hits": int(np.sum(covered[mid:])) if len(y_true) > mid else int(np.sum(covered[:mid])),
+                "total": int(len(y_true) - mid) if len(y_true) > mid else int(len(y_true)),
+            },
+        },
     }
 
 
@@ -265,23 +312,30 @@ def rolling_window_conformal(
     pred_test: np.ndarray,
     alpha: float = ALPHA,
     window: int = 60,
+    observation_lag: int = 1,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Strictly causal Rolling-Window Conformal Prediction.
-    At test step t, uses only absolute residuals observed BEFORE step t.
+    At test step t, incorporates only absolute residuals observed BEFORE step t,
+    honoring `observation_lag` (1 = sequential next-step outcome availability;
+    values > 1 simulate delayed hospital telemetry where residuals are held until t + lag).
     """
+    lag = max(1, int(observation_lag))
     history = list(np.abs(y_cal - pred_cal))
+    pending: Dict[int, List[float]] = {}
     lowers = np.zeros(len(y_test))
     uppers = np.zeros(len(y_test))
     for t in range(len(y_test)):
+        if t in pending:
+            history.extend(pending.pop(t))
         recent = np.asarray(history[-window:], dtype=float)
         n = len(recent)
         level = min(1.0, np.ceil((n + 1) * (1.0 - alpha)) / n)
         q_t = float(np.quantile(recent, level))
         lowers[t] = max(0.0, pred_test[t] - q_t)
         uppers[t] = pred_test[t] + q_t
-        # Observe y_test[t] strictly AFTER issuing the interval for t
-        history.append(abs(float(y_test[t]) - float(pred_test[t])))
+        # Observe y_test[t] only after lag steps (lag=1 -> available at t+1)
+        pending.setdefault(t + lag, []).append(abs(float(y_test[t]) - float(pred_test[t])))
     return lowers, uppers
 
 
@@ -293,21 +347,28 @@ def adaptive_conformal_inference(
     alpha: float = ALPHA,
     gamma: float = 0.03,
     window: int = 60,
+    observation_lag: int = 1,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Adaptive Conformal Inference (Gibbs & Candes, NeurIPS 2021).
-    Maintains an online miscoverage level alpha_t updated strictly AFTER observing y_t:
-        alpha_{t+1} = clip(alpha_t + gamma * (alpha_target - err_t), 0.005, 0.50)
-    Provably achieves long-run empirical coverage converging to (1 - alpha_target)
-    even under non-stationary seasonal surges or regime shifts.
+    Maintains an online miscoverage level alpha_t updated strictly AFTER y_t is observed
+    (honoring `observation_lag`, default 1 = next-step sequential observation):
+        alpha_{t+lag} = clip(alpha_t + gamma * (alpha_target - err_t), 0.005, 0.50)
+    Operational deployment beyond a 1-day horizon without interim actuals requires
+    explicitly buffering updates by the real reporting lag or using fixed CQR/Static bounds.
     """
+    lag = max(1, int(observation_lag))
     history = list(np.abs(y_cal - pred_cal))
+    pending: Dict[int, List[Tuple[float, float]]] = {}
     lowers = np.zeros(len(y_test))
     uppers = np.zeros(len(y_test))
     alpha_trace = np.zeros(len(y_test))
     alpha_t = alpha
 
     for t in range(len(y_test)):
+        for abs_err, err_t in pending.pop(t, []):
+            alpha_t = float(np.clip(alpha_t + gamma * (alpha - err_t), 0.005, 0.50))
+            history.append(abs_err)
         alpha_trace[t] = alpha_t
         recent = np.asarray(history[-window:], dtype=float)
         n = len(recent)
@@ -318,11 +379,9 @@ def adaptive_conformal_inference(
         lowers[t] = lo
         uppers[t] = hi
 
-        # Causal feedback update strictly after step t is observed
         yt = float(y_test[t])
-        err_t = 1.0 if (yt < lo or yt > hi) else 0.0
-        alpha_t = float(np.clip(alpha_t + gamma * (alpha - err_t), 0.005, 0.50))
-        history.append(abs(yt - float(pred_test[t])))
+        err_flag = 1.0 if (yt < lo or yt > hi) else 0.0
+        pending.setdefault(t + lag, []).append((abs(yt - float(pred_test[t])), err_flag))
 
     return lowers, uppers, alpha_trace
 
@@ -477,44 +536,113 @@ def run_validation_on_dataset(
     sel_test_pred = test_preds[selected_model]
     sel_metrics = compute_point_metrics(y_te, sel_test_pred)
 
-    # Evaluate 4 prediction interval methods on untouched test set (nominal 90%)
+    # Select best interval calibration method strictly on a chronological
+    # calibration sub-split (cal_fit -> cal_eval) with ZERO test-set peeking!
+    cal_surge_thresh = float(np.quantile(y_cal, 0.75)) if len(y_cal) > 0 else None
+    cal_interval_methods: Dict[str, Dict[str, Any]] = {}
+    if len(y_cal) >= 24:
+        mid_cal = max(10, min(len(y_cal) - 10, len(y_cal) // 2))
+        X_cal_fit, y_cal_fit = X_cal.iloc[:mid_cal], y_cal[:mid_cal]
+        X_cal_eval, y_cal_eval = X_cal.iloc[mid_cal:], y_cal[mid_cal:]
+        pred_cal_fit = sel_cal_pred[:mid_cal]
+        pred_cal_eval = sel_cal_pred[mid_cal:]
+        cal_win = min(60, max(15, len(y_cal_fit)))
+
+        cv_sc_lo, cv_sc_hi, cv_sc_q = static_split_conformal(y_cal_fit, pred_cal_fit, pred_cal_eval, alpha=ALPHA)
+        cv_cqr_lo, cv_cqr_hi, cv_cqr_q = conformalized_quantile_regression(
+            X_tr, y_tr, X_cal_fit, y_cal_fit, X_cal_eval, alpha=ALPHA, random_state=random_state
+        )
+        cv_rw_lo, cv_rw_hi = rolling_window_conformal(
+            y_cal_fit, pred_cal_fit, y_cal_eval, pred_cal_eval, alpha=ALPHA, window=cal_win
+        )
+        cv_aci_lo, cv_aci_hi, _ = adaptive_conformal_inference(
+            y_cal_fit, pred_cal_fit, y_cal_eval, pred_cal_eval, alpha=ALPHA, gamma=0.03, window=cal_win
+        )
+
+        cal_fit_surge_thresh = float(np.quantile(y_cal_fit, 0.75))
+        cal_interval_methods = {
+            "Static Split Conformal": {
+                "params": {"calibration_q_halfwidth": cv_sc_q},
+                **compute_interval_metrics(y_cal_eval, cv_sc_lo, cv_sc_hi, surge_threshold=cal_fit_surge_thresh),
+            },
+            "Conformalized Quantile Regression (CQR)": {
+                "params": {"conformal_adjustment_q": cv_cqr_q},
+                **compute_interval_metrics(y_cal_eval, cv_cqr_lo, cv_cqr_hi, surge_threshold=cal_fit_surge_thresh),
+            },
+            "Rolling-Window Conformal (W=60)": {
+                "params": {"window_days": cal_win},
+                **compute_interval_metrics(y_cal_eval, cv_rw_lo, cv_rw_hi, surge_threshold=cal_fit_surge_thresh),
+            },
+            "Adaptive Conformal Inference (ACI)": {
+                "params": {"window_days": cal_win, "gamma": 0.03},
+                **compute_interval_metrics(y_cal_eval, cv_aci_lo, cv_aci_hi, surge_threshold=cal_fit_surge_thresh),
+            },
+        }
+        best_interval_name = min(
+            cal_interval_methods.keys(),
+            key=lambda k: (
+                0 if cal_interval_methods[k]["near_90_pass"] else 1,
+                abs(cal_interval_methods[k]["coverage_gap_pp"]),
+                cal_interval_methods[k]["interval_score"],
+            ),
+        )
+    else:
+        best_interval_name = "Adaptive Conformal Inference (ACI)"
+
+    # Evaluate all 4 prediction interval methods ONCE on the untouched test set (nominal 90%)
     sc_lo, sc_hi, sc_q = static_split_conformal(y_cal, sel_cal_pred, sel_test_pred, alpha=ALPHA)
     cqr_lo, cqr_hi, cqr_q = conformalized_quantile_regression(
         X_tr, y_tr, X_cal, y_cal, X_te, alpha=ALPHA, random_state=random_state
     )
-    rw_lo, rw_hi = rolling_window_conformal(y_cal, sel_cal_pred, y_te, sel_test_pred, alpha=ALPHA, window=60)
-    aci_lo, aci_hi, aci_alpha = adaptive_conformal_inference(
-        y_cal, sel_cal_pred, y_te, sel_test_pred, alpha=ALPHA, gamma=0.03, window=60
+    rw_lo, rw_hi = rolling_window_conformal(
+        y_cal, sel_cal_pred, y_te, sel_test_pred, alpha=ALPHA, window=60, observation_lag=1
     )
+    aci_lo, aci_hi, aci_alpha = adaptive_conformal_inference(
+        y_cal, sel_cal_pred, y_te, sel_test_pred, alpha=ALPHA, gamma=0.03, window=60, observation_lag=1
+    )
+    aci_lag7_lo, aci_lag7_hi, _ = adaptive_conformal_inference(
+        y_cal, sel_cal_pred, y_te, sel_test_pred, alpha=ALPHA, gamma=0.03, window=60, observation_lag=7
+    )
+
+    static_dep = {
+        "requires_sequential_actuals": False,
+        "observation_lag_assumption_days": None,
+        "deployment_note": "Fixed post-calibration quantile; works across multi-day horizons without interim actuals.",
+    }
+    online_dep = {
+        "requires_sequential_actuals": True,
+        "observation_lag_assumption_days": 1,
+        "deployment_note": "Assumes actual census observations arrive every 1 day before issuing the next step; use lag-buffered updates or CQR/Static if actuals are delayed.",
+    }
 
     interval_methods = {
         "Static Split Conformal": {
             "params": {"calibration_q_halfwidth": sc_q},
-            **compute_interval_metrics(y_te, sc_lo, sc_hi),
+            "deployment": static_dep,
+            **compute_interval_metrics(y_te, sc_lo, sc_hi, surge_threshold=cal_surge_thresh),
         },
         "Conformalized Quantile Regression (CQR)": {
             "params": {"conformal_adjustment_q": cqr_q},
-            **compute_interval_metrics(y_te, cqr_lo, cqr_hi),
+            "deployment": static_dep,
+            **compute_interval_metrics(y_te, cqr_lo, cqr_hi, surge_threshold=cal_surge_thresh),
         },
         "Rolling-Window Conformal (W=60)": {
-            "params": {"window_days": 60},
-            **compute_interval_metrics(y_te, rw_lo, rw_hi),
+            "params": {"window_days": 60, "observation_lag_days": 1},
+            "deployment": online_dep,
+            **compute_interval_metrics(y_te, rw_lo, rw_hi, surge_threshold=cal_surge_thresh),
         },
         "Adaptive Conformal Inference (ACI)": {
-            "params": {"window_days": 60, "gamma": 0.03},
-            **compute_interval_metrics(y_te, aci_lo, aci_hi),
+            "params": {"window_days": 60, "gamma": 0.03, "observation_lag_days": 1},
+            "deployment": online_dep,
+            **compute_interval_metrics(y_te, aci_lo, aci_hi, surge_threshold=cal_surge_thresh),
         },
     }
-
-    # Select recommended interval method: closest to 90% coverage among near-90 passing methods (tie-break by interval score)
-    best_interval_name = min(
-        interval_methods.keys(),
-        key=lambda k: (
-            0 if interval_methods[k]["near_90_pass"] else 1,
-            abs(interval_methods[k]["coverage_gap_pp"]),
-            interval_methods[k]["interval_score"],
-        ),
-    )
+    delayed_obs_sensitivity = {
+        "aci_lag_1d_coverage_pct": interval_methods["Adaptive Conformal Inference (ACI)"]["observed_coverage_pct"],
+        "aci_lag_7d_coverage_pct": compute_interval_metrics(
+            y_te, aci_lag7_lo, aci_lag7_hi, surge_threshold=cal_surge_thresh
+        )["observed_coverage_pct"],
+    }
 
     # Rolling-origin CV
     cv_results = _rolling_origin_cv(prepared, feature_cols, n_folds=5, horizon=min(28, max(7, n // 15)))
@@ -571,7 +699,18 @@ def run_validation_on_dataset(
         "selected_model_metrics": sel_metrics,
         "model_comparison": sorted(model_results, key=lambda r: r["mape_pct"]),
         "prediction_intervals_90": interval_methods,
+        "calibration_interval_selection": cal_interval_methods,
+        "interval_selection_rule": "Selected strictly on chronological calibration holdout (zero test-set peeking)",
         "recommended_interval_method": best_interval_name,
+        "delayed_observation_sensitivity": delayed_obs_sensitivity,
+        "deployment_assumptions": {
+            "online_methods_require_sequential_actuals": True,
+            "observation_lag_disclosure": (
+                "Rolling-Window Conformal and Adaptive Conformal Inference (ACI) update using sequential "
+                "daily actuals at observation_lag=1 day; when deployment telemetry is delayed (>1 day), "
+                "use lag-buffered online updates or non-sequential Static/CQR calibration bounds."
+            ),
+        },
         "rolling_origin_cv": cv_results,
         "r2_checks": {
             "check_1_public_dataset_mape_le_15": {
@@ -635,14 +774,27 @@ def export_r2_artifacts(report: Dict[str, Any], pred_df: pd.DataFrame, export_di
         "",
         "## 2. Prediction Interval Coverage (Nominal 90%, Untouched Test Set)",
         "",
-        "| Method | Observed Coverage (%) | Gap vs 90% | Mean Width | Interval Score | Hits/Total | ~90% |",
-        "| :--- | ---: | ---: | ---: | ---: | :---: | :---: |",
+        f"- **Method Selection Rule:** {report.get('interval_selection_rule', 'Calibration holdout')}",
+        f"- **Deployment Assumption:** {report.get('deployment_assumptions', {}).get('observation_lag_disclosure', 'Sequential daily actuals assumed for online methods.')}",
+        "",
+        "| Method | Observed Cov (%) | Nominal Regime (%) | Surge Top-25% (%) | Early/Late Horizon (%) | Sequential Actuals? | Interval Score | ~90% |",
+        "| :--- | ---: | ---: | ---: | :---: | :---: | ---: | :---: |",
     ])
     for name, iv in report["prediction_intervals_90"].items():
         badge = "PASS" if iv["near_90_pass"] else "BELOW"
+        rc = iv.get("regime_coverage", {})
+        hc = iv.get("horizon_coverage", {})
+        nom_c = rc.get("nominal", {}).get("coverage_pct")
+        srg_c = rc.get("surge_top25", {}).get("coverage_pct")
+        ear_c = hc.get("early_half", {}).get("coverage_pct")
+        lat_c = hc.get("late_half", {}).get("coverage_pct")
+        seq_req = "Yes (1d lag)" if iv.get("deployment", {}).get("requires_sequential_actuals") else "No"
+        nom_str = f"{nom_c:.1f}%" if nom_c is not None else "N/A"
+        srg_str = f"{srg_c:.1f}%" if srg_c is not None else "N/A"
+        hor_str = f"{ear_c:.1f}% / {lat_c:.1f}%" if (ear_c is not None and lat_c is not None) else "N/A"
         lines.append(
-            f"| {name} | {iv['observed_coverage_pct']:.1f}% | {iv['coverage_gap_pp']:+.1f} pp | "
-            f"{iv['mean_interval_width']:.2f} | {iv['interval_score']:.2f} | {iv['hits']}/{iv['total']} | {badge} |"
+            f"| {name} | {iv['observed_coverage_pct']:.1f}% ({iv['hits']}/{iv['total']}) | {nom_str} | "
+            f"{srg_str} | {hor_str} | {seq_req} | {iv['interval_score']:.2f} | {badge} |"
         )
 
     lines.extend([

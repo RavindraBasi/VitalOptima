@@ -44,6 +44,16 @@ try:
 except SecurityConfigurationError as cfg_err:
     st.error(f"⛔ Application Startup Halted: {cfg_err}")
     st.stop()
+
+# Start continuous background FHIR retry worker once in live Streamlit server
+if "pytest" not in sys.modules:
+    try:
+        from streamlit import runtime as _st_runtime
+        if _st_runtime.exists():
+            from services.fhir_sync_service import start_fhir_sync_worker
+            start_fhir_sync_worker()
+    except Exception:
+        pass
 # Check current authenticated user
 current_user = get_current_user()
 

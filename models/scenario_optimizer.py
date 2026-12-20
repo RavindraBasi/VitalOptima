@@ -70,22 +70,96 @@ class DemandScenario:
 
 class ScenarioGenerator:
     """
-    Constructs statistically grounded demand scenarios from calibrated prediction intervals.
-    Generates:
-      1. Expected Demand (Median point forecast mu, probability 0.60)
-      2. High Demand (+1 Conformal Half-Width mu + q, probability 0.30)
-      3. Severe Surge (+2 Conformal Half-Widths mu + 2q, probability 0.10)
+    Constructs demand scenarios calibrated to conformal prediction intervals.
+    When historical calibration residuals are provided, estimates regime probabilities
+    empirically with Laplace smoothing; otherwise falls back to nominal baseline weights
+    while explicitly tagging them as uncalibrated priors requiring validation.
     """
+
+    @staticmethod
+    def calibrate_probabilities_from_residuals(
+        residuals: Any,
+        conformal_halfwidth: float = 12.0,
+        smoothing_alpha: float = 0.5,
+    ) -> Dict[str, Any]:
+        """
+        Estimates empirical scenario weights (Expected, High +1q, Severe +2q) from
+        signed calibration residuals (actual - forecast) with Laplace smoothing.
+        """
+        res_list = [float(r) for r in residuals] if residuals is not None else []
+        n = len(res_list)
+        if n == 0:
+            return {
+                "probabilities": (0.60, 0.30, 0.10),
+                "source": "uncalibrated_nominal_prior",
+                "empirically_calibrated": False,
+                "sample_size": 0,
+                "bin_counts": {},
+            }
+
+        q = max(1e-6, float(conformal_halfwidth))
+        alpha_s = max(0.0, float(smoothing_alpha))
+        # Partition forecast errors into nominal (<=0.5q), elevated (0.5q..1.25q), and surge (>1.25q)
+        c_exp = sum(1 for r in res_list if r <= 0.5 * q)
+        c_high = sum(1 for r in res_list if 0.5 * q < r <= 1.25 * q)
+        c_surge = sum(1 for r in res_list if r > 1.25 * q)
+
+        denom = n + 3.0 * alpha_s
+        p_exp = round((c_exp + alpha_s) / denom, 4)
+        p_high = round((c_high + alpha_s) / denom, 4)
+        p_surge = round(max(0.0, 1.0 - p_exp - p_high), 4)
+        return {
+            "probabilities": (p_exp, p_high, p_surge),
+            "source": "empirical_calibration_residuals",
+            "empirically_calibrated": True,
+            "sample_size": n,
+            "bin_counts": {
+                "expected_le_0.5q": c_exp,
+                "high_0.5q_to_1.25q": c_high,
+                "surge_gt_1.25q": c_surge,
+            },
+        }
+
+    @staticmethod
+    def validate_scenario_probabilities(
+        assumed_probabilities: List[float],
+        residuals: Any,
+        conformal_halfwidth: float = 12.0,
+    ) -> Dict[str, Any]:
+        """Compares assumed scenario weights against empirical residual frequencies."""
+        cal = ScenarioGenerator.calibrate_probabilities_from_residuals(
+            residuals=residuals,
+            conformal_halfwidth=conformal_halfwidth,
+            smoothing_alpha=0.5,
+        )
+        emp = list(cal["probabilities"])
+        norm_sum = sum(float(p) for p in assumed_probabilities) or 1.0
+        assumed_norm = [round(float(p) / norm_sum, 4) for p in assumed_probabilities]
+        diffs = [abs(a - e) for a, e in zip(assumed_norm, emp, strict=True)]
+        tvd = round(0.5 * sum(diffs), 4)
+        return {
+            "sample_size": cal["sample_size"],
+            "assumed_probabilities": assumed_norm,
+            "empirical_probabilities": emp,
+            "total_variation_distance": tvd,
+            "max_abs_deviation": round(max(diffs) if diffs else 0.0, 4),
+            "within_tolerance": bool(tvd <= 0.15) if cal["sample_size"] > 0 else False,
+            "bin_counts": cal["bin_counts"],
+        }
 
     @staticmethod
     def generate_scenarios_from_forecast(
         base_point_forecast: Dict[str, int],
         conformal_halfwidth: float = 12.0,
-        ratios_by_group: Optional[Dict[str, float]] = None
+        ratios_by_group: Optional[Dict[str, float]] = None,
+        calibration_residuals: Optional[Any] = None,
+        scenario_probabilities: Optional[List[float]] = None,
     ) -> List[DemandScenario]:
         """
-        Derives discrete demand scenarios using empirical conformal quantile half-widths.
-        Distributes the aggregate uncertainty across clinical triage groups proportionally.
+        Derives discrete demand scenarios using conformal quantile half-widths.
+        Uses empirical residual frequencies when `calibration_residuals` is supplied,
+        explicit caller weights when `scenario_probabilities` is supplied, or discloses
+        when nominal baseline prior weights (0.60/0.30/0.10) are used without empirical fit.
         """
         # Default distribution of admissions across clinical triage groups
         default_ratios = {
@@ -96,6 +170,24 @@ class ScenarioGenerator:
             "ICU_Critical": 0.08
         }
         group_weights = ratios_by_group or default_ratios
+
+        if calibration_residuals is not None and len(calibration_residuals) > 0:
+            cal_info = ScenarioGenerator.calibrate_probabilities_from_residuals(
+                residuals=calibration_residuals,
+                conformal_halfwidth=conformal_halfwidth,
+            )
+            p_exp, p_high, p_surge = cal_info["probabilities"]
+            prob_tag = f"[Empirical residual fit N={cal_info['sample_size']}]"
+        elif scenario_probabilities is not None and len(scenario_probabilities) == 3:
+            raw_p = [max(1e-6, float(x)) for x in scenario_probabilities]
+            tot_p = sum(raw_p)
+            p_exp = round(raw_p[0] / tot_p, 4)
+            p_high = round(raw_p[1] / tot_p, 4)
+            p_surge = round(max(0.0, 1.0 - p_exp - p_high), 4)
+            prob_tag = "[Caller-supplied weights]"
+        else:
+            p_exp, p_high, p_surge = 0.60, 0.30, 0.10
+            prob_tag = "[Nominal prior 60/30/10 — validate empirically on calibration residuals]"
 
         # Scenario 1: Expected Demand (mu)
         expected_demands = {k: max(0, int(round(v))) for k, v in base_point_forecast.items()}
@@ -117,22 +209,22 @@ class ScenarioGenerator:
         return [
             DemandScenario(
                 name="Expected Demand",
-                probability=0.60,
+                probability=p_exp,
                 demands=expected_demands,
-                description="Baseline point forecast corresponding to normal operations."
+                description=f"Baseline point forecast corresponding to normal operations. {prob_tag}",
             ),
             DemandScenario(
                 name="High Demand (+1 Conformal Interval)",
-                probability=0.30,
+                probability=p_high,
                 demands=high_demands,
-                description="80th percentile surge within calibrated conformal prediction bounds."
+                description=f"Upper conformal bound demand regime. {prob_tag}",
             ),
             DemandScenario(
                 name="Severe Surge (+2 Conformal Intervals)",
-                probability=0.10,
+                probability=p_surge,
                 demands=surge_demands,
-                description="Tail-risk mass-casualty or epidemic surge testing peak system stress."
-            )
+                description=f"Tail-risk mass-casualty or epidemic surge testing peak system stress. {prob_tag}",
+            ),
         ]
 
 
@@ -157,6 +249,8 @@ class StochasticResourceOptimizer:
         max_supplemental_per_dept: int = 5,
         cvar_weight: float = 0.0,
         cvar_alpha: float = 0.80,
+        calibration_residuals: Optional[Any] = None,
+        conformal_halfwidth: float = 12.0,
     ) -> Dict[str, Any]:
         """
         Formulates and solves the extensive form of the two-stage stochastic program.
@@ -173,6 +267,24 @@ class StochasticResourceOptimizer:
             # Normalize
             for s in scenarios:
                 s.probability = s.probability / prob_sum
+
+        descs = " ".join(getattr(s, "description", "") or "" for s in scenarios)
+        is_emp_cal = "Empirical residual fit" in descs
+        prob_source = (
+            "empirical_calibration_residuals" if is_emp_cal
+            else ("caller_supplied" if "Caller-supplied weights" in descs else "uncalibrated_nominal_prior")
+        )
+        prob_assumptions: Dict[str, Any] = {
+            "source": prob_source,
+            "weights": [round(float(s.probability), 4) for s in scenarios],
+            "empirically_calibrated": is_emp_cal,
+        }
+        if calibration_residuals is not None and len(calibration_residuals) > 0:
+            prob_assumptions["empirical_validation"] = ScenarioGenerator.validate_scenario_probabilities(
+                assumed_probabilities=[s.probability for s in scenarios],
+                residuals=calibration_residuals,
+                conformal_halfwidth=conformal_halfwidth,
+            )
 
         if not ORTOOLS_AVAILABLE or pywraplp is None:
             return self._solve_stochastic_fallback(
@@ -412,10 +524,15 @@ class StochasticResourceOptimizer:
                 "cvar_alpha": round(alpha_clamped, 2),
             },
             "scenarios_evaluated": scenario_results,
+            "probability_assumptions": prob_assumptions,
             "diagnostics": [
-                f"Evaluated {len(scenarios)} probability-weighted demand scenarios.",
+                f"Evaluated {len(scenarios)} probability-weighted demand scenarios (source: {prob_source}).",
                 f"Committed {total_committed_nurses}/{total_regular_nurses} base regular nurses across {len(clean_caps)} departments.",
-                f"Expected unmet patient demand is {expected_unmet:.2f} patients under probability-weighted surges."
+                f"Expected unmet patient demand is {expected_unmet:.2f} patients under probability-weighted surges.",
+                *(
+                    ["Scenario weights use uncalibrated 60/30/10 nominal priors; pass calibration_residuals to empirically validate."]
+                    if not is_emp_cal else []
+                ),
             ]
         }
 

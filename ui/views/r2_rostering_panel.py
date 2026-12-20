@@ -62,6 +62,38 @@ def _cached_what_if(
     )
 
 
+@st.cache_data(show_spinner=False)
+def _cached_primary_roster(
+    staff_counts_json: str | None,
+    float_nurses: int,
+    surge_multiplier: float,
+    start_date: str | None,
+    fc_arrivals_json: str | None,
+    policy_json: str,
+    op_version: int,
+) -> dict:
+    pol = WorkforcePolicy.from_dict(json.loads(policy_json))
+    opt = NurseRosterOptimizer(time_limit_seconds=6.0)
+    return opt.solve(
+        staff_counts=json.loads(staff_counts_json) if staff_counts_json else None,
+        float_nurses=int(float_nurses),
+        surge_multiplier=float(surge_multiplier),
+        start_date=start_date,
+        forecast_daily_arrivals=json.loads(fc_arrivals_json) if fc_arrivals_json else None,
+        use_db_staff=True,
+        policy=pol,
+    )
+
+
+try:
+    from services.admission_service import register_operational_cache
+    register_operational_cache(_cached_sweep)
+    register_operational_cache(_cached_what_if)
+    register_operational_cache(_cached_primary_roster)
+except Exception:
+    pass
+
+
 def _style_shift_cell(val: object) -> str:
     s = str(val)
     if "(Care)" in s:
@@ -235,10 +267,17 @@ def render_r2_rostering_panel() -> None:
         )
 
     staff_counts = {"ICU": int(icu_n), "Emergency": int(ed_n), "General Ward": int(gw_n)}
-    fc_demand = load_7day_forecast_demand()
+    try:
+        fc_demand = load_7day_forecast_demand()
+        fc_error = None
+    except (FileNotFoundError, ValueError) as exc:
+        fc_error = str(exc)
+        fc_demand = load_7day_forecast_demand(strict=False)
+    if fc_error:
+        st.warning(f"⚠️ Forecast file validation notice: {fc_error}")
     use_fc = st.checkbox(
         t("drive_from_forecast", source=fc_demand["source"]),
-        value=True,
+        value=not bool(fc_demand.get("is_fallback")),
         key="nr_use_forecast",
     )
     fc_arrivals = fc_demand["daily_ed_arrivals"] if use_fc else None
@@ -251,15 +290,17 @@ def render_r2_rostering_panel() -> None:
     )
 
     with st.spinner("Solving 7-day nurse roster under active Workforce Scheduling Policies..."):
-        opt = NurseRosterOptimizer(time_limit_seconds=6.0)
-        res = opt.solve(
-            staff_counts=None if use_exact_db else staff_counts,
+        from services.admission_service import get_operational_cache_version
+
+        pol_cache_json = json.dumps(active_policy.to_dict(), sort_keys=True)
+        res = _cached_primary_roster(
+            staff_counts_json=None if use_exact_db else json.dumps(staff_counts, sort_keys=True),
             float_nurses=int(float_n),
             surge_multiplier=float(surge),
             start_date=fc_start,
-            forecast_daily_arrivals=fc_arrivals,
-            use_db_staff=True,
-            policy=active_policy,
+            fc_arrivals_json=json.dumps(fc_arrivals) if fc_arrivals is not None else None,
+            policy_json=pol_cache_json,
+            op_version=get_operational_cache_version(),
         )
 
     aud = res["audit"]

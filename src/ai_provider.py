@@ -73,9 +73,9 @@ class DeterministicProvider(BaseAIProvider):
         question: str,
         chat_history: Optional[List[Dict[str, str]]] = None
     ) -> Tuple[str, List[Dict[str, Any]]]:
-        from src.grok_client import answer_agent_question
-        # Forces fallback deterministic execution by passing non-matching key or direct tool routing
-        return answer_agent_question(question, conversation_history=chat_history)
+        from src.grok_client import _deterministic_qa_handler
+        # Strictly deterministic offline execution regardless of external API env vars
+        return _deterministic_qa_handler(question)
 
 
 class GrokProvider(BaseAIProvider):
@@ -141,8 +141,8 @@ class GeminiProvider(BaseAIProvider):
         self,
         evidence: Optional[Dict[str, Any]] = None
     ) -> Tuple[Dict[str, Any], Optional[str]]:
-        from src.grok_client import generate_grok_insights
-        return generate_grok_insights(
+        from src.grok_client import generate_gemini_insights
+        return generate_gemini_insights(
             evidence=evidence,
             api_key=self.override_key,
             model_name=self.model_name
@@ -153,8 +153,8 @@ class GeminiProvider(BaseAIProvider):
         question: str,
         chat_history: Optional[List[Dict[str, str]]] = None
     ) -> Tuple[str, List[Dict[str, Any]]]:
-        from src.grok_client import answer_agent_question
-        return answer_agent_question(
+        from src.grok_client import answer_gemini_question
+        return answer_gemini_question(
             question=question,
             conversation_history=chat_history,
             api_key=self.override_key,
@@ -171,13 +171,14 @@ class KompactAdapter(BaseAIProvider):
 
     def __init__(self, endpoint_url: Optional[str] = None):
         self.endpoint_url = endpoint_url or os.getenv("KOMPACT_ENDPOINT_URL")
+        self._runtime_implemented = False
 
     def get_provider_name(self) -> str:
         return "Kompact Edge Inference Engine (Adapter)"
 
     def is_available(self) -> bool:
-        # Honest capability reporting: currently only active if endpoint is configured
-        return bool(self.endpoint_url and self.endpoint_url.strip())
+        # Honest capability reporting: adapter execution is not yet implemented
+        return bool(self._runtime_implemented and self.endpoint_url and self.endpoint_url.strip())
 
     def generate_insights(
         self,
