@@ -1279,8 +1279,8 @@ Return a JSON object conforming exactly to this schema:
         if any(w in q for w in ["alert", "warning", "alarm", "incident", "acknowledged", "unacknowledged", "హెచ్చరిక", "अलर्ट", "चेतावनी"]) or ml_intent == "alerts":
             alert_rows = []
             try:
-                from db.database import get_connection
-                with get_connection() as conn:
+                from db.database import sqlite_session
+                with sqlite_session() as conn:
                     cur = conn.cursor()
                     cur.execute(
                         "SELECT title, category, severity, timestamp, acknowledged "
@@ -1343,7 +1343,7 @@ Return a JSON object conforming exactly to this schema:
                 return dept_resp
 
         # Intent 2: Why is ICU utilization high / ICU beds
-        elif any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu", "ఐసియు", "आईसीयू"]) or ml_intent == "icu_capacity":
+        if any(w in q for w in ["icu", "critical care", "ventilator", "micu", "sicu", "ఐసియు", "आईसीयू"]) or ml_intent == "icu_capacity":
             if lang_code == "te":
                 ans_txt = (
                     f"**ICU వినియోగం: {icu['utilization_pct']}%** ({icu['occupied']}/{icu['total']} పడకలు నిండినవి)\n\n"

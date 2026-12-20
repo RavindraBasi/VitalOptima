@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   vitaloptima-app:
     build:
@@ -10,19 +8,21 @@ services:
     ports:
       - "8501:8501"
     environment:
-      - APP_ENV=production
-      - SEED_DEMO_USERS=false
-      - DATABASE_URL=sqlite:////app/data/vitaloptima.db
-      - SQLITE_BUSY_TIMEOUT_MS=15000
+      - APP_ENV=${APP_ENV:-development}
+      - SEED_DEMO_USERS=${SEED_DEMO_USERS:-true}
+      - SESSION_SIGNING_KEY=${SESSION_SIGNING_KEY:-}
+      - DB_PRIMARY_ENGINE=${DB_PRIMARY_ENGINE:-sqlite}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - SQLITE_BUSY_TIMEOUT_MS=${SQLITE_BUSY_TIMEOUT_MS:-15000}
       - STREAMLIT_SERVER_MAX_UPLOAD_SIZE=50
-      - FHIR_BASE_URL=http://hapi-fhir:8080/fhir
-      - FHIR_VERSION=R4
-      - FHIR_TIMEOUT_SECONDS=10
+      - FHIR_BASE_URL=${FHIR_BASE_URL:-http://hapi-fhir:8080/fhir}
+      - FHIR_VERSION=${FHIR_VERSION:-R4}
+      - FHIR_TIMEOUT_SECONDS=${FHIR_TIMEOUT_SECONDS:-10}
     depends_on:
       hapi-fhir:
-        condition: service_healthy
+        condition: service_started
     volumes:
-      - hospital-data:/app/data
+      - hospital-db:/app/db
       - hospital-backups:/app/backups
       - ./evaluation:/app/evaluation:ro
     healthcheck:
@@ -59,8 +59,7 @@ services:
       start_period: 45s
 
 volumes:
-  hospital-data:
+  hospital-db:
     driver: local
   hospital-backups:
     driver: local
-
