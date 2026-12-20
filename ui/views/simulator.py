@@ -828,6 +828,8 @@ def show_simulator():
             """, unsafe_allow_html=True)
 
         # Step 11 & 12: Human-in-the-Loop Administrator Decision Review & Cryptographic Log
+        if decision_flash := st.session_state.pop("_sim_decision_flash", None):
+            st.success(decision_flash)
         st.markdown("<div style='height: 0.85rem;'></div>", unsafe_allow_html=True)
         st.markdown("""
         <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 1rem 1.25rem;">
@@ -865,8 +867,10 @@ def show_simulator():
                     actor_user=current_user,
                 )
                 if success:
-                    st.success(f"✅ Operational decision '{decision_choice}' successfully recorded by {current_admin} with SHA-256 cryptographic audit chaining!")
-                    time.sleep(1)
+                    st.session_state["_sim_decision_flash"] = (
+                        f"✅ Operational decision '{decision_choice}' successfully recorded by "
+                        f"{current_admin} with SHA-256 cryptographic audit chaining!"
+                    )
                     st.rerun()
                 else:
                     st.error(t("sim_commit_err"))

@@ -7,12 +7,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from config import DB_PATH
+import config
+import db.database as db_database
+import services.admission_service as admission_svc
+import services.bed_board_service as bed_board_svc
+import services.surge_service as surge_svc
 from services.admission_service import (
     create_patient_admission,
     discharge_patient,
@@ -136,6 +143,22 @@ def _make_handler(store: _InMemoryFhirStore):
 class TestFhirIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        cls.db_path = Path(cls._tmp_dir.name) / "fhir_test.db"
+        cls._orig_db_paths = {
+            "config": config.DB_PATH,
+            "db.database": db_database.DB_PATH,
+            "services.admission_service": admission_svc.DB_PATH,
+            "services.bed_board_service": bed_board_svc.DB_PATH,
+            "services.surge_service": surge_svc.DB_PATH,
+        }
+        config.DB_PATH = cls.db_path
+        db_database.DB_PATH = cls.db_path
+        admission_svc.DB_PATH = cls.db_path
+        bed_board_svc.DB_PATH = cls.db_path
+        surge_svc.DB_PATH = cls.db_path
+        db_database.init_db()
+
         cls.store = _InMemoryFhirStore()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(cls.store))
         cls.port = cls.server.server_address[1]
@@ -149,13 +172,19 @@ class TestFhirIntegration(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        config.DB_PATH = cls._orig_db_paths["config"]
+        db_database.DB_PATH = cls._orig_db_paths["db.database"]
+        admission_svc.DB_PATH = cls._orig_db_paths["services.admission_service"]
+        bed_board_svc.DB_PATH = cls._orig_db_paths["services.bed_board_service"]
+        surge_svc.DB_PATH = cls._orig_db_paths["services.surge_service"]
+        cls._tmp_dir.cleanup()
 
     def setUp(self):
         self.store.force_status = None
         self.store.resources = {"Patient": {}, "Location": {}, "Encounter": {}}
         self.created_admissions = []
         # Clear FHIR queue/mappings test entries before each test
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = sqlite3.connect(str(self.db_path))
         conn.execute("DELETE FROM fhir_sync_queue")
         conn.execute("DELETE FROM fhir_resource_mappings")
         conn.commit()
@@ -168,7 +197,7 @@ class TestFhirIntegration(unittest.TestCase):
                 discharge_patient(adm_id, discharge_notes="Test cleanup", actor_user=self.officer, origin="FHIR")
             except Exception:
                 pass
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = sqlite3.connect(str(self.db_path))
         if self.created_admissions:
             placeholders = ",".join("?" for _ in self.created_admissions)
             conn.execute(f"DELETE FROM patient_admissions WHERE admission_id IN ({placeholders})", self.created_admissions)
@@ -498,7 +527,7 @@ class TestFhirIntegration(unittest.TestCase):
         self.created_admissions.append(adm_seeded_id)
 
         # Delete queue row to mirror seeded baseline admissions in db/database.py
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = sqlite3.connect(str(self.db_path))
         conn.execute("DELETE FROM fhir_sync_queue WHERE local_record_id = ?", (adm_seeded_id,))
         conn.commit()
         conn.close()
@@ -546,6 +575,37 @@ class TestFhirIntegration(unittest.TestCase):
         board_ped = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == avail_ped)
         self.assertEqual(board_ped["data_source"], "FHIR")
         self.assertEqual(board_ped["fhir_sync_status"], "SYNCED")
+
+    def test_09_concurrent_fhir_queue_processing_no_duplicates(self):
+        """Multiple concurrent workers calling process_fhir_sync_queue must claim items atomically without duplicate FHIR posts."""
+        avail_med = get_available_beds_for_department("Medicine", actor_user=self.officer)
+        self.assertGreaterEqual(len(avail_med), 3)
+        for idx in range(3):
+            adm = create_patient_admission(
+                patient_id=f"PAT-FHIR-CONC-{idx}",
+                patient_name=f"Concurrent Patient {idx}",
+                department="Medicine",
+                admission_type="Urgent",
+                age=40 + idx,
+                gender="Male",
+                bed_number=avail_med[idx],
+                actor_user=self.officer,
+            )
+            self.created_admissions.append(adm["admission_id"])
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [
+                pool.submit(process_fhir_sync_queue, client=self.client, ignore_backoff=True)
+                for _ in range(6)
+            ]
+            worker_results = [f.result() for f in futures]
+
+        total_synced = sum(r["synced"] for r in worker_results)
+        self.assertEqual(total_synced, 3, f"Expected exact 3 unique syncs, got {worker_results}")
+        self.assertEqual(len(self.store.resources["Encounter"]), 3)
+        queue_after = get_fhir_sync_queue(limit=20)
+        self.assertTrue(all(q["status"] == "SYNCED" for q in queue_after))
+        self.assertFalse(any(q["status"] == "PROCESSING" for q in queue_after))
 
 
 if __name__ == "__main__":

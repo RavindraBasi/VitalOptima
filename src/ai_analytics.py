@@ -5,14 +5,33 @@ and capacity bottlenecks directly from real repository CSVs and ML outputs.
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 import pandas as pd
 
 # Paths relative to project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 ML_DIR = PROJECT_ROOT / "ml_outputs"
+
+_CSV_CACHE_LOCK = threading.Lock()
+_CSV_CACHE: Dict[str, Tuple[int, int, pd.DataFrame]] = {}
+
+
+def load_csv_cached(path: Path) -> pd.DataFrame:
+    """Read a CSV file with (mtime_ns, size) caching to avoid redundant disk parses."""
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    key = str(resolved)
+    with _CSV_CACHE_LOCK:
+        cached = _CSV_CACHE.get(key)
+        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            return cached[2].copy()
+    df = pd.read_csv(resolved)
+    with _CSV_CACHE_LOCK:
+        _CSV_CACHE[key] = (stat.st_mtime_ns, stat.st_size, df)
+    return df.copy()
 
 
 # =========================================================================
@@ -25,7 +44,7 @@ def load_daily_census() -> pd.DataFrame:
         p = DATA_DIR / fname
         if p.exists():
             try:
-                df = pd.read_csv(p)
+                df = load_csv_cached(p)
                 if not df.empty and "admissions" in df.columns:
                     return df
             except Exception:
@@ -39,7 +58,7 @@ def load_hospital_resources() -> pd.DataFrame:
         p = DATA_DIR / fname
         if p.exists():
             try:
-                df = pd.read_csv(p)
+                df = load_csv_cached(p)
                 if not df.empty and "resource_id" in df.columns:
                     return df
             except Exception:
@@ -53,7 +72,7 @@ def load_staff_roster() -> pd.DataFrame:
         p = DATA_DIR / fname
         if p.exists():
             try:
-                df = pd.read_csv(p)
+                df = load_csv_cached(p)
                 if not df.empty and "available_count" in df.columns:
                     return df
             except Exception:
@@ -67,7 +86,7 @@ def load_inventory() -> pd.DataFrame:
         p = DATA_DIR / fname
         if p.exists():
             try:
-                df = pd.read_csv(p)
+                df = load_csv_cached(p)
                 if not df.empty and "closing_stock" in df.columns:
                     return df
             except Exception:
@@ -84,17 +103,17 @@ def load_forecast_outputs() -> Dict[str, pd.DataFrame]:
 
     if p_metrics.exists():
         try:
-            res["metrics"] = pd.read_csv(p_metrics)
+            res["metrics"] = load_csv_cached(p_metrics)
         except Exception:
             pass
     if p_preds.exists():
         try:
-            res["predictions"] = pd.read_csv(p_preds)
+            res["predictions"] = load_csv_cached(p_preds)
         except Exception:
             pass
     if p_fc.exists():
         try:
-            res["forecast"] = pd.read_csv(p_fc)
+            res["forecast"] = load_csv_cached(p_fc)
         except Exception:
             pass
     return res

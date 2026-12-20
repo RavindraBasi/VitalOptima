@@ -357,10 +357,11 @@ def render_interactive_whatif_simulator_card():
             st.rerun()
 
 
+@st.fragment(run_every="15s")
 def render_live_dashboard_kpis():
     """
     Authoritative KPI rendering that queries database metrics.
-    Live synchronization status with on-demand refresh capability.
+    Auto-refreshes inside a Streamlit fragment every 15s with fragment-scoped manual refresh.
     """
 
     metrics = get_live_bed_metrics()
@@ -389,13 +390,16 @@ def render_live_dashboard_kpis():
         st.html(f"""
         <div style="display: flex; align-items: center; gap: 0.4rem; background: #F8FAFC; border: 1px solid #E2E8F0; padding: 0.38rem 0.75rem; border-radius: 6px; margin-bottom: 0.65rem; font-size: 0.75rem; color: #475569;">
             <span style="color: #10B981; font-size: 0.85rem;">●</span>
-            <b>Live Operational Metrics:</b> Synced with Hospital DB (Cycle #{sync_v} • Updated: {sync_time or 'Just now'})
+            <b>Live Operational Metrics:</b> Synced with Hospital DB (Cycle #{sync_v} • Auto-refresh: 15s • Updated: {sync_time or 'Just now'})
         </div>
         """)
 
     with col_status_action:
         if st.button("🔄 Refresh", key="kpi_manual_refresh", help="Re-sync bed counts from database", width="stretch"):
-            st.rerun()
+            try:
+                st.rerun(scope="fragment")
+            except Exception:
+                st.rerun()
 
     k1, k2, k3, k4 = st.columns(4)
 
@@ -431,6 +435,14 @@ def render_live_dashboard_kpis():
             or_rate, "#06B6D4",
             or_avail, t("available"), "#10B981"
         ))
+
+
+@st.fragment(run_every="15s")
+def _render_live_bed_board_fragment():
+    render_bed_board(
+        compact=True,
+        show_expand=True,
+    )
 
 
 def render_quick_actions():
@@ -575,10 +587,7 @@ def show_dashboard():
 
         # Panel 3: Live Bed Management (directly under Before vs After Optimization)
         with st.container(border=True, key="panel_live_bed_board"):
-            render_bed_board(
-                compact=True,
-                show_expand=True
-            )
+            _render_live_bed_board_fragment()
 
     # RIGHT COLUMN:
     # AI Recommendation -> What-if Simulator -> Quick Actions

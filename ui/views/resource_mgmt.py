@@ -14,6 +14,19 @@ from services.auth_service import get_current_user
 from services.resource_service import upsert_department_resource, upsert_staffing_roster_entry
 
 
+_RES_TYPE_KEYS = {
+    "General Bed": "res_type_general_bed",
+    "ICU Bed": "res_type_icu_bed",
+    "Operating Room": "res_type_or",
+    "ED Treatment Space": "res_type_ed",
+}
+_SHIFT_KEYS = {
+    "Morning": "res_shift_morning",
+    "Evening": "res_shift_evening",
+    "Night": "res_shift_night",
+}
+
+
 def show_resource_mgmt():
     if not enforce_view_permission("analytics.view"):
         return
@@ -53,7 +66,7 @@ def show_resource_mgmt():
 
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            st.metric(t("total_licensed_beds"), f"{total_beds}", delta=f"{gen_tot} Gen + {icu_tot} ICU")
+            st.metric(t("total_licensed_beds"), f"{total_beds}", delta=t("res_gen_icu_delta", gen=gen_tot, icu=icu_tot))
         with c2:
             st.metric(t("occupied_inpatients"), f"{occupied_beds}", delta=f"{occ_rate}%", delta_color="inverse")
         with c3:
@@ -65,19 +78,23 @@ def show_resource_mgmt():
 
         if not df_resources.empty:
             display_df = df_resources.copy()
-            display_df["Utilization %"] = (
+            display_df["resource_type"] = display_df["resource_type"].map(
+                lambda v: t(_RES_TYPE_KEYS[v]) if v in _RES_TYPE_KEYS else v
+            )
+            util_col_lbl = t("res_col_utilization_pct")
+            display_df[util_col_lbl] = (
                 (display_df["occupied_capacity"] / display_df["total_capacity"].replace(0, 1)) * 100
             ).round(1).astype(str) + "%"
             display_df = display_df.rename(columns={
-                "resource_id": "ID",
-                "resource_type": "Resource Type",
-                "department": "Department / Service",
-                "total_capacity": "Total Capacity",
-                "unavailable_capacity": "Unavailable",
-                "occupied_capacity": "Occupied",
-                "available_capacity": "Available",
-                "staffed_capacity": "Staffed Beds",
-                "forecast_demand": "Forecast Demand"
+                "resource_id": t("res_col_id"),
+                "resource_type": t("res_col_type"),
+                "department": t("res_col_dept_service"),
+                "total_capacity": t("res_col_total_cap"),
+                "unavailable_capacity": t("res_col_unavail"),
+                "occupied_capacity": t("res_col_occupied"),
+                "available_capacity": t("res_col_available"),
+                "staffed_capacity": t("res_col_staffed"),
+                "forecast_demand": t("res_col_forecast_demand"),
             })
             st.dataframe(display_df, width="stretch", hide_index=True)
 
@@ -85,23 +102,24 @@ def show_resource_mgmt():
             with st.form("form_upsert_resource", clear_on_submit=False):
                 rc1, rc2, rc3 = st.columns(3)
                 with rc1:
-                    res_id_in = st.text_input("Resource ID", placeholder="e.g. GB-MED or GB-NEURO", key="res_crud_id")
+                    res_id_in = st.text_input(t("res_lbl_id"), placeholder=t("res_lbl_id_ph"), key="res_crud_id")
                 with rc2:
                     res_type_in = st.selectbox(
-                        "Resource Type",
+                        t("res_col_type"),
                         ["General Bed", "ICU Bed", "Operating Room", "ED Treatment Space"],
+                        format_func=lambda v: t(_RES_TYPE_KEYS.get(v, v)) if v in _RES_TYPE_KEYS else v,
                         key="res_crud_type",
                     )
                 with rc3:
-                    dept_in = st.text_input("Department / Service", placeholder="e.g. Medicine or Neurology", key="res_crud_dept")
+                    dept_in = st.text_input(t("res_col_dept_service"), placeholder=t("res_lbl_dept_ph"), key="res_crud_dept")
 
                 rc4, rc5, rc6 = st.columns(3)
                 with rc4:
-                    tot_in = st.number_input("Total Capacity", min_value=0, max_value=2000, value=30, step=1, key="res_crud_tot")
+                    tot_in = st.number_input(t("res_col_total_cap"), min_value=0, max_value=2000, value=30, step=1, key="res_crud_tot")
                 with rc5:
-                    unavail_in = st.number_input("Unavailable / Maint.", min_value=0, max_value=500, value=0, step=1, key="res_crud_unavail")
+                    unavail_in = st.number_input(t("res_lbl_unavail_maint"), min_value=0, max_value=500, value=0, step=1, key="res_crud_unavail")
                 with rc6:
-                    demand_in = st.number_input("Forecast Demand", min_value=0, max_value=2000, value=20, step=1, key="res_crud_demand")
+                    demand_in = st.number_input(t("res_col_forecast_demand"), min_value=0, max_value=2000, value=20, step=1, key="res_crud_demand")
 
                 if st.form_submit_button(t("res_save_resource_btn"), type="primary", width="stretch"):
                     try:
@@ -159,44 +177,53 @@ def show_resource_mgmt():
             formatted_roster = day_roster[[
                 "shift", "department", "staff_role", "available_count", "required_count",
                 "maximum_permitted_working_hours", "minimum_rest_hours_between_shifts"
-            ]].rename(columns={
-                "shift": "Shift",
-                "department": "Department",
-                "staff_role": "Staff Role",
-                "available_count": "Available",
-                "required_count": "Required",
-                "maximum_permitted_working_hours": "Max Hours/Wk",
-                "minimum_rest_hours_between_shifts": "Min Rest (Hrs)"
+            ]].copy()
+            formatted_roster["shift"] = formatted_roster["shift"].map(
+                lambda s: t(_SHIFT_KEYS[s]) if s in _SHIFT_KEYS else s
+            )
+            formatted_roster = formatted_roster.rename(columns={
+                "shift": t("res_col_shift"),
+                "department": t("res_col_dept"),
+                "staff_role": t("res_col_staff_role"),
+                "available_count": t("res_col_available"),
+                "required_count": t("res_col_required"),
+                "maximum_permitted_working_hours": t("res_col_max_hrs"),
+                "minimum_rest_hours_between_shifts": t("res_col_min_rest"),
             })
             st.dataframe(formatted_roster, width="stretch", hide_index=True)
 
             if n_avail < n_req:
-                st.warning(f"⚠️ **Night Shift Staffing Deficit ({selected_date}):** Night shift has {n_req - n_avail} unstaffed positions. Review OR and ICU float nurse allocations.")
+                st.warning(t("res_night_deficit_warn", date=selected_date, gap=n_req - n_avail))
         else:
             selected_date = "2026-01-07"
-            st.warning("Staffing roster dataset not found.")
+            st.warning(t("res_no_staff_dataset"))
 
         with st.expander(t("res_manage_staff_exp"), expanded=False):
             with st.form("form_upsert_staffing", clear_on_submit=False):
                 st1, st2, st3, st4 = st.columns(4)
                 with st1:
-                    staff_date_in = st.text_input("Schedule Date (YYYY-MM-DD)", value=str(selected_date), key="staff_crud_date")
+                    staff_date_in = st.text_input(t("res_lbl_sched_date"), value=str(selected_date), key="staff_crud_date")
                 with st2:
-                    staff_shift_in = st.selectbox("Shift", ["Morning", "Evening", "Night"], key="staff_crud_shift")
+                    staff_shift_in = st.selectbox(
+                        t("res_col_shift"),
+                        ["Morning", "Evening", "Night"],
+                        format_func=lambda s: t(_SHIFT_KEYS.get(s, s)) if s in _SHIFT_KEYS else s,
+                        key="staff_crud_shift",
+                    )
                 with st3:
-                    staff_dept_in = st.text_input("Department", value="General Ward", key="staff_crud_dept")
+                    staff_dept_in = st.text_input(t("res_col_dept"), value="General Ward", key="staff_crud_dept")
                 with st4:
-                    staff_role_in = st.text_input("Staff Role", value="General Ward Nurse", key="staff_crud_role")
+                    staff_role_in = st.text_input(t("res_col_staff_role"), value="General Ward Nurse", key="staff_crud_role")
 
                 st5, st6, st7, st8 = st.columns(4)
                 with st5:
-                    staff_avail_in = st.number_input("Available Staff", min_value=0, max_value=500, value=12, step=1, key="staff_crud_avail")
+                    staff_avail_in = st.number_input(t("res_lbl_avail_staff"), min_value=0, max_value=500, value=12, step=1, key="staff_crud_avail")
                 with st6:
-                    staff_req_in = st.number_input("Required Staff", min_value=0, max_value=500, value=12, step=1, key="staff_crud_req")
+                    staff_req_in = st.number_input(t("res_lbl_req_staff"), min_value=0, max_value=500, value=12, step=1, key="staff_crud_req")
                 with st7:
-                    staff_maxh_in = st.number_input("Max Hours/Wk", min_value=8, max_value=84, value=40, step=1, key="staff_crud_maxh")
+                    staff_maxh_in = st.number_input(t("res_col_max_hrs"), min_value=8, max_value=84, value=40, step=1, key="staff_crud_maxh")
                 with st8:
-                    staff_rest_in = st.number_input("Min Rest (Hrs)", min_value=4, max_value=24, value=11, step=1, key="staff_crud_rest")
+                    staff_rest_in = st.number_input(t("res_col_min_rest"), min_value=4, max_value=24, value=11, step=1, key="staff_crud_rest")
 
                 if st.form_submit_button(t("res_save_staff_btn"), type="primary", width="stretch"):
                     try:
@@ -228,15 +255,15 @@ def show_resource_mgmt():
         or_avail = int(or_rows["available_capacity"].sum()) if not or_rows.empty else 0
         or_unavail = int(or_rows["unavailable_capacity"].sum()) if not or_rows.empty else 0
         or_util = round((or_occupied / or_total) * 100, 1) if or_total > 0 else 0.0
-        dept_summary = ", ".join(f"{r['department']} ({int(r['total_capacity'])})" for _, r in or_rows.iterrows()) or "No suites"
+        dept_summary = ", ".join(f"{r['department']} ({int(r['total_capacity'])})" for _, r in or_rows.iterrows()) or t("or_no_suites")
 
         oc1, oc2, oc3 = st.columns(3)
         with oc1:
-            st.metric(t("or_total_suites"), f"{or_total} Suites", delta=dept_summary)
+            st.metric(t("or_total_suites"), f"{or_total} {t('or_suites_suffix')}", delta=dept_summary)
         with oc2:
-            st.metric(t("or_active_suites"), f"{or_occupied} Active", delta=f"{or_util}% Utilization")
+            st.metric(t("or_active_suites"), f"{or_occupied} {t('or_active_suffix')}", delta=f"{or_util}% {t('or_util_suffix')}")
         with oc3:
-            st.metric(t("or_standby_slots"), f"{or_avail} Standby", delta=f"{or_unavail} Maintenance hold", delta_color="normal")
+            st.metric(t("or_standby_slots"), f"{or_avail} {t('or_standby_suffix')}", delta=f"{or_unavail} {t('or_maint_hold_suffix')}", delta_color="normal")
 
         st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
 
@@ -250,23 +277,23 @@ def show_resource_mgmt():
             avail_n = max(0, tot_n - occ_n - unavail_n)
             for idx in range(1, tot_n + 1):
                 if idx <= occ_n:
-                    status_lbl, occ_flag, staffed_flag = "🔴 In Surgery", "Yes", "Yes"
+                    status_lbl, occ_flag, staffed_flag = t("or_status_surgery"), t("res_yes"), t("res_yes")
                 elif idx <= occ_n + avail_n:
-                    status_lbl, occ_flag, staffed_flag = "🟢 Available Slot", "No", "Yes"
+                    status_lbl, occ_flag, staffed_flag = t("or_status_avail"), t("res_no"), t("res_yes")
                 else:
-                    status_lbl, occ_flag, staffed_flag = "⚪ Maintenance Hold", "No", "No"
+                    status_lbl, occ_flag, staffed_flag = t("or_status_maint"), t("res_no"), t("res_no")
                 or_suite_rows.append({
-                    "Suite ID": f"{rid}-{idx}",
-                    "Department": dept_name,
-                    "Status": status_lbl,
-                    "Occupied": occ_flag,
-                    "Staffed": staffed_flag,
-                    "Forecast Demand": int(row.get("forecast_demand", occ_n)),
+                    t("or_col_suite_id"): f"{rid}-{idx}",
+                    t("res_col_dept"): dept_name,
+                    t("or_col_status"): status_lbl,
+                    t("res_col_occupied"): occ_flag,
+                    t("or_col_staffed"): staffed_flag,
+                    t("res_col_forecast_demand"): int(row.get("forecast_demand", occ_n)),
                 })
 
         if or_suite_rows:
             st.dataframe(pd.DataFrame(or_suite_rows), width="stretch", hide_index=True)
         else:
-            st.info("No Operating Room entries found in department resources.")
+            st.info(t("or_no_entries"))
 
     render_footer()

@@ -15,6 +15,7 @@ from services.admission_service import (
     get_active_admissions,
     get_all_departments,
     get_available_beds_for_department,
+    get_designated_isolation_beds,
     get_live_bed_metrics,
     recommend_bed_assignment,
     transfer_patient,
@@ -63,13 +64,16 @@ def _render_officer_header_and_kpis(user: dict, depts_info: list[dict], active_c
             f"""
             <div style="display: flex; align-items: center; gap: 0.4rem; background: #F8FAFC; border: 1px solid #E2E8F0; padding: 0.38rem 0.75rem; border-radius: 6px; margin-bottom: 0.65rem; font-size: 0.75rem; color: #475569;">
                 <span style="color: #10B981; font-size: 0.85rem;">●</span>
-                <b>Live Bed Telemetry:</b> Synced with Hospital DB (Cycle #{sync_v} • Updated: {escape_html(sync_time or 'Just now')})
+                <b>{escape_html(t('adm_live_telemetry_hdr'))}</b> Synced with Hospital DB (Cycle #{sync_v} • Auto-refresh: 15s • Updated: {escape_html(sync_time or 'Just now')})
             </div>
             """
         )
     with col_status_action:
         if st.button("🔄 Refresh", key="adm_manual_refresh", help="Re-sync bed counts from database", width="stretch"):
-            st.rerun()
+            try:
+                st.rerun(scope="fragment")
+            except Exception:
+                st.rerun()
 
     gen_occ = int(metrics.get("general_occupied", 0))
     gen_tot = int(metrics.get("general_total", 0))
@@ -202,16 +206,20 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
     with col_f1:
         with st.container(border=True):
             st.markdown(
-                "<div style='font-size: 0.96rem; font-weight: 800; color: #0F172A; margin-bottom: 0.5rem;'>Patient Admission & Bed Assignment</div>",
+                f"<div style='font-size: 0.96rem; font-weight: 800; color: #0F172A; margin-bottom: 0.5rem;'>{escape_html(t('adm_form_title'))}</div>",
                 unsafe_allow_html=True,
             )
 
             p_c1, p_c2 = st.columns(2)
             with p_c1:
                 default_mrn = f"PAT-{int(utc_now().timestamp()) % 100000:05d}"
-                in_patient_id = st.text_input("Patient ID / MRN *", value=default_mrn, key="adm_in_patient_id")
+                in_patient_id = st.text_input(t("adm_patient_id_lbl"), value=default_mrn, key="adm_in_patient_id")
             with p_c2:
-                in_patient_name = st.text_input("Patient Full Name *", placeholder="e.g. Ramesh Chandra", key="adm_in_patient_name")
+                in_patient_name = st.text_input(
+                    t("adm_patient_name_lbl"),
+                    placeholder=t("adm_patient_name_ph"),
+                    key="adm_in_patient_name",
+                )
 
             p_c3, p_c4 = st.columns(2)
             with p_c3:
@@ -226,36 +234,43 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
                 sel_type = st.selectbox(t("adm_class_lbl"), ["Emergency", "Elective", "Urgent", "Transfer"], key="admit_sel_type")
             with a_c3:
                 sel_isolation = st.selectbox(
-                    "Isolation Rule",
-                    ["Standard", "Contact Isolation", "Airborne / Negative Pressure"],
+                    t("isolation_rule"),
+                    ["isolation_standard", "isolation_contact", "isolation_airborne"],
+                    format_func=t,
                     key="admit_sel_isolation",
                 )
 
-            iso_required = sel_isolation != "Standard"
-            bed_rec = recommend_bed_assignment(sel_dept, sel_type, isolation_required=iso_required)
+            iso_required = sel_isolation != "isolation_standard"
+            isolation_type = "airborne" if sel_isolation == "isolation_airborne" else "contact"
+            bed_rec = recommend_bed_assignment(
+                sel_dept, sel_type, isolation_required=iso_required, isolation_type=isolation_type
+            )
             if bed_rec.get("recommended"):
                 rec_dept = bed_rec["department"]
                 rec_bed = bed_rec["bed_number"]
-                rec_tag = "Overflow" if bed_rec.get("is_overflow") else "Primary"
-                st.info(f"🤖 **Recommended ({rec_tag}):** **{rec_bed}** in **{rec_dept}**")
+                rec_tag = t("adm_rec_overflow") if bed_rec.get("is_overflow") else t("adm_rec_primary")
+                st.info(t("adm_rec_banner", tag=rec_tag, bed=rec_bed, dept=rec_dept))
                 effective_dept = rec_dept
             else:
-                st.warning(f"⚠️ **Capacity Notice:** {bed_rec.get('reason')}")
+                st.warning(t("isolation_no_bed") if iso_required else f"⚠️ **Capacity Notice:** {bed_rec.get('reason')}")
                 effective_dept = sel_dept
 
             available_beds = get_available_beds_for_department(effective_dept)
-            bed_options = ["None (Holding / Outpatient)"] + available_beds
+            if iso_required:
+                designated = get_designated_isolation_beds(isolation_type)
+                available_beds = [bed for bed in available_beds if bed.upper() in designated]
+            bed_options = [t("adm_none_holding")] + available_beds
             default_bed_idx = 1 if available_beds else 0
             if bed_rec.get("recommended") and bed_rec.get("bed_number") in available_beds:
                 default_bed_idx = bed_options.index(bed_rec["bed_number"])
 
             sel_bed_choice = st.selectbox(
-                f"Assigned Bed — {effective_dept} ({len(available_beds)} Free)",
+                t("adm_assigned_bed_lbl", dept=effective_dept, count=len(available_beds)),
                 bed_options,
                 index=default_bed_idx,
                 key="admit_sel_bed",
             )
-            allocated_bed = None if sel_bed_choice.startswith("None") else sel_bed_choice
+            allocated_bed = None if sel_bed_choice == bed_options[0] else sel_bed_choice
 
             in_notes = st.text_area(
                 t("adm_notes_lbl"),
@@ -281,9 +296,11 @@ def _render_registration_section(user: dict, depts_info: list[dict]):
                             bed_number=allocated_bed,
                             clinical_notes=in_notes,
                             actor_user=user,
+                            isolation_required=iso_required,
+                            isolation_type=isolation_type if iso_required else None,
                         )
                         st.success(t("adm_recorded_ok", admission_id=res["admission_id"]))
-                        st.info(t("adm_assigned_info", department=res["department"], bed=res["bed_number"] or "General Holding"))
+                        st.info(t("adm_assigned_info", department=res["department"], bed=res["bed_number"] or t("adm_general_holding")))
                         st.toast(f"Admission #{res['admission_id']} saved to database!")
                         st.rerun()
                     except Exception as e:
@@ -351,6 +368,11 @@ def _render_roster_section(user: dict, depts_info: list[dict], active_admissions
         unsafe_allow_html=True,
     )
 
+    if flash_roster := st.session_state.pop("_roster_fhir_flash", None):
+        st.info(flash_roster)
+    if warn_roster := st.session_state.pop("_roster_fhir_warn", None):
+        st.warning(warn_roster)
+
     f_col1, f_col2, f_col3 = st.columns([1.4, 2.2, 1.0], vertical_alignment="bottom")
     with f_col1:
         all_dept_filters = ["All Departments"] + sorted({a["department"] for a in active_admissions})
@@ -362,11 +384,15 @@ def _render_roster_section(user: dict, depts_info: list[dict], active_admissions
             from services.fhir_sync_service import process_fhir_sync_queue, sync_incoming_encounters
 
             in_res = sync_incoming_encounters(actor_user=user)
-            out_res = process_fhir_sync_queue(ignore_backoff=True, include_untracked_local=True)
+            out_res = process_fhir_sync_queue(ignore_backoff=False, include_untracked_local=True)
             if in_res.get("success"):
-                st.toast(f"FHIR Sync: {in_res['imported']} admitted, {in_res['discharged']} discharged, {out_res['synced']} outbound synced.")
+                msg = f"FHIR Sync: {in_res['imported']} admitted, {in_res['discharged']} discharged, {out_res['synced']} outbound synced."
+                st.session_state["_roster_fhir_flash"] = msg
+                st.toast(msg)
             else:
-                st.warning(f"FHIR sync notice: {'; '.join(in_res.get('errors') or ['Server unreachable'])}")
+                st.session_state["_roster_fhir_warn"] = (
+                    f"FHIR sync notice: {'; '.join(in_res.get('errors') or ['Server unreachable'])}"
+                )
             st.rerun()
 
     filtered_roster = active_admissions
@@ -601,9 +627,18 @@ def _render_officer_settings(user: dict):
             st.caption(f"**Role:** `{user.get('role', 'ADMISSION_OFFICER')}`")
             st.caption(f"**Department:** {user.get('department', 'Central Admissions & Triage')}")
         with s_c3:
-            if st.button("🔄 Refresh Bed Telemetry", key="btn_officer_refresh_cache", width="stretch", type="secondary"):
-                st.cache_data.clear()
-                st.success("Telemetry cache refreshed.")
+            if st.button(t("adm_refresh_telemetry_btn"), key="btn_officer_refresh_cache", width="stretch", type="secondary"):
+                from services.admission_service import invalidate_caches
+                invalidate_caches()
+                st.success(t("adm_telemetry_refreshed"))
+
+
+@st.fragment(run_every="15s")
+def _render_officer_telemetry_fragment(user: dict) -> None:
+    """Scoped auto-refreshing telemetry strip so occupancy stays current without full-page reruns."""
+    depts_fresh = get_all_departments()
+    active_fresh = get_active_admissions(actor_user=user)
+    _render_officer_header_and_kpis(user, depts_fresh, len(active_fresh))
 
 
 def render_live_admission_workspace(user: dict, section="register"):
@@ -611,9 +646,9 @@ def render_live_admission_workspace(user: dict, section="register"):
         _render_officer_settings(user)
         return
 
+    _render_officer_telemetry_fragment(user)
     depts_info = get_all_departments()
     active_admissions = get_active_admissions(actor_user=user)
-    _render_officer_header_and_kpis(user, depts_info, len(active_admissions))
 
     if section == "register":
         _render_registration_section(user, depts_info)

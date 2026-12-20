@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import json
 import re
+import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from dotenv import load_dotenv
@@ -24,6 +25,14 @@ load_dotenv(PROJECT_ROOT / ".env")
 XAI_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_MODEL = os.getenv("XAI_MODEL", "grok-2-latest")
 FALLBACK_MODEL = "grok-beta"
+
+
+def _get_llm_request_timeout() -> float:
+    raw = os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "12.0")
+    try:
+        return max(2.0, min(30.0, float(raw)))
+    except (TypeError, ValueError):
+        return 12.0
 
 
 def get_api_key(override_key: Optional[str] = None) -> Optional[str]:
@@ -446,6 +455,79 @@ def _generate_gemini_insights(
         return generate_deterministic_insights(evidence, language=lang_code), f"Gemini API call failed ({exc}). Reverted to deterministic analytics engine."
 
 
+def generate_gemini_insights(
+    evidence: Optional[Dict[str, Any]] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    language: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Dedicated Google Gemini insights generator without Grok routing side effects."""
+    lang_code = _resolve_language_code(language)
+    if evidence is None:
+        evidence = build_evidence_package()
+    gemini_key = get_gemini_api_key(api_key)
+    if not gemini_key:
+        return generate_deterministic_insights(evidence, language=lang_code), "NO_GEMINI_API_KEY"
+    return _generate_gemini_insights(evidence, gemini_key, model_name=model_name, language=lang_code)
+
+
+def answer_gemini_question(
+    question: str,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+    language: Optional[str] = None,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Dedicated Google Gemini Q&A handler grounded in deterministic tool output."""
+    req_id = new_request_id()
+    logger = get_nlp_logger()
+    t0 = time.monotonic()
+    lang_code = _resolve_language_code(language)
+    if not (question or "").strip():
+        empty_msgs = {
+            "te": "సమర్పించే ముందు దయచేసి ఒక కార్యాచరణ ప్రశ్నను నమోదు చేయండి.",
+            "hi": "सबमिट करने से पहले कृपया एक संचालन प्रश्न दर्ज करें।",
+        }
+        return empty_msgs.get(lang_code, "Please enter an operational question before submitting."), []
+
+    det_ans, tools_used = _deterministic_qa_handler(question, language=lang_code)
+    gemini_key = get_gemini_api_key(api_key)
+    if not gemini_key:
+        return det_ans, tools_used
+
+    try:
+        import google.generativeai as genai
+
+        genai.configure(api_key=gemini_key)
+        gem_model_name = model_name if (model_name and "gemini" in model_name.lower()) else "gemini-2.5-flash"
+        gem = genai.GenerativeModel(gem_model_name)
+        hist_block = ""
+        if conversation_history:
+            hist_lines = [
+                f"{t.get('role', 'user')}: {t.get('content', '')}"
+                for t in conversation_history[-4:]
+            ]
+            hist_block = "Recent Context:\n" + "\n".join(hist_lines) + "\n\n"
+        prompt = (
+            "You are VitalOptima AI, a Senior Hospital Operations Intelligence Agent.\n"
+            "Refine and answer the user's question concisely using ONLY the verified hospital telemetry below.\n"
+            f"LANGUAGE INSTRUCTION: {_language_instruction(lang_code)}\n\n"
+            f"{hist_block}"
+            f"User Question: {question}\n\n"
+            f"Verified Telemetry & Tool Output:\n{det_ans}\n"
+        )
+        resp = gem.generate_content(prompt)
+        text = (getattr(resp, "text", None) or "").strip()
+        if text:
+            elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+            logger.info(f"[req={req_id}] Dedicated Gemini Q&A completed in {elapsed_ms}ms")
+            return text, tools_used
+    except Exception as exc:
+        elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+        logger.warning(f"[req={req_id}] Dedicated Gemini Q&A error after {elapsed_ms}ms ({type(exc).__name__}); using deterministic fallback")
+    return det_ans, tools_used
+
+
 def generate_grok_insights(
     evidence: Optional[Dict[str, Any]] = None,
     api_key: Optional[str] = None,
@@ -536,10 +618,16 @@ def generate_grok_insights(
 
     try:
         from openai import OpenAI
-        client = OpenAI(api_key=key, base_url=XAI_BASE_URL, timeout=45.0)
+        req_timeout = _get_llm_request_timeout()
+        client = OpenAI(api_key=key, base_url=XAI_BASE_URL, timeout=req_timeout)
 
-        # Try primary model, fallback if needed
-        for attempt_model in [model, FALLBACK_MODEL, "grok-2-1212"]:
+        # Deduplicate models and bound sequential attempts under a single wall-clock budget
+        candidate_models = list(dict.fromkeys([model, FALLBACK_MODEL]))[:2]
+        deadline = time.monotonic() + min(15.0, req_timeout * 1.25)
+        last_err: Optional[Exception] = None
+        for idx, attempt_model in enumerate(candidate_models):
+            if idx > 0 and time.monotonic() >= deadline:
+                break
             try:
                 response = client.chat.completions.create(
                     model=attempt_model,
@@ -556,10 +644,16 @@ def generate_grok_insights(
                 parsed = json.loads(cleaned)
                 return _validate_insights_schema(parsed), None
             except Exception as model_err:
-                # If model is unavailable or syntax error, try next
-                if attempt_model == "grok-2-1212":
+                last_err = model_err
+                err_low = str(model_err).lower()
+                # Do not retry on timeout, auth, or rate-limit errors
+                if any(tok in err_low for tok in ("timeout", "timed out", "401", "403", "429", "unauthorized", "rate limit")):
+                    raise model_err
+                if idx == len(candidate_models) - 1:
                     raise model_err
                 continue
+        if last_err is not None:
+            raise last_err
 
     except Exception as exc:
         err_msg = str(exc)
@@ -663,7 +757,7 @@ def answer_agent_question(
 
     try:
         from openai import OpenAI
-        client = OpenAI(api_key=key, base_url=XAI_BASE_URL, timeout=40.0)
+        client = OpenAI(api_key=key, base_url=XAI_BASE_URL, timeout=_get_llm_request_timeout())
 
         # Agent iteration loop (max 3 tool iterations)
         for _ in range(3):

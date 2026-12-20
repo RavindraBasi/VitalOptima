@@ -4,6 +4,7 @@ Provides ACID-compliant patient registration, safe bed allocation with concurren
 idempotency checking, transactional resource recalculation, bed release upon discharge, and cross-user data synchronization telemetry.
 """
 import re
+import os
 import secrets
 import threading
 import sqlite3
@@ -34,6 +35,8 @@ _SCRIPT_XSS_RE = re.compile(r"<\s*/?\s*script\b|javascript\s*:|on(?:load|error|c
 _NOTES_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 VALID_ADMISSION_TYPES = {"Emergency", "Elective", "Urgent", "Transfer"}
+VALID_ISOLATION_TYPES = {"contact", "airborne"}
+ISOLATION_RESTRICTED_DEPTS = {"ED Adult", "Day Surgery", "Main Theatre"}
 VALID_GENDERS = {
     "male": "Male",
     "female": "Female",
@@ -165,6 +168,8 @@ def validate_patient_admission_inputs(
     clinical_notes: Any = None,
     idempotency_key: Any = None,
     admitted_at: Any = None,
+    isolation_required: Any = False,
+    isolation_type: Any = None,
 ) -> Dict[str, Any]:
     """Validate and sanitize all patient admission inputs against the PatientAdmission schema."""
     cleaned_patient_id = _validate_identifier(
@@ -197,6 +202,17 @@ def validate_patient_admission_inputs(
     cleaned_notes = _validate_notes(clinical_notes, "Clinical notes")
     normalized_admitted_at = _validate_iso_datetime(admitted_at, "Admission date", default_now=True)
 
+    iso_req = bool(isolation_required)
+    norm_iso_type: Optional[str] = None
+    if iso_req or (isolation_type is not None and str(isolation_type).strip()):
+        raw_iso = str(isolation_type or "contact").strip().lower()
+        if raw_iso not in VALID_ISOLATION_TYPES:
+            raise ValueError(
+                f"Invalid isolation_type '{isolation_type}'. Must be one of {sorted(VALID_ISOLATION_TYPES)}."
+            )
+        norm_iso_type = raw_iso
+        iso_req = True
+
     return {
         "patient_id": cleaned_patient_id,
         "patient_name": cleaned_name,
@@ -208,6 +224,8 @@ def validate_patient_admission_inputs(
         "idempotency_key": cleaned_idem,
         "clinical_notes": cleaned_notes,
         "admitted_at": normalized_admitted_at,
+        "isolation_required": iso_req,
+        "isolation_type": norm_iso_type,
     }
 
 BED_PREFIXES = {
@@ -231,19 +249,54 @@ BED_PREFIXES = {
 }
 
 
+_OPERATIONAL_CACHE_LOCK = threading.Lock()
+_OPERATIONAL_CACHE_VERSION = 1
+_OPERATIONAL_CACHED_FNS: List[Any] = []
+
+
+def register_operational_cache(cached_fn: Any) -> Any:
+    """Register a targeted @st.cache_data function cleared on operational DB mutations."""
+    with _OPERATIONAL_CACHE_LOCK:
+        if cached_fn not in _OPERATIONAL_CACHED_FNS:
+            _OPERATIONAL_CACHED_FNS.append(cached_fn)
+    return cached_fn
+
+
+def get_operational_cache_version() -> int:
+    """Return monotonic process-local cache epoch incremented on operational writes."""
+    with _OPERATIONAL_CACHE_LOCK:
+        return _OPERATIONAL_CACHE_VERSION
+
+
 def get_sqlite_conn():
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=30.0)
+    raw_timeout = os.getenv("SQLITE_INTERACTIVE_TIMEOUT_SECONDS", "5.0")
+    try:
+        timeout_sec = max(0.5, min(30.0, float(raw_timeout)))
+    except (TypeError, ValueError):
+        timeout_sec = 5.0
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=timeout_sec)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout_sec * 1000)}")
+        conn.execute("PRAGMA journal_mode = WAL")
+    except Exception:
+        pass
     return conn
 
 
 def invalidate_caches():
-    """Invalidates Streamlit caches to guarantee operational freshness across sessions."""
-    try:
-        import streamlit as st
-        st.cache_data.clear()
-    except Exception:
-        pass
+    """Invalidate only registered operational caches without wiping unrelated static/solver caches."""
+    global _OPERATIONAL_CACHE_VERSION
+    with _OPERATIONAL_CACHE_LOCK:
+        _OPERATIONAL_CACHE_VERSION += 1
+        targets = list(_OPERATIONAL_CACHED_FNS)
+    for fn in targets:
+        try:
+            clear_fn = getattr(fn, "clear", None)
+            if callable(clear_fn):
+                clear_fn()
+        except Exception as exc:
+            logger.debug("Targeted cache clear skipped: %s", exc)
 
 
 def bump_sync_version(entity_type: str = "global", actor: str = "system") -> int:
@@ -543,6 +596,8 @@ def create_patient_admission(
     fhir_sync_status: str = "PENDING",
     origin: str = "LOCAL",
     admitted_at: Optional[Any] = None,
+    isolation_required: bool = False,
+    isolation_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Transactionally registers a new patient admission, allocates an available bed,
@@ -552,6 +607,7 @@ def create_patient_admission(
     - Enforces 'admissions.create' permission on actor_user.
     - Enforces persistent operation rate limits before DB writes.
     - Validates all input fields server-side against PatientAdmission schema.
+    - Enforces clinical isolation bed designation when isolation_required=True.
     - Prevents concurrent race condition bed assignment using _ALLOCATION_LOCK and SQL checks.
     - Uses ACID transactions; rolls back everything on error.
     - Idempotency check prevents duplicate submissions.
@@ -574,6 +630,8 @@ def create_patient_admission(
         clinical_notes=clinical_notes,
         idempotency_key=idempotency_key,
         admitted_at=admitted_at,
+        isolation_required=isolation_required,
+        isolation_type=isolation_type,
     )
     cleaned_patient_id = validated["patient_id"]
     cleaned_name = validated["patient_name"]
@@ -585,6 +643,28 @@ def create_patient_admission(
     idempotency_key = validated["idempotency_key"]
     clinical_notes = validated["clinical_notes"]
     admitted_ts = validated["admitted_at"]
+    iso_required = validated["isolation_required"]
+    norm_iso_type = validated["isolation_type"]
+
+    if iso_required and cleaned_dept in ISOLATION_RESTRICTED_DEPTS:
+        raise ValueError(
+            f"Department '{cleaned_dept}' cannot admit isolation-required ({norm_iso_type}) patients."
+        )
+
+    if iso_required:
+        designated_iso_beds = get_designated_isolation_beds(norm_iso_type or "contact")
+        if cleaned_bed:
+            if cleaned_bed.upper() not in designated_iso_beds:
+                raise ValueError(
+                    f"Bed '{cleaned_bed}' is not designated for {norm_iso_type} isolation."
+                )
+        elif not designated_iso_beds:
+            raise ValueError(
+                f"No designated {norm_iso_type} isolation beds are configured in hospital policy."
+            )
+        iso_tag = f"[Isolation: {norm_iso_type}]"
+        if iso_tag.lower() not in (clinical_notes or "").lower():
+            clinical_notes = f"{iso_tag} {clinical_notes}".strip()
 
     # Thread-safe lock protects against simultaneous requests grabbing the same bed
     with _ALLOCATION_LOCK:
@@ -803,6 +883,8 @@ def create_patient_admission(
                 "fhir_encounter_id": fhir_encounter_id,
                 "fhir_sync_status": sync_val,
                 "admitted_at": admitted_ts,
+                "isolation_required": iso_required,
+                "isolation_type": norm_iso_type,
                 "updated_department_capacity": {
                     "total": tot_cap,
                     "occupied": new_occupied,
@@ -1447,10 +1529,75 @@ def get_operational_admission_summary(
         conn.close()
 
 
+_DEFAULT_DEPT_LOS_HOURS: Dict[str, float] = {
+    "Day Surgery": 8.0,
+    "ED Adult": 6.0,
+    "ED Pediatric": 6.0,
+    "ED Resuscitation": 10.0,
+    "Observation": 18.0,
+    "Step-Down": 48.0,
+    "Intermediate Care": 48.0,
+    "Telemetry": 60.0,
+    "Medicine": 72.0,
+    "Surgery": 72.0,
+    "Orthopedics": 72.0,
+    "Pediatrics": 60.0,
+    "Obstetrics": 60.0,
+    "Medical ICU": 120.0,
+    "Surgical ICU": 120.0,
+    "CICU": 120.0,
+}
+
+_ADMISSION_TYPE_LOS_MULT: Dict[str, float] = {
+    "Elective": 0.85,
+    "Urgent": 1.0,
+    "Emergency": 1.05,
+    "Transfer": 1.15,
+}
+
+_POSITIVE_DISCHARGE_CUES = (
+    "discharge",
+    "step-down",
+    "stable",
+    "afebrile",
+    "ambulat",
+    "ready",
+    "routine",
+    "observation",
+    "clearing",
+    "home",
+)
+
+_NEGATIVE_DISCHARGE_CUES = (
+    "critical",
+    "ventilator",
+    "intubat",
+    "sepsis",
+    "unstable",
+    "isolation",
+    "icu",
+    "pending surgery",
+    "shock",
+)
+
+
+def _parse_ts_naive(ts_val: Any) -> Optional[datetime]:
+    if not ts_val:
+        return None
+    raw = str(ts_val).strip()[:19]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def get_six_hour_discharge_predictions() -> Dict[str, Any]:
     """
-    Return a planning-only six-hour discharge forecast derived from existing
-    census discharge history. This is never written to occupancy or admission tables.
+    Return a planning-only six-hour discharge forecast combining historical census
+    discharge velocity with patient-specific readiness evidence (cohort LOS progress,
+    department acuity profile, and clinical notes signals). Never mutates occupancy.
     """
     conn = get_sqlite_conn()
     try:
@@ -1463,8 +1610,19 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
             LIMIT 7
         """)
         values = [int(r["discharges"] or 0) for r in cursor.fetchall()]
+
+        cursor.execute("""
+            SELECT department, admission_type, admitted_at, discharged_at
+            FROM patient_admissions
+            WHERE status = 'Discharged' AND admitted_at IS NOT NULL AND discharged_at IS NOT NULL
+            ORDER BY discharged_at DESC
+            LIMIT 500
+        """)
+        discharged_rows = [dict(r) for r in cursor.fetchall()]
+
         cursor.execute(
-            "SELECT admission_id, patient_id, patient_name, department, bed_number, admitted_at "
+            "SELECT admission_id, patient_id, patient_name, department, admission_type, "
+            "age, bed_number, admitted_at, clinical_notes "
             "FROM patient_admissions "
             "WHERE status = 'Admitted' AND bed_number IS NOT NULL "
             "ORDER BY admitted_at ASC"
@@ -1474,31 +1632,120 @@ def get_six_hour_discharge_predictions() -> Dict[str, Any]:
     finally:
         conn.close()
 
-    average_daily_discharges = (
-        sum(values) / len(values) if values else 0.0
+    # Build empirical cohort LOS benchmarks from completed discharges
+    cohort_los: Dict[tuple[str, str], List[float]] = {}
+    dept_los: Dict[str, List[float]] = {}
+    for row in discharged_rows:
+        t_adm = _parse_ts_naive(row.get("admitted_at"))
+        t_dis = _parse_ts_naive(row.get("discharged_at"))
+        if t_adm and t_dis and t_dis >= t_adm:
+            los_h = (t_dis - t_adm).total_seconds() / 3600.0
+            if 0.5 <= los_h <= 2400.0:
+                dept_k = str(row.get("department") or "").strip()
+                type_k = str(row.get("admission_type") or "").strip()
+                cohort_los.setdefault((dept_k, type_k), []).append(los_h)
+                dept_los.setdefault(dept_k, []).append(los_h)
+
+    now_dt = utc_now_naive()
+    scored_candidates: List[Dict[str, Any]] = []
+    for row in admitted_rows:
+        dept = str(row.get("department") or "Medicine").strip()
+        adm_type = str(row.get("admission_type") or "Emergency").strip()
+        notes = str(row.get("clinical_notes") or "").lower()
+
+        t_adm = _parse_ts_naive(row.get("admitted_at"))
+        elapsed_h = max(0.0, (now_dt - t_adm).total_seconds() / 3600.0) if t_adm else 0.0
+
+        cohort_samples = cohort_los.get((dept, adm_type), [])
+        dept_samples = dept_los.get(dept, [])
+        if len(cohort_samples) >= 3:
+            expected_los_h = sum(cohort_samples) / len(cohort_samples)
+            los_source = f"{dept} ({adm_type}) empirical LOS ({len(cohort_samples)} cases)"
+        elif len(dept_samples) >= 3:
+            expected_los_h = sum(dept_samples) / len(dept_samples)
+            los_source = f"{dept} empirical LOS ({len(dept_samples)} cases)"
+        else:
+            base_h = _DEFAULT_DEPT_LOS_HOURS.get(dept, 72.0)
+            expected_los_h = base_h * _ADMISSION_TYPE_LOS_MULT.get(adm_type, 1.0)
+            los_source = f"{dept}/{adm_type} clinical LOS baseline"
+
+        expected_los_h = max(4.0, round(expected_los_h, 1))
+        los_ratio = elapsed_h / expected_los_h
+
+        # Patient-specific readiness evidence score
+        score = min(1.5, los_ratio) * 60.0
+        reasons: List[str] = [f"Elapsed {elapsed_h:.1f}h / {expected_los_h:.1f}h ({los_source})"]
+
+        if "icu" in dept.lower() or "cicu" in dept.lower():
+            score -= 18.0
+            reasons.append("Critical care unit acuity hold")
+        elif "day surgery" in dept.lower() or dept.lower().startswith("ed "):
+            score += 14.0
+            reasons.append("Short-stay / rapid-turnover unit")
+
+        if adm_type == "Elective":
+            score += 8.0
+        elif adm_type == "Transfer":
+            score -= 5.0
+
+        pos_hits = [kw for kw in _POSITIVE_DISCHARGE_CUES if kw in notes]
+        neg_hits = [kw for kw in _NEGATIVE_DISCHARGE_CUES if kw in notes]
+        if pos_hits:
+            score += min(25.0, 12.0 * len(pos_hits))
+            reasons.append(f"Clinical notes readiness cue ({', '.join(pos_hits[:2])})")
+        if neg_hits:
+            score -= min(30.0, 15.0 * len(neg_hits))
+            reasons.append(f"Clinical acuity/isolation hold ({', '.join(neg_hits[:2])})")
+
+        scored_candidates.append({
+            "bed_number": str(row["bed_number"]).upper(),
+            "department": dept,
+            "admission_type": adm_type,
+            "patient_name": row["patient_name"],
+            "admitted_at": row["admitted_at"],
+            "elapsed_hours": round(elapsed_h, 1),
+            "expected_los_hours": expected_los_h,
+            "los_progress_pct": round(min(200.0, los_ratio * 100.0), 1),
+            "readiness_score": round(score, 2),
+            "evidence_source": los_source,
+            "evidence_summary": "; ".join(reasons),
+            "estimated_window": "≤ 6h",
+        })
+
+    scored_candidates.sort(
+        key=lambda item: (-item["readiness_score"], -item["los_progress_pct"], item["admitted_at"] or "")
     )
+
+    average_daily_discharges = sum(values) / len(values) if values else 0.0
     predicted_count = max(
         0,
-        min(active_count, int(round(average_daily_discharges / 4.0)))
+        min(active_count, int(round(average_daily_discharges / 4.0))),
     )
-    predicted_freeing_beds = [
-        {
-            "bed_number": str(r["bed_number"]).upper(),
-            "department": r["department"],
-            "patient_name": r["patient_name"],
-            "admitted_at": r["admitted_at"],
-            "estimated_window": "≤ 6h",
-        }
-        for r in admitted_rows[:predicted_count]
-    ]
+    predicted_freeing_beds = scored_candidates[:predicted_count]
     return {
         "horizon": "6 hours",
         "predicted_discharges": predicted_count,
         "predicted_freeing_beds": predicted_freeing_beds,
         "average_daily_discharges": round(average_daily_discharges, 1),
         "confirmed_discharges_changed": 0,
-        "source": "Existing hospital census discharge history",
-        "predictive_only": True
+        "source": "Patient-specific LOS/acuity evidence + hospital census discharge history",
+        "scoring_method": "patient_evidence_readiness_v1",
+        "predictive_only": True,
+    }
+
+
+def get_designated_isolation_beds(isolation_type: str = "contact") -> Set[str]:
+    """Return bed IDs explicitly designated by the hospital for isolation."""
+    variable = {
+        "contact": "ISOLATION_CAPABLE_BEDS",
+        "airborne": "NEGATIVE_PRESSURE_BEDS",
+    }.get(isolation_type)
+    if variable is None:
+        return set()
+    return {
+        bed.strip().upper()
+        for bed in os.getenv(variable, "").split(",")
+        if bed.strip()
     }
 
 
@@ -1506,6 +1753,7 @@ def recommend_bed_assignment(
     department: str,
     admission_type: str = "Emergency",
     isolation_required: bool = False,
+    isolation_type: str = "contact",
 ) -> Dict[str, Any]:
     """
     Recommend an optimal bed assignment respecting department compatibility,
@@ -1527,17 +1775,20 @@ def recommend_bed_assignment(
     isolation_restricted_depts = {"ED Adult", "Day Surgery", "Main Theatre"}
     candidates = overflow_map.get(cleaned_dept, [cleaned_dept])
     if isolation_required:
-        # Airborne/contact isolation cannot be placed in open/shared bays
-        iso_candidates = [d for d in candidates if d not in isolation_restricted_depts]
-        if not iso_candidates:
-            iso_candidates = ["Medical ICU", "Surgical ICU", "Medicine"]
-        candidates = iso_candidates
+        candidates = [d for d in candidates if d not in isolation_restricted_depts]
+
+    # Isolation suitability must be explicitly designated by hospital staff.
+    # A bed identifier or its position in a ward cannot establish suitability.
+    isolation_beds = get_designated_isolation_beds(isolation_type) if isolation_required else set()
 
     for idx, cand_dept in enumerate(candidates):
         avail_beds = get_available_beds_for_department(cand_dept)
         if avail_beds:
-            # Prefer highest-numbered private/end-of-ward beds for isolation cases
-            chosen_bed = avail_beds[-1] if isolation_required else avail_beds[0]
+            if isolation_required:
+                avail_beds = [bed for bed in avail_beds if bed.upper() in isolation_beds]
+                if not avail_beds:
+                    continue
+            chosen_bed = avail_beds[0]
             return {
                 "recommended": True,
                 "department": cand_dept,
@@ -1559,7 +1810,11 @@ def recommend_bed_assignment(
         "is_overflow": False,
         "isolation_compliant": not isolation_required,
         "admission_type": admission_type,
-        "reason": f"No available beds in {cleaned_dept} or compatible overflow units.",
+        "reason": (
+            "No designated isolation bed is available in compatible units."
+            if isolation_required
+            else f"No available beds in {cleaned_dept} or compatible overflow units."
+        ),
     }
 
 

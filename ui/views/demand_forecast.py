@@ -58,8 +58,9 @@ def _render_operational_forecast():
     census_csv = DATA_DIR / "hospital_census_daily.csv"
     if not census_csv.exists():
         census_csv = DATA_DIR / "hospital_daily_data.csv"
-    
-    census_df = pd.read_csv(census_csv) if census_csv.exists() else pd.DataFrame()
+
+    from src.ai_analytics import load_csv_cached
+    census_df = load_csv_cached(census_csv) if census_csv.exists() else pd.DataFrame()
 
     # Controls Row: Select Department vs Forecast Horizon
     ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([2.5, 1.2, 1.3])

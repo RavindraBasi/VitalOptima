@@ -89,6 +89,11 @@ def render_fhir_settings_tab(user: dict) -> None:
     queue_rows = get_fhir_sync_queue(limit=50)
     mappings = get_fhir_mappings(limit=50)
 
+    if flash_msg := st.session_state.pop("_fhir_sync_flash", None):
+        st.info(flash_msg)
+    if err_msg := st.session_state.pop("_fhir_sync_error", None):
+        st.error(err_msg)
+
     total_q = len(queue_rows)
     pending_q = sum(1 for q in queue_rows if q.get("status") in ("PENDING", "RETRYING", "FAILED"))
     synced_q = total_q - pending_q
@@ -117,16 +122,27 @@ def render_fhir_settings_tab(user: dict) -> None:
                 conn_status = status_res
 
         with fc_sync:
+            force_retry = st.checkbox(
+                "Force retry backoff",
+                value=False,
+                key="settings_fhir_force_retry",
+                help="Bypass scheduled retry backoff delays only when manually recovering from an outage.",
+            )
             if st.button(t("fhir_sync_now_btn"), key="settings_fhir_sync_now", type="primary", width="stretch"):
                 st.session_state.pop("_fhir_conn_cache", None)
                 in_res = sync_incoming_encounters(actor_user=user)
-                out_res = process_fhir_sync_queue(ignore_backoff=True, include_untracked_local=True)
-                st.info(
+                out_res = process_fhir_sync_queue(
+                    ignore_backoff=bool(force_retry),
+                    include_untracked_local=True,
+                )
+                st.session_state["_fhir_sync_flash"] = (
                     f"Inbound: {in_res.get('imported', 0)} admitted, {in_res.get('discharged', 0)} discharged | "
                     f"Outbound: {out_res.get('synced', 0)} synced, {out_res.get('retrying', 0)} retrying, {out_res.get('failed', 0)} failed"
                 )
                 if in_res.get("errors"):
-                    st.error(" | ".join(in_res["errors"]))
+                    st.session_state["_fhir_sync_error"] = " | ".join(in_res["errors"])
+                else:
+                    st.session_state.pop("_fhir_sync_error", None)
                 st.rerun()
 
         is_conn = bool(conn_status.get("connected"))

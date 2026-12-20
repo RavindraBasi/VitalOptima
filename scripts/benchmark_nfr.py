@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -249,6 +250,73 @@ def _benchmark_dashboard_refresh(include_ui: bool = True) -> List[Dict[str, Any]
                 "passed": warm_elapsed < DASHBOARD_BUDGET_SECONDS and not warm_exc,
                 "details": f"exceptions={len(warm_exc)}",
             })
+
+            # Multi-view navigation latency across standard operational views (<3s) and solver view (<10s cold, <3s warm)
+            std_pages = ["Resource Management", "Demand Forecasting"]
+            view_timings: List[str] = []
+            std_ok = True
+            std_max_s = 0.0
+            t_views_start = time.perf_counter()
+            for page_name in std_pages:
+                vt0 = time.perf_counter()
+                at.session_state["current_page"] = page_name
+                at.run()
+                velapsed = time.perf_counter() - vt0
+                std_max_s = max(std_max_s, velapsed)
+                vexc = list(at.exception)
+                view_timings.append(f"{page_name}={velapsed:.2f}s(exc={len(vexc)})")
+                if vexc or velapsed >= DASHBOARD_BUDGET_SECONDS:
+                    std_ok = False
+            views_total = time.perf_counter() - t_views_start
+            results.append({
+                "name": "Multi-View Operational UI Latency (ResMgmt/Forecast max page)",
+                "elapsed_seconds": round(std_max_s, 4),
+                "threshold_seconds": DASHBOARD_BUDGET_SECONDS,
+                "passed": std_ok,
+                "details": f"total={views_total:.2f}s; " + ", ".join(view_timings),
+            })
+
+            ot0 = time.perf_counter()
+            at.session_state["current_page"] = "Optimization"
+            at.run()
+            opt_cold_s = time.perf_counter() - ot0
+            opt_cold_exc = list(at.exception)
+
+            ow0 = time.perf_counter()
+            at.run()
+            opt_warm_s = time.perf_counter() - ow0
+            opt_warm_exc = list(at.exception)
+            results.append({
+                "name": "Optimization View UI (Cold Solve <10s & Warm Refresh <3s)",
+                "elapsed_seconds": round(opt_warm_s, 4),
+                "threshold_seconds": DASHBOARD_BUDGET_SECONDS,
+                "passed": (
+                    opt_cold_s < OPT_BUDGET_SECONDS
+                    and opt_warm_s < DASHBOARD_BUDGET_SECONDS
+                    and not opt_cold_exc
+                    and not opt_warm_exc
+                ),
+                "details": f"cold={opt_cold_s:.2f}s(exc={len(opt_cold_exc)}), warm={opt_warm_s:.2f}s(exc={len(opt_warm_exc)})",
+            })
+
+        # Concurrent simulated users (8 threads querying KPI metrics, bed board, and summarizer)
+        def _sim_user_request(_idx: int) -> bool:
+            m_ok = bool(get_live_bed_metrics())
+            b_ok = len(get_bed_board_data(actor_user=session_user)) > 0
+            s_ok = bool(DashboardSummarizerService().gather_dashboard_metrics())
+            return m_ok and b_ok and s_ok
+
+        ct0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            user_outcomes = list(pool.map(_sim_user_request, range(8)))
+        conc_elapsed = time.perf_counter() - ct0
+        results.append({
+            "name": "Concurrent Users (8 simultaneous telemetry/board/summary)",
+            "elapsed_seconds": round(conc_elapsed, 4),
+            "threshold_seconds": DASHBOARD_BUDGET_SECONDS,
+            "passed": conc_elapsed < DASHBOARD_BUDGET_SECONDS and all(user_outcomes),
+            "details": f"ok={sum(1 for u in user_outcomes if u)}/8",
+        })
     finally:
         revoke_server_session(token)
 

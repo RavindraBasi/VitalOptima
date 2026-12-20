@@ -200,6 +200,14 @@ def render_r2_validation_panel() -> None:
             {
                 "Method": name,
                 "Coverage (%)": iv["observed_coverage_pct"],
+                "Nominal Regime (%)": (iv.get("regime_coverage", {}).get("nominal", {}).get("coverage_pct") or "-"),
+                "Surge Top-25% (%)": (iv.get("regime_coverage", {}).get("surge_top25", {}).get("coverage_pct") or "-"),
+                "Early/Late Horizon (%)": (
+                    f"{iv['horizon_coverage']['early_half']['coverage_pct']}% / "
+                    f"{iv['horizon_coverage']['late_half']['coverage_pct']}%"
+                    if iv.get("horizon_coverage") else "-"
+                ),
+                "Sequential Actuals?": "Yes (1d lag)" if iv.get("deployment", {}).get("requires_sequential_actuals") else "No",
                 "Gap (pp)": f"{iv['coverage_gap_pp']:+.1f}",
                 "Mean Width": iv["mean_interval_width"],
                 "Interval Score": iv["interval_score"],
@@ -209,6 +217,19 @@ def render_r2_validation_panel() -> None:
             for name, iv in report["prediction_intervals_90"].items()
         ])
         st.dataframe(iv_df, width="stretch", hide_index=True)
+
+        sel_rule = report.get("interval_selection_rule")
+        if sel_rule:
+            st.caption(f"**Selection:** {sel_rule}")
+        lag_sens = report.get("delayed_observation_sensitivity") or {}
+        if "aci_lag_7d_coverage_pct" in lag_sens:
+            st.warning(
+                t(
+                    "r2_delayed_obs_warning",
+                    lag7=lag_sens["aci_lag_7d_coverage_pct"],
+                    lag1=lag_sens["aci_lag_1d_coverage_pct"],
+                )
+            )
 
     # Detailed per-day point forecasts and 90% prediction interval bounds
     with st.expander(f"📋 Test-Set Point Forecasts & 90% Prediction Intervals ({band_choice})", expanded=True):
