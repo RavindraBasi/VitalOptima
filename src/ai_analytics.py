@@ -6,7 +6,7 @@ and capacity bottlenecks directly from real repository CSVs and ML outputs.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any, Dict, Optional
 import pandas as pd
 
 # Paths relative to project root
@@ -362,10 +362,77 @@ def get_forecast_evaluation_summary() -> Dict[str, Any]:
     }
 
 
+def _resolve_department_capacity_from_db(department: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Resolve real capacity and current occupancy for a department (or ICU/Emergency group) from SQLite."""
+    if not department or not str(department).strip():
+        return None
+    target = str(department).strip().lower()
+    try:
+        from db.database import get_sqlite_connection
+
+        conn = get_sqlite_connection()
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT department, total_capacity, occupied_capacity, available_capacity, unavailable_capacity "
+                "FROM department_resources"
+            ).fetchall()
+        ]
+        conn.close()
+    except Exception:
+        return None
+
+    if not rows:
+        return None
+
+    # Exact match first
+    for r in rows:
+        if r["department"].strip().lower() == target:
+            return {
+                "department": r["department"],
+                "total_capacity": int(r["total_capacity"] or 0),
+                "occupied_capacity": int(r["occupied_capacity"] or 0),
+                "unavailable_capacity": int(r["unavailable_capacity"] or 0),
+            }
+
+    # Aggregate aliases
+    if target in ("icu", "critical care", "all icu"):
+        icu_rows = [r for r in rows if "icu" in r["department"].lower()]
+        if icu_rows:
+            return {
+                "department": "ICU (Medical + Surgical)",
+                "total_capacity": sum(int(r["total_capacity"] or 0) for r in icu_rows),
+                "occupied_capacity": sum(int(r["occupied_capacity"] or 0) for r in icu_rows),
+                "unavailable_capacity": sum(int(r["unavailable_capacity"] or 0) for r in icu_rows),
+            }
+
+    if target in ("emergency", "ed", "er", "emergency department"):
+        ed_rows = [r for r in rows if r["department"].lower().startswith("ed ")]
+        if ed_rows:
+            return {
+                "department": "Emergency (ED Adult + Pediatric + Resuscitation)",
+                "total_capacity": sum(int(r["total_capacity"] or 0) for r in ed_rows),
+                "occupied_capacity": sum(int(r["occupied_capacity"] or 0) for r in ed_rows),
+                "unavailable_capacity": sum(int(r["unavailable_capacity"] or 0) for r in ed_rows),
+            }
+
+    # Partial substring match
+    for r in rows:
+        if target in r["department"].lower():
+            return {
+                "department": r["department"],
+                "total_capacity": int(r["total_capacity"] or 0),
+                "occupied_capacity": int(r["occupied_capacity"] or 0),
+                "unavailable_capacity": int(r["unavailable_capacity"] or 0),
+            }
+    return None
+
+
 def run_deterministic_what_if(
     surge_multiplier: float = 1.25,
     surge_days: int = 3,
-    icu_beds_lost: int = 0
+    icu_beds_lost: int = 0,
+    department: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Simulate operational impact under variable emergency surge or bed capacity shocks."""
     outputs = load_forecast_outputs()
@@ -381,23 +448,40 @@ def run_deterministic_what_if(
             "forecast_discharges": [50.4, 61.4, 39.9, 33.8, 48.6, 49.5, 49.4],
         })
 
-    baseline_total_beds = 330
-    effective_beds = baseline_total_beds - icu_beds_lost
-    occ = 261.0  # Dec 31 census baseline
+    hospital_baseline_beds = 330
+    dept_info = _resolve_department_capacity_from_db(department)
+    if dept_info and dept_info["total_capacity"] > 0:
+        resolved_dept = dept_info["department"]
+        total_beds = dept_info["total_capacity"]
+        offline_beds = dept_info["unavailable_capacity"]
+        effective_beds = max(1, total_beds - offline_beds - icu_beds_lost)
+        occ = float(dept_info["occupied_capacity"])
+        dept_share = max(0.03, total_beds / float(hospital_baseline_beds))
+    else:
+        resolved_dept = None
+        total_beds = hospital_baseline_beds
+        offline_beds = 0
+        effective_beds = max(1, hospital_baseline_beds - icu_beds_lost)
+        occ = 261.0  # Dec 31 census baseline
+        dept_share = 1.0
 
     sim_trajectory = []
     breach_count = 0
+    unconstrained_occ = occ
+    peak_unconstrained = occ
 
     for idx, r in fc_df.iterrows():
-        arr = float(r["forecast_emergency_arrivals"])
-        adm = float(r["forecast_admissions"])
-        dis = float(r["forecast_discharges"])
+        arr = float(r["forecast_emergency_arrivals"]) * dept_share
+        adm = float(r["forecast_admissions"]) * dept_share
+        dis = float(r["forecast_discharges"]) * dept_share
 
         if idx < surge_days and surge_multiplier != 1.0:
             arr *= surge_multiplier
             adm *= surge_multiplier
 
-        occ = min(max(occ + adm - dis, 0.0), effective_beds)
+        unconstrained_occ = max(unconstrained_occ + adm - dis, 0.0)
+        peak_unconstrained = max(peak_unconstrained, unconstrained_occ)
+        occ = min(unconstrained_occ, float(effective_beds))
         pct = round(100.0 * occ / effective_beds, 1)
         risk = pct >= 90.0
         if risk:
@@ -414,16 +498,21 @@ def run_deterministic_what_if(
 
     peak_occ = max(d["simulated_occupancy"] for d in sim_trajectory)
     peak_pct = max(d["simulated_occupancy_pct"] for d in sim_trajectory)
+    overflow_deficit = max(0.0, round(peak_unconstrained - effective_beds, 1))
 
     return {
         "parameters": {
+            "department": resolved_dept or "All Hospital Wards",
             "surge_multiplier": surge_multiplier,
             "surge_days": surge_days,
             "icu_beds_lost": icu_beds_lost,
-            "effective_total_beds": effective_beds
+            "total_beds": total_beds,
+            "offline_beds": offline_beds,
+            "effective_total_beds": effective_beds,
         },
         "peak_simulated_occupancy": peak_occ,
         "peak_simulated_occupancy_pct": peak_pct,
+        "overflow_bed_deficit": overflow_deficit,
         "days_above_risk_threshold": breach_count,
         "breach_occurred": breach_count > 0,
         "simulated_daily_trajectory": sim_trajectory

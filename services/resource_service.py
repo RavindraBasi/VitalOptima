@@ -94,7 +94,7 @@ def upsert_department_resource(
     Create or update a hospital resource row (General Bed, ICU Bed, Operating Room, etc.).
     Preserves active occupied capacity and recalculates available capacity atomically.
     """
-    require_permission("analytics.view", actor_user)
+    require_permission("resources.manage", actor_user)
     clean_id = str(resource_id or "").strip().upper()
     clean_type = str(resource_type or "").strip()
     clean_dept = str(department or "").strip()
@@ -215,7 +215,7 @@ def upsert_staffing_roster_entry(
     actor_user: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Create or update a clinical shift staffing allocation entry in staffing_roster."""
-    require_permission("analytics.view", actor_user)
+    require_permission("resources.manage", actor_user)
     clean_date = str(schedule_date or "").strip()
     clean_shift = str(shift or "").strip()
     clean_dept = str(department or "").strip()

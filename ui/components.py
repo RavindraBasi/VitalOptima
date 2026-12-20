@@ -189,7 +189,7 @@ def render_top_nav(
 
         with left_col:
             st.html(f"""
-            <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
+            <div role="banner" aria-label="Hospital Status Bar" style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: nowrap; min-width: 0;">
                 <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 700; color: {text_pri}; font-size: 0.84rem; background: {badge_bg}; padding: 0.25rem 0.65rem; border-radius: 8px; border: 1px solid {border_col}; white-space: nowrap; flex-shrink: 0;">
                     <span>🏥</span> {safe_hospital}
                 </div>
@@ -206,7 +206,7 @@ def render_top_nav(
 
         if bell_col is not None:
             with bell_col:
-                if st.button("\u200b", key="btn_top_nav_notifications", help=f"Notifications ({total_alerts} active alerts)"):
+                if st.button(f"{t('notif_title')} ({total_alerts})", key="btn_top_nav_notifications", help=f"{t('notif_title')} ({total_alerts})"):
                     st.session_state["vo_notif_dialog_open"] = True
                     st.session_state["vo_notif_review_all"] = False
 
@@ -217,8 +217,8 @@ def render_top_nav(
                     <div style="background: #6366F1; color: white; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.70rem; flex-shrink: 0;">{safe_initials}</div>
                     <span style="max-width: 170px; overflow: hidden; text-overflow: ellipsis;">{safe_user}</span>
                 </div>
-                <div style="background: rgba(16, 185, 129, 0.12); color: #10B981; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
-                    <span style="color: #10B981; font-size: 0.66rem;">●</span> LIVE SYSTEM
+                <div style="background: rgba(16, 185, 129, 0.12); color: #047857; font-size: 0.68rem; font-weight: 700; padding: 0.22rem 0.55rem; border-radius: 20px; border: 1px solid rgba(4, 120, 87, 0.35); display: inline-flex; align-items: center; gap: 0.28rem; white-space: nowrap; flex-shrink: 0;">
+                    <span aria-hidden="true" style="color: #047857; font-size: 0.66rem;">●</span> LIVE SYSTEM
                 </div>
             </div>
             """)
@@ -228,8 +228,12 @@ def render_top_nav(
             show_notifications_dialog()
 
         try:
+            from services.alert_manager import AlertManager
             from ui.alert_audio_panel import render_audio_bridge
-            render_audio_bridge(sorted_alerts)
+            cur_user = st.session_state.get("current_user") or {}
+            role = cur_user.get("role", "ADMIN")
+            active_alert_events = AlertManager().get_active_alerts(user_role=role)
+            render_audio_bridge(active_alert_events)
         except Exception:
             pass
 
@@ -255,7 +259,7 @@ def render_welcome_header(hospital_img_path=None, title="Good afternoon, Admin",
     st.markdown(f"""
     <div class="welcome-header-container" style="display: flex; justify-content: space-between; align-items: center; background: {panel_bg}; border: 1px solid {border_col}; border-radius: 12px; padding: 0.75rem 1.25rem; margin-bottom: 0.65rem; width: 100%; box-sizing: border-box;">
         <div>
-            <div style="color: #3B82F6; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.15rem;">Hospital Command Center</div>
+            <div style="color: #1D4ED8; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.15rem;">Hospital Command Center</div>
             <h1 style="font-size: 1.35rem; font-weight: 800; color: {text_pri}; margin: 0 0 0.15rem 0; letter-spacing: -0.02em;">{safe_title}</h1>
             <p style="color: {text_sec}; font-size: 0.82rem; margin: 0;">{safe_subtitle}</p>
         </div>
@@ -1027,10 +1031,10 @@ def render_footer():
     ist_time = get_system_timestamp()
 
     st.html(f"""
-    <div class="dashboard-footer" style="padding-right: 4.5rem;">
+    <div role="contentinfo" aria-label="Application Footer" class="dashboard-footer" style="padding-right: 4.5rem;">
         <div class="footer-brand">
             {get_brand_logo_html(size_px=22, dark_bg=False)}
-            <b>{t('app_title')}</b> <span style="color:#94A3B8;">| {t('footer_tagline')}</span>
+            <b>{t('app_title')}</b> <span style="color:#475569;">| {t('footer_tagline')}</span>
         </div>
         <div style="white-space: nowrap;">
             <span class="footer-dot"></span> {t('footer_last_updated', ist_time=ist_time)}
@@ -1046,20 +1050,12 @@ def render_metric_card(title: str, value: str, subtext: str, card_type: str = "d
     Renders an executive metric card with custom styling and accent badges.
     """
     border_color = "#E2E8F0"
-    badge_bg = "#F8FAFC"
-    badge_fg = "#475569"
     if card_type == "alert":
         border_color = "#FECACA"
-        badge_bg = "#FEF2F2"
-        badge_fg = "#EF4444"
     elif card_type == "warning":
         border_color = "#FED7AA"
-        badge_bg = "#FFF7ED"
-        badge_fg = "#F97316"
     elif card_type == "success":
         border_color = "#A7F3D0"
-        badge_bg = "#ECFDF5"
-        badge_fg = "#10B981"
 
     st.markdown(f"""
     <div style="background: #FFFFFF; border: 1px solid {border_color}; border-radius: 10px; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">

@@ -225,7 +225,7 @@ def generate_resources(daily, rng):
             occ = _allocate(total_occ, usable, rng)
         else:
             occ = np.array([int(round(u * rng.uniform(0.5, 0.9))) for u in usable])
-        for (rid, dept, cap), un, us, oc in zip(depts, unav, usable, occ):
+        for (rid, dept, cap), un, us, oc in zip(depts, unav, usable, occ, strict=True):
             gap = int(rng.integers(0, 3))
             staffed = max(int(us) - gap, int(oc))
             demand = int(round(int(oc) * rng.uniform(0.98, 1.08)))

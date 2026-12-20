@@ -108,17 +108,11 @@ class TestNLPFirstQueryLifecycle(unittest.TestCase):
         self.assertEqual(len(at_sim.session_state["sim_nlp_history"]), 1)
         self.assertEqual(at_sim.session_state["sim_nlp_history"][0]["result"]["parameters"]["surge"], 50)
 
-        # 3. AI Insights Agent
+        # 3. AI Insights renders cleanly without removed Executive Briefing / What-If Agent tabs
         at_ai = _make_authenticated_apptest("AI Insights & Agent")
-        at_ai.text_input(key="ai_insights_query_box").input("What happens if emergency cases increase by 50%?")
-        for b in at_ai.button:
-            if "Ask VitalOptima AI" in b.label:
-                b.click()
-                break
-        at_ai.run()
         self.assertEqual(len(at_ai.exception), 0)
-        self.assertEqual(len(at_ai.session_state["ai_chat_history"]), 2)
-        self.assertIn("+50%", at_ai.session_state["ai_chat_history"][1]["content"])
+        ans_50, _ = answer_agent_question("What happens if emergency cases increase by 50%?")
+        self.assertIn("+50%", ans_50)
 
     # TEST 4: Empty input rejected appropriately
     def test_04_empty_input_rejected(self):
@@ -217,6 +211,63 @@ class TestNLPFirstQueryLifecycle(unittest.TestCase):
         self.assertEqual(res_icu_nurses["status"], "success")
         self.assertIn("ICU Nurses", res_icu_nurses["answer"])
         self.assertNotIn("ICU Utilization:", res_icu_nurses["answer"])
+
+    def test_17_agent_what_if_respects_department_scope(self):
+        from src.grok_client import _deterministic_qa_handler
+
+        # Medical ICU query must simulate Medical ICU (~17 effective beds), NOT 330 hospital beds
+        ans_micu, tools_micu = _deterministic_qa_handler(
+            "what happens if there is an increase of 30% in Medical ICU cases?"
+        )
+        self.assertEqual(tools_micu[0]["tool"], "run_demand_what_if")
+        self.assertEqual(tools_micu[0]["args"].get("department"), "Medical ICU")
+        self.assertIn("Medical ICU", ans_micu)
+        self.assertNotIn("Effective Total Beds: 330", ans_micu)
+
+        # Generic ICU query must aggregate Medical + Surgical ICU, NOT 330 hospital beds
+        ans_icu, tools_icu = _deterministic_qa_handler(
+            "what happens if ICU admissions increase by 40%?"
+        )
+        self.assertEqual(tools_icu[0]["args"].get("department"), "ICU")
+        self.assertIn("ICU", ans_icu)
+        self.assertNotIn("330", ans_icu)
+
+        # Decrease query must use multiplier < 1.0 and Emergency scope
+        ans_ed, tools_ed = _deterministic_qa_handler(
+            "what happens if Emergency admissions decrease by 20%?"
+        )
+        self.assertEqual(tools_ed[0]["args"].get("department"), "Emergency")
+        self.assertLess(tools_ed[0]["args"].get("surge_multiplier"), 1.0)
+        self.assertIn("-20%", ans_ed)
+
+        # Hospital-wide query without department keeps All Hospital Wards (330 beds)
+        ans_all, tools_all = _deterministic_qa_handler(
+            "what happens if admissions increase by 30%?"
+        )
+        self.assertNotIn("department", tools_all[0]["args"])
+        self.assertIn("All Hospital Wards", ans_all)
+        self.assertIn("330", ans_all)
+
+    def test_18_simulator_nlp_blood_inventory_and_out_of_scope(self):
+        from models.simulator_nlp import parse_what_if_query
+
+        # Blood bank runway query must return real B+ blood runway, never 50% bed stress
+        res_blood = parse_what_if_query("how many days can the stock of B+ blood can last without reordering")
+        self.assertTrue(res_blood["success"])
+        self.assertEqual(res_blood["matched_intent"], "blood_bank")
+        self.assertIn("B+", res_blood["answer_summary"])
+        self.assertNotIn("Standard 50% Stress Simulation", res_blood["scenario_name"])
+
+        # Inventory supply runway query must return inventory runway
+        res_inv = parse_what_if_query("how many days will N95 stock last without reordering")
+        self.assertTrue(res_inv["success"])
+        self.assertEqual(res_inv["matched_intent"], "inventory")
+        self.assertIn("MSK-N95", res_inv["scenario_name"])
+
+        # Out-of-scope query must not fabricate a 50% stress test
+        res_oos = parse_what_if_query("what is the capital of France?")
+        self.assertFalse(res_oos["success"])
+        self.assertIn("hospital simulation scenario", res_oos["error"])
 
 
 if __name__ == "__main__":

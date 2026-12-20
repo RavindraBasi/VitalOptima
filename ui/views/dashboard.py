@@ -55,15 +55,15 @@ def show_all_alerts_dialog():
         sev_bg = "#FEE2E2" if a["severity"] == "High" else ("#FEF3C7" if a["severity"] == "Medium" else "#EFF6FF")
 
         st.html(f"""
-        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: center;">
-            <div style="display: flex; gap: 0.6rem; align-items: flex-start;">
-                <span style="font-size: 1rem;">{a['icon']}</span>
-                <div>
+        <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 0.45rem;">
+            <div style="display: flex; gap: 0.6rem; align-items: flex-start; flex: 1 1 190px; min-width: 0;">
+                <span style="font-size: 1rem; flex-shrink: 0;">{a['icon']}</span>
+                <div style="min-width: 0; overflow-wrap: anywhere;">
                     <div style="font-size: 0.84rem; font-weight: 700; color: #0F172A;">{a['title']}</div>
                     <div style="font-size: 0.74rem; color: #64748B;">{a['desc']}</div>
                 </div>
             </div>
-            <div style="text-align: right; min-width: 90px;">
+            <div style="text-align: right; flex-shrink: 0;">
                 <span style="font-size: 0.7rem; font-weight: 700; background: {sev_bg}; color: {sev_color}; padding: 2px 7px; border-radius: 4px;">{a['severity']}</span>
                 <div style="font-size: 0.7rem; color: #94A3B8; margin-top: 2px;">{a['time']}</div>
             </div>
@@ -152,7 +152,7 @@ def render_interactive_active_alerts():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#EF4444;">🚨</span> Active Alerts</div>')
 
         with hdr2:
             if st.button(t("view_all_arrow"), key="btn_view_all_alerts_link", type="tertiary"):
@@ -213,7 +213,7 @@ def render_interactive_ai_recommendation():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#10B981;">✨</span> AI Recommendation</div>')
 
         with hdr2:
             if st.button("Details →", key="btn_view_rec_details_link", type="tertiary"):
@@ -334,7 +334,7 @@ def render_interactive_whatif_simulator_card():
         hdr1, hdr2 = st.columns([2.2, 1.3], gap="small")
 
         with hdr1:
-            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: nowrap;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
+            st.html('<div class="panel-title" style="font-size: 0.88rem; margin: 0; padding-top: 2px; white-space: normal; overflow-wrap: anywhere;"><span style="color:#2563EB;">🔬</span> What-if Simulator</div>')
 
         with hdr2:
             if st.button("Simulate →", key="btn_run_sim_trigger_link", type="tertiary"):

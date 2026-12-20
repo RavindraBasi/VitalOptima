@@ -188,6 +188,20 @@ def render_r2_validation_panel() -> None:
         ])
         st.dataframe(iv_df, width="stretch", hide_index=True)
 
+    # Detailed per-day point forecasts and 90% prediction interval bounds
+    with st.expander(f"📋 Test-Set Point Forecasts & 90% Prediction Intervals ({band_choice})", expanded=True):
+        pi_table = pd.DataFrame({
+            "Date": pd.to_datetime(dates).dt.strftime("%Y-%m-%d"),
+            "Actual": actual.astype(float).round(1),
+            "Point Forecast": pred.astype(float).round(1),
+            "90% Lower Bound": lo.astype(float).round(1),
+            "90% Upper Bound": hi.astype(float).round(1),
+            "90% Prediction Interval": [f"[{float(l_v):.1f}, {float(h_v):.1f}]" for l_v, h_v in zip(lo, hi, strict=True)],
+            "Interval Width": (hi - lo).astype(float).round(1),
+            "In 90% Interval": ["✅ Yes" if not m else "❌ Miss" for m in misses],
+        })
+        st.dataframe(pi_table, width="stretch", hide_index=True)
+
     # Rolling-origin CV & internal cross-check
     cv_summary = report.get("rolling_origin_cv", {}).get("summary", {})
     if cv_summary:
