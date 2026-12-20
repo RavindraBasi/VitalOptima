@@ -290,12 +290,75 @@ def verify_audit_log_chain() -> Dict[str, Any]:
 def get_recent_audit_logs(
     limit: int = 50,
     actor_user: Optional[Dict[str, Any]] = None,
+    *,
+    actor_filter: Optional[str] = None,
+    action_filter: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Retrieves recent audit logs for authorized administrative inspection ('audit.view')."""
     from services.auth_service import require_permission
 
     require_permission("audit.view", actor_user)
     safe_limit = max(1, min(int(limit), 1000))
+
+    where_clauses: List[str] = []
+    params_pg: Dict[str, Any] = {"limit": safe_limit}
+    params_sql: List[Any] = []
+
+    if actor_filter and str(actor_filter).strip() and str(actor_filter).strip() != "All Users":
+        clean_actor = str(actor_filter).strip().lower()
+        where_clauses.append("LOWER(actor_username) = {actor}")
+        params_pg["actor"] = clean_actor
+        params_sql.append(clean_actor)
+
+    if action_filter and str(action_filter).strip() and str(action_filter).strip() != "All Actions":
+        clean_act = str(action_filter).strip().lower()
+        where_clauses.append("LOWER(action) LIKE {action}")
+        params_pg["action"] = f"%{clean_act}%"
+        params_sql.append(f"%{clean_act}%")
+
+    if status_filter and str(status_filter).strip() and str(status_filter).strip() != "All Outcomes":
+        clean_st = str(status_filter).strip().upper()
+        where_clauses.append("UPPER(status) = {status}")
+        params_pg["status"] = clean_st
+        params_sql.append(clean_st)
+
+    if date_from and str(date_from).strip():
+        d_from = f"{str(date_from).strip()} 00:00:00"
+        where_clauses.append("timestamp >= {d_from}")
+        params_pg["d_from"] = d_from
+        params_sql.append(d_from)
+
+    if date_to and str(date_to).strip():
+        d_to = f"{str(date_to).strip()} 23:59:59"
+        where_clauses.append("timestamp <= {d_to}")
+        params_pg["d_to"] = d_to
+        params_sql.append(d_to)
+
+    pg_where = ""
+    sql_where = ""
+    if where_clauses:
+        pg_conds = [
+            c.replace("{actor}", ":actor")
+            .replace("{action}", ":action")
+            .replace("{status}", ":status")
+            .replace("{d_from}", ":d_from")
+            .replace("{d_to}", ":d_to")
+            for c in where_clauses
+        ]
+        sql_conds = [
+            c.replace("{actor}", "?")
+            .replace("{action}", "?")
+            .replace("{status}", "?")
+            .replace("{d_from}", "?")
+            .replace("{d_to}", "?")
+            for c in where_clauses
+        ]
+        pg_where = " WHERE " + " AND ".join(pg_conds)
+        sql_where = " WHERE " + " AND ".join(sql_conds)
+
     try:
         from db.postgres import get_engine
         from sqlalchemy import text
@@ -303,8 +366,8 @@ def get_recent_audit_logs(
         if engine is not None:
             with engine.connect() as conn:
                 res = conn.execute(
-                    text("SELECT * FROM audit_logs ORDER BY id DESC LIMIT :limit;"),
-                    {"limit": safe_limit},
+                    text(f"SELECT * FROM audit_logs{pg_where} ORDER BY id DESC LIMIT :limit;"),
+                    params_pg,
                 ).mappings().all()
                 if res:
                     return [dict(r) for r in res]
@@ -314,7 +377,11 @@ def get_recent_audit_logs(
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (safe_limit,))
+        params_sql.append(safe_limit)
+        cursor.execute(
+            f"SELECT * FROM audit_logs{sql_where} ORDER BY id DESC LIMIT ?",
+            tuple(params_sql),
+        )
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows

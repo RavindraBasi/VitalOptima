@@ -357,4 +357,16 @@ def get_demo_credentials() -> dict:
             os.getenv("DEMO_OFFICER_USER", "admit_officer").strip() or "admit_officer",
             os.getenv("DEMO_OFFICER_PASSWORD", "Admit@Vital2026!"),
         ),
+        "doctor": (
+            os.getenv("DEMO_DOCTOR_USER", "doctor").strip() or "doctor",
+            os.getenv("DEMO_DOCTOR_PASSWORD", "Doctor@Vital2026!"),
+        ),
+        "nurse": (
+            os.getenv("DEMO_NURSE_USER", "nurse").strip() or "nurse",
+            os.getenv("DEMO_NURSE_PASSWORD", "Nurse@Vital2026!"),
+        ),
+        "ops_manager": (
+            os.getenv("DEMO_OPS_USER", "ops_manager").strip() or "ops_manager",
+            os.getenv("DEMO_OPS_PASSWORD", "OpsMgr@Vital2026!"),
+        ),
     }

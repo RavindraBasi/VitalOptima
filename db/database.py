@@ -337,17 +337,24 @@ def init_db():
         demo_creds = get_demo_credentials()
         admin_uname, admin_pw = demo_creds.get("admin", ("admin", "Admin@Vital2026!"))
         officer_uname, officer_pw = demo_creds.get("admit_officer", ("admit_officer", "Admit@Vital2026!"))
-        for uname, pw, role, fname, dept in [
+        doc_uname, doc_pw = demo_creds.get("doctor", ("doctor", "Doctor@Vital2026!"))
+        nurse_uname, nurse_pw = demo_creds.get("nurse", ("nurse", "Nurse@Vital2026!"))
+        ops_uname, ops_pw = demo_creds.get("ops_manager", ("ops_manager", "OpsMgr@Vital2026!"))
+        demo_seed_rows = [
             (admin_uname, admin_pw, "ADMIN", "Dr. Rajesh Sharma (Medical Director)", "Hospital Administration"),
-            (officer_uname, officer_pw, "ADMISSION_OFFICER", "Priya Nair (Lead Admission Officer)", "Central Admissions & Triage")
-        ]:
+            (officer_uname, officer_pw, "ADMISSION_OFFICER", "Priya Nair (Lead Admission Officer)", "Central Admissions & Triage"),
+            (doc_uname, doc_pw, "DOCTOR", "Dr. Ananya Rao (Senior Attending Physician)", "Emergency Medicine"),
+            (nurse_uname, nurse_pw, "NURSE", "Anita Menon (Charge Nurse)", "ICU"),
+            (ops_uname, ops_pw, "HOSPITAL_OPERATIONS_MANAGER", "Vikram Desai (Hospital Operations Manager)", "Hospital Operations"),
+        ]
+        for uname, pw, role, fname, dept in demo_seed_rows:
             cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (uname.lower(),))
             if not cursor.fetchone():
                 from services.auth_service import hash_password
                 h, s = hash_password(pw)
                 now_ts = utc_now_str()
                 cursor.execute("""
-                    INSERT INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
+                    INSERT OR IGNORE INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0)
                 """, (uname, h, s, role, fname, dept, now_ts))
 
@@ -360,22 +367,20 @@ def init_db():
                 with engine.begin() as pg_conn:
                     pg_conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;"))
                     from services.auth_service import hash_password
-                    admin_hash, admin_salt = hash_password(admin_pw)
-                    officer_hash, officer_salt = hash_password(officer_pw)
-                    pg_conn.execute(text("""
-                        INSERT INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
-                        VALUES 
-                        (:au, :ah, :as, 'ADMIN', 'Dr. Rajesh Sharma (Medical Director)', 'Hospital Administration', true, NOW(), false),
-                        (:ou, :oh, :os, 'ADMISSION_OFFICER', 'Priya Nair (Lead Admission Officer)', 'Central Admissions & Triage', true, NOW(), false)
-                        ON CONFLICT (username) DO NOTHING;
-                    """), {
-                        "au": admin_uname,
-                        "ah": admin_hash,
-                        "as": admin_salt,
-                        "ou": officer_uname,
-                        "oh": officer_hash,
-                        "os": officer_salt,
-                    })
+                    for uname, pw, role, fname, dept in demo_seed_rows:
+                        pw_h, pw_s = hash_password(pw)
+                        pg_conn.execute(text("""
+                            INSERT INTO users (username, password_hash, salt, role, full_name, department, is_active, created_at, must_change_password)
+                            VALUES (:u, :h, :s, :r, :fn, :d, true, NOW(), false)
+                            ON CONFLICT (username) DO NOTHING;
+                        """), {
+                            "u": uname,
+                            "h": pw_h,
+                            "s": pw_s,
+                            "r": role,
+                            "fn": fname,
+                            "d": dept,
+                        })
         except Exception as e:
             logger.warning("Notice syncing default users to Postgres: %s", e)
 
@@ -682,6 +687,26 @@ def init_db():
         updated_by TEXT NOT NULL,
         is_active INTEGER NOT NULL DEFAULT 1,
         policy_json TEXT NOT NULL
+    )
+    """)
+
+    # --- 4c. Persisted & Approved 7-Day Nurse Rosters (R2 + R4 Governance) ---
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS approved_nurse_rosters (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        roster_title TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        generated_by TEXT NOT NULL,
+        approved_at TEXT,
+        approved_by TEXT,
+        status TEXT NOT NULL DEFAULT 'DRAFT',
+        total_nurses INTEGER NOT NULL DEFAULT 0,
+        coverage_pct REAL NOT NULL DEFAULT 0.0,
+        hard_violations INTEGER NOT NULL DEFAULT 0,
+        policy_version INTEGER NOT NULL DEFAULT 1,
+        roster_json TEXT NOT NULL,
+        summary_json TEXT NOT NULL
     )
     """)
 

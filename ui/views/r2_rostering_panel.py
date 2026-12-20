@@ -15,16 +15,20 @@ from models.nurse_roster import (
     EmploymentCategoryPolicy,
     NurseRosterOptimizer,
     WorkforcePolicy,
+    approve_nurse_roster,
+    get_approved_roster_history,
     load_7day_forecast_demand,
     load_active_policy,
     load_staff_pool_from_db,
+    record_roster_generation_audit,
     reset_active_policy,
     run_staff_what_if,
     save_active_policy,
     sweep_staff_counts,
     validate_workforce_policy,
 )
-from ui.components import get_user_display_context
+from services.auth_service import get_current_user, has_permission
+from ui.components import format_safe_ui_error, get_user_display_context
 from localization import t, translate_value
 
 
@@ -250,6 +254,22 @@ def render_r2_rostering_panel() -> None:
         and int(gw_n) == int(db_counts["General Ward"])
     )
 
+    unavailable_leave: dict[str, list[int]] = {}
+    with st.expander("🗓️ Individual Nurse Leave / Unavailability (Optional Hard Constraint)", expanded=False):
+        lv_c1, lv_c2 = st.columns([1.4, 2.0])
+        with lv_c1:
+            leave_nurse_id = st.text_input("Nurse ID on Leave (e.g. SR-ICU-001)", value="", key="nr_leave_nurse_id").strip()
+        with lv_c2:
+            leave_days_sel = st.multiselect(
+                "Leave Days (0=Day 1 ... 6=Day 7)",
+                options=[0, 1, 2, 3, 4, 5, 6],
+                format_func=lambda d: f"Day {d + 1}",
+                key="nr_leave_days",
+            )
+        if leave_nurse_id and leave_days_sel:
+            unavailable_leave[leave_nurse_id] = [int(d) for d in leave_days_sel]
+
+    actor_user = get_current_user()
     with st.spinner("Solving 7-day nurse roster under active Workforce Scheduling Policies..."):
         opt = NurseRosterOptimizer(time_limit_seconds=6.0)
         res = opt.solve(
@@ -260,7 +280,13 @@ def render_r2_rostering_panel() -> None:
             forecast_daily_arrivals=fc_arrivals,
             use_db_staff=True,
             policy=active_policy,
+            unavailable_nurse_days=unavailable_leave or None,
         )
+
+    gen_sig = f"{icu_n}:{ed_n}:{gw_n}:{float_n}:{surge}:{active_policy.version}:{unavailable_leave}"
+    if actor_user and st.session_state.get("_last_roster_audit_sig") != gen_sig:
+        record_roster_generation_audit(res, actor_user=actor_user)
+        st.session_state["_last_roster_audit_sig"] = gen_sig
 
     aud = res["audit"]
     ws = res["workforce_summary"]
@@ -372,13 +398,42 @@ def render_r2_rostering_panel() -> None:
                 un_df = res["attendance_df"][res["attendance_df"]["Shifts"] == 0][["Staff ID", "Staff Name", "Department", "Employment Type", "Role"]]
                 st.dataframe(un_df, width="stretch", hide_index=True)
 
-        st.download_button(
-            t("download_roster_csv"),
-            data=res["attendance_df"].to_csv(index=False).encode("utf-8"),
-            file_name="vitaloptima_7day_nurse_roster.csv",
-            mime="text/csv",
-            key="nr_download_csv",
-        )
+        act_dl, act_app, act_hist = st.columns([1.2, 1.4, 2.0], vertical_alignment="center")
+        with act_dl:
+            st.download_button(
+                t("download_roster_csv"),
+                data=res["attendance_df"].to_csv(index=False).encode("utf-8"),
+                file_name="vitaloptima_7day_nurse_roster.csv",
+                mime="text/csv",
+                key="nr_download_csv",
+                width="stretch",
+            )
+        with act_app:
+            can_approve = bool(actor_user and has_permission(actor_user, "roster.approve"))
+            if st.button(
+                "✅ Approve & Publish 7-Day Roster",
+                key="nr_approve_roster_btn",
+                type="primary",
+                disabled=not (can_approve and res["audit"].get("labor_rule_violations", 1) == 0),
+                width="stretch",
+            ):
+                try:
+                    app_res = approve_nurse_roster(res, actor_user=actor_user)
+                    st.success(
+                        f"✅ Roster ROSTER-{app_res['roster_id']} approved & published "
+                        f"({app_res['coverage_pct']:.1f}% coverage, {app_res['hard_violations']} labor violations)."
+                    )
+                except Exception as exc_app:
+                    st.error(format_safe_ui_error(exc_app))
+        with act_hist:
+            if not can_approve:
+                st.caption("Only Administrators can approve & publish rosters.")
+
+        if actor_user:
+            hist_rows = get_approved_roster_history(limit=5, actor_user=actor_user)
+            if hist_rows:
+                with st.expander(f"📜 Approved Roster History ({len(hist_rows)} snapshots)", expanded=False):
+                    st.dataframe(pd.DataFrame(hist_rows), width="stretch", hide_index=True)
 
     with sub_tab_cov:
         cdf = res["patient_care_df"].copy()
