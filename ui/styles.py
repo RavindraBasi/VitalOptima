@@ -3,6 +3,109 @@ VitalOptima Custom CSS Stylesheet
 Recreates the hospital operations command center aesthetics:
 dark navy sidebar, glassmorphic metric cards, responsive grid, and custom widgets.
 """
+from urllib.parse import quote
+
+
+_SIDEBAR_ICON_PATHS = {
+    "nav_btn_dashboard": (
+        '<rect x="3" y="3" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="3" width="7" height="7" rx="1.5"/>'
+        '<rect x="3" y="14" width="7" height="7" rx="1.5"/>'
+        '<rect x="14" y="14" width="7" height="7" rx="1.5"/>'
+    ),
+    "nav_btn_ai_insights": (
+        '<path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/>'
+        '<path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>'
+    ),
+    "nav_btn_resources": (
+        '<path d="M3 7v11"/><path d="M21 18v-5a2 2 0 0 0-2-2H3"/>'
+        '<path d="M3 14h18"/><circle cx="7.5" cy="10.5" r="2"/>'
+    ),
+    "nav_btn_forecast": (
+        '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>'
+        '<polyline points="16 7 22 7 22 13"/>'
+    ),
+    "nav_btn_optimization": (
+        '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+        '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+        '<line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+        '<line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/>'
+        '<line x1="18" y1="16" x2="22" y2="16"/>'
+    ),
+    "nav_btn_simulator": (
+        '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'
+    ),
+    "nav_btn_decisions": (
+        '<rect x="5" y="3" width="14" height="18" rx="2"/>'
+        '<line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="9" y1="12" x2="15" y2="12"/>'
+        '<line x1="9" y1="16" x2="13" y2="16"/>'
+    ),
+    "nav_btn_inventory": (
+        '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>'
+        '<polyline points="3.27 6.96 12 12.01 20.73 6.96"/>'
+        '<line x1="12" y1="22.08" x2="12" y2="12"/>'
+    ),
+    "nav_btn_records": (
+        '<ellipse cx="12" cy="5" rx="9" ry="3"/>'
+        '<path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>'
+        '<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'
+    ),
+    "nav_btn_live_alert_demo": (
+        '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
+        '<path d="M13.73 21a2 2 0 0 1-3.46 0"/>'
+    ),
+    "nav_btn_admission": (
+        '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="8.5" cy="7" r="4"/>'
+        '<line x1="20" y1="8" x2="20" y2="14"/>'
+        '<line x1="17" y1="11" x2="23" y2="11"/>'
+    ),
+    "nav_btn_adm_register": (
+        '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+        '<circle cx="8.5" cy="7" r="4"/>'
+        '<line x1="20" y1="8" x2="20" y2="14"/>'
+        '<line x1="17" y1="11" x2="23" y2="11"/>'
+    ),
+    "nav_btn_adm_roster": (
+        '<rect x="5" y="3" width="14" height="18" rx="2"/>'
+        '<line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="9" y1="12" x2="15" y2="12"/>'
+        '<line x1="9" y1="16" x2="13" y2="16"/>'
+    ),
+    "nav_btn_adm_matrix": (
+        '<path d="M3 7v11"/><path d="M21 18v-5a2 2 0 0 0-2-2H3"/>'
+        '<path d="M3 14h18"/><circle cx="7.5" cy="10.5" r="2"/>'
+    ),
+}
+
+
+def _svg_data_uri(inner_svg: str, stroke_hex: str) -> str:
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" '
+        f'fill="none" stroke="{stroke_hex}" stroke-width="1.9" stroke-linecap="round" '
+        f'stroke-linejoin="round">{inner_svg}</svg>'
+    )
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+def _build_sidebar_icon_css() -> str:
+    rules = []
+    for btn_key, inner_svg in _SIDEBAR_ICON_PATHS.items():
+        inactive_uri = _svg_data_uri(inner_svg, "#94A3B8")
+        active_uri = _svg_data_uri(inner_svg, "#60A5FA")
+        rules.append(
+            f"""
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button::before {{
+        background-image: {inactive_uri};
+    }}
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button[kind="primary"]::before,
+    [data-testid="stSidebar"] div[class*="st-key-{btn_key}"] button[data-testid="baseButton-primary"]::before {{
+        background-image: {active_uri};
+    }}"""
+        )
+    return "\n".join(rules)
+
 
 def get_custom_css(theme="Light Mode"):
     is_dark = (theme == "Dark Mode")
@@ -1126,10 +1229,6 @@ def get_custom_css(theme="Light Mode"):
         transition: all 0.2s ease !important;
     }
 
-<<<<<<< HEAD
-    /* Tightly adjacent container panels with dynamic responsive sizing */
-    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
-=======
     /* Enforce crisp white typography inside blue primary action buttons */
     button[kind="primary"]:not(:disabled),
     button[kind="primaryFormSubmit"]:not(:disabled),
@@ -1147,9 +1246,8 @@ def get_custom_css(theme="Light Mode"):
         -webkit-text-fill-color: #FFFFFF !important;
     }
 
-    /* Unified Container Panels matching Dashboard Grid */
-    div[class*="st-key-panel_"] > div {
->>>>>>> new-origin/Sanju
+    /* Tightly adjacent container panels with dynamic responsive sizing */
+    div[class*="st-key-panel_"]:not([class*="st-key-panel_ai_summary_drawer"]) {
         background: VAR_PANEL_BG !important;
         border-radius: 12px !important;
         padding: 0.85rem 1.0rem !important;

@@ -397,6 +397,156 @@ class TestFhirIntegration(unittest.TestCase):
         with self.assertRaises(FhirRecoverableError):
             self.client.read_resource("Patient", "missing")
 
+    def test_07_outbound_sync_statuses_bed_board_and_admin_sync_idempotency(self):
+        avail_med = get_available_beds_for_department("Medicine", actor_user=self.officer)
+        self.assertTrue(len(avail_med) >= 2)
+        bed_local_ok = avail_med[0]
+        bed_local_fail = avail_med[1]
+
+        # 1 & 3. Local admission -> pending queue -> Bed Board shows LOCAL + PENDING
+        adm_ok = create_patient_admission(
+            patient_id="PAT-OUT-OK-1",
+            patient_name="Meera Krishnan",
+            department="Medicine",
+            admission_type="Emergency",
+            age=38,
+            gender="Female",
+            bed_number=bed_local_ok,
+            actor_user=self.officer,
+        )
+        adm_ok_id = adm_ok["admission_id"]
+        self.created_admissions.append(adm_ok_id)
+
+        board_pending = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == bed_local_ok)
+        self.assertEqual(board_pending["data_source"], "LOCAL")
+        self.assertEqual(board_pending["fhir_sync_status"], "PENDING")
+
+        # Successful outbound sync -> Bed Board shows LOCAL + SYNCED with Encounter ID & timestamp
+        out_res = process_fhir_sync_queue(client=self.client, ignore_backoff=True)
+        self.assertEqual(out_res["synced"], 1)
+
+        board_synced = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == bed_local_ok)
+        self.assertEqual(board_synced["data_source"], "LOCAL")
+        self.assertEqual(board_synced["fhir_sync_status"], "SYNCED")
+        self.assertIsNotNone(board_synced["fhir_encounter_id"])
+        self.assertIsNotNone(board_synced["fhir_last_synced_at"])
+
+        # 5 & 6. Repeated Admin Sync (inbound + outbound) must NOT reset SYNCED to PENDING or duplicate
+        active_before = len(get_active_admissions(actor_user=self.officer))
+        for _ in range(2):
+            in_admin = sync_incoming_encounters(client=self.client, actor_user=self.officer)
+            out_admin = process_fhir_sync_queue(client=self.client, ignore_backoff=True)
+            self.assertEqual(in_admin["imported"], 0)
+            self.assertEqual(out_admin["processed"], 0)
+        active_after = len(get_active_admissions(actor_user=self.officer))
+        self.assertEqual(active_after, active_before)
+
+        board_after_admin = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == bed_local_ok)
+        self.assertEqual(board_after_admin["data_source"], "LOCAL")
+        self.assertEqual(board_after_admin["fhir_sync_status"], "SYNCED")
+        self.assertEqual(board_after_admin["fhir_encounter_id"], board_synced["fhir_encounter_id"])
+
+        # 2 & 4. Local admission -> failed outbound sync (422/503 exhausted) -> FAILED -> retry -> SYNCED
+        adm_fail = create_patient_admission(
+            patient_id="PAT-OUT-FAIL-1",
+            patient_name="Aravind Nair",
+            department="Medicine",
+            admission_type="Urgent",
+            age=52,
+            gender="Male",
+            bed_number=bed_local_fail,
+            actor_user=self.officer,
+        )
+        adm_fail_id = adm_fail["admission_id"]
+        self.created_admissions.append(adm_fail_id)
+
+        self.store.force_status = 503
+        for _ in range(4):
+            process_fhir_sync_queue(client=self.client, ignore_backoff=True)
+
+        board_failed = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == bed_local_fail)
+        self.assertEqual(board_failed["data_source"], "LOCAL")
+        self.assertEqual(board_failed["fhir_sync_status"], "FAILED")
+
+        self.store.force_status = None
+        q_failed = next(q for q in get_fhir_sync_queue(limit=10) if q["local_record_id"] == adm_fail_id)
+        retry_res = manual_retry_fhir_event(q_failed["queue_id"], client=self.client, actor_user=self.officer)
+        self.assertEqual(retry_res["synced"], 1)
+
+        board_recovered = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == bed_local_fail)
+        self.assertEqual(board_recovered["data_source"], "LOCAL")
+        self.assertEqual(board_recovered["fhir_sync_status"], "SYNCED")
+        self.assertIsNotNone(board_recovered["fhir_encounter_id"])
+
+    def test_08_untracked_local_admission_backfill_and_inbound_fhir_source(self):
+        # Simulate a seeded/untracked LOCAL PENDING admission without a queue row (e.g. OBS-B05)
+        avail_obs = get_available_beds_for_department("Obstetrics", actor_user=self.officer)
+        self.assertTrue(len(avail_obs) > 0)
+        obs_bed = avail_obs[0]
+
+        adm_seeded = create_patient_admission(
+            patient_id="PAT-SEED-OBS",
+            patient_name="Ananya Test",
+            department="Obstetrics",
+            admission_type="Urgent",
+            age=29,
+            gender="Female",
+            bed_number=obs_bed,
+            actor_user=self.officer,
+        )
+        adm_seeded_id = adm_seeded["admission_id"]
+        self.created_admissions.append(adm_seeded_id)
+
+        # Delete queue row to mirror seeded baseline admissions in db/database.py
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.execute("DELETE FROM fhir_sync_queue WHERE local_record_id = ?", (adm_seeded_id,))
+        conn.commit()
+        conn.close()
+
+        # Sync with include_untracked_local=True (used by Admission & Admin Sync buttons)
+        out_res = process_fhir_sync_queue(
+            client=self.client,
+            ignore_backoff=True,
+            include_untracked_local=True,
+        )
+        self.assertGreaterEqual(out_res["synced"], 1)
+
+        board_obs = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == obs_bed)
+        self.assertEqual(board_obs["data_source"], "LOCAL")
+        self.assertEqual(board_obs["fhir_sync_status"], "SYNCED")
+
+        # 7. Inbound FHIR admission still displays FHIR · SYNCED
+        avail_ped = get_available_beds_for_department("Pediatrics", actor_user=self.officer)[0]
+        pat = self.client.create_resource("Patient", {
+            "resourceType": "Patient",
+            "identifier": [{"system": "http://vitaloptima.local/patient-id", "value": "PAT-INB-PED"}],
+            "name": [{"text": "Aarav Mehta", "family": "Mehta", "given": ["Aarav"]}],
+            "gender": "male",
+        })
+        loc = self.client.create_resource("Location", {
+            "resourceType": "Location",
+            "status": "active",
+            "name": f"Pediatrics {avail_ped}",
+            "identifier": [
+                {"system": "http://vitaloptima.local/bed", "value": avail_ped},
+                {"system": "http://vitaloptima.local/department", "value": "Pediatrics"},
+            ],
+        })
+        self.client.create_resource("Encounter", {
+            "resourceType": "Encounter",
+            "status": "in-progress",
+            "class": {"system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "IMP"},
+            "subject": {"reference": f"Patient/{pat['id']}"},
+            "location": [{"location": {"reference": f"Location/{loc['id']}"}, "status": "active"}],
+        })
+        in_res = sync_incoming_encounters(client=self.client, actor_user=self.officer)
+        self.assertEqual(in_res["imported"], 1)
+        self.created_admissions.append(in_res["details"][0]["admission_id"])
+
+        board_ped = next(b for b in get_bed_board_data(actor_user=self.officer) if b["bed_number"] == avail_ped)
+        self.assertEqual(board_ped["data_source"], "FHIR")
+        self.assertEqual(board_ped["fhir_sync_status"], "SYNCED")
+
 
 if __name__ == "__main__":
     unittest.main()

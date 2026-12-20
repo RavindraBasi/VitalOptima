@@ -178,7 +178,7 @@ def _render_roster_section(user: dict):
         if st.button("🔄 Sync FHIR", key="roster_sync_fhir_btn", width="stretch"):
             from services.fhir_sync_service import process_fhir_sync_queue, sync_incoming_encounters
             in_res = sync_incoming_encounters(actor_user=user)
-            out_res = process_fhir_sync_queue()
+            out_res = process_fhir_sync_queue(ignore_backoff=True, include_untracked_local=True)
             if in_res.get("success"):
                 st.toast(f"FHIR Sync: {in_res['imported']} admitted, {in_res['discharged']} discharged, {out_res['synced']} outbound synced.")
             else:
